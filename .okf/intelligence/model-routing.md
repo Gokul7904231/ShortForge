@@ -48,6 +48,11 @@ Instead, FactoryOS implements **Capability-First Model Routing**. Agents declare
 | **Provider Fallback** | Deterministic ordered fallback chain defined per capability tier | Real-time multi-region load shedding across distributed provider endpoints |
 | **Token Cost Attribution** | Trace-linked token counting in `AgentRuntime` checkpoints | Per-mission ledger with hard stop limits and automated billing alerting |
 | **Local / Offline Fallback**| Deterministic mock and rule engine for hermetic test execution | Local quantized model serving (Ollama / vLLM) in air-gapped environments |
+| **Execution Patterns** | Flat sequential failover in `IntelligentRouter` | SINGLE / CASCADE / CRITIQUE with shared budget, deadline propagation, bounded escalation (Wave 8 — implemented contracts + tests, live agent wiring deferred to Wave 8.8) |
+| **Hard/Soft Constraint Split** | Capability + circuit check | `TaskProfile` hard constraints (reject, never score-penalize) vs soft preferences (ranking) — Wave 8 (implemented + tested) |
+| **Per-Model Qualification** | Provider-level L1–L8 in `ProviderQualificationMatrix` | Per `provider:model` → category → QUALIFIED/PROVISIONAL/UNQUALIFIED/UNKNOWN; UNKNOWN ≠ qualified — Wave 8 (implemented + tested) |
+| **Budget Admission** | Treasury quote/reserve/settle per attempt | Deterministic `attemptId` (hash of mission/task/attempt) closes retry double-reserve — Wave 8 (implemented + tested) |
+| **Outcome Recording** | Trace-linked checkpoints in `AgentRuntime` | Append-only JSONL under `data/factoryos_state/routing_outcomes/`, field allowlist (no prompt/secret leakage), offline comparison report — Wave 8 (implemented + tested) |
 
 ---
 

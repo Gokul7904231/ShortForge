@@ -1,0 +1,61 @@
+{
+  "_comment": "Wave 8 adaptive routing policy. Static, owner-controlled config consumed by AdaptiveRouteEngine. Separate from config/routing.json, which remains the live AI-router scoring config. Production weights are never mutated automatically; changing them is a policy-version bump reviewed by a human.",
+  "policyVersion": "wave8-adaptive-routing:v1",
+  "weights": {
+    "quality": 0.4,
+    "reliability": 0.25,
+    "latency": 0.15,
+    "cost": 0.15,
+    "locality": 0.05
+  },
+  "effortProfiles": {
+    "STANDARD": {
+      "profile": "STANDARD",
+      "preferredPattern": "SINGLE",
+      "maxEscalationStages": 1,
+      "maxAttempts": 2,
+      "maxReviewers": 1,
+      "costBudgetMultiplier": 1,
+      "latencyBudgetMultiplier": 1,
+      "allowQualitativeEvaluator": false
+    },
+    "HIGH": {
+      "profile": "HIGH",
+      "preferredPattern": "CASCADE",
+      "maxEscalationStages": 2,
+      "maxAttempts": 3,
+      "maxReviewers": 3,
+      "costBudgetMultiplier": 1.5,
+      "latencyBudgetMultiplier": 1.5,
+      "allowQualitativeEvaluator": true
+    },
+    "MAX": {
+      "profile": "MAX",
+      "preferredPattern": "CRITIQUE",
+      "maxEscalationStages": 3,
+      "maxAttempts": 4,
+      "maxReviewers": 5,
+      "costBudgetMultiplier": 2,
+      "latencyBudgetMultiplier": 2,
+      "allowQualitativeEvaluator": true
+    }
+  },
+  "defaultPatternByCategory": {
+    "METADATA_EXTRACTION": "SINGLE",
+    "SCENE_ANALYSIS": "SINGLE",
+    "TEMPLATE_SELECTION": "SINGLE",
+    "VISUAL_PROMPT_GENERATION": "SINGLE",
+    "STRUCTURED_JSON_GENERATION": "SINGLE",
+    "SCRIPT_GENERATION": "CASCADE",
+    "SCRIPT_REVISION": "CASCADE",
+    "CODE_GENERATION": "CASCADE",
+    "RESEARCH_SYNTHESIS": "CRITIQUE",
+    "FACTUAL_VERIFICATION": "CRITIQUE",
+    "QUALITY_EVALUATION": "CRITIQUE"
+  },
+  "localFirst": {
+    "enabled": true,
+    "allowCloudEscalation": true,
+    "localPreferredCategories": ["METADATA_EXTRACTION", "SCENE_ANALYSIS", "TEMPLATE_SELECTION"]
+  }
+}

@@ -1689,3 +1689,59 @@ Canonical documents:
 
 Rollback: revert this change's workflow/script edits; the fail-closed guarantees of the 2026-10-17 record above are unaffected by that revert only if the committed-literal secret fallback is not reintroduced (see that record's rollback rule).
 
+## Wave 8 — Adaptive Intelligence & Multi-Model Execution Fabric
+
+**Classification:** extends existing rule
+
+**Decision:** Implement the Wave 8 adaptive routing and execution fabric as contracts, engine, pattern executor, local-first policy, budget management, and outcome store — all consuming the existing `IntelligentRouter` (sole model-routing authority), `TaskDAGExecutor` (sole orchestrator), and `TreasuryEconomicAdmission` (sole budget authority). Three execution patterns (SINGLE / CASCADE / CRITIQUE), three effort profiles (STANDARD / HIGH / MAX), capability-qualified per-model selection, deterministic attemptId closing the retry double-reserve gap, append-only outcome store with field allowlist (no prompt/secret leakage), and offline comparison report.
+
+**Why:** `ModelRoutingContracts.ts` provides capability contracts but no hard/soft constraint split, no per-model qualification tiering, no execution patterns beyond flat sequential failover, no budget exhaustion signaling, and a double-reserve gap in `reserveModelInvocation` (timestamp-derived attemptId allows retries to double-reserve). Wave 8 closes these gaps without duplicating existing authorities.
+
+**Authority invariants preserved:**
+- `IntelligentRouter.routeExecute` remains the sole model-routing authority; `AdaptiveRouteEngine` is a decision function consumed by it, not a replacement.
+- `TaskDAGExecutor.executeDAG` remains the sole orchestrator; CRITIQUE reviewers run as TaskDAG nodes (parallel mode deferred to Wave 8.8 agent wiring — currently contract + tests with mock executor).
+- `TreasuryEconomicAdmission.reserveModelInvocation` remains the sole budget authority; `PatternBudget` is a wrapper that passes deterministic attemptIds through.
+- F07 remains the sole acceptance authority; no changes to RenderFabric, ComputeRouter, or F07 verification rules.
+- AER / Ascalon remain advisory/shadow-only; their gates are untouched, no promotion path introduced.
+
+**Affected components:**
+- `factoryos/core/routing/TaskProfileContracts.ts` (new)
+- `factoryos/core/routing/ModelQualification.ts` (new)
+- `factoryos/core/routing/RoutingDecisionRecord.ts` (new)
+- `factoryos/core/routing/AdaptiveRouteEngine.ts` (new)
+- `factoryos/core/routing/ProviderHealthLedger.ts` (new)
+- `factoryos/core/routing/RoutingOutcomeStore.ts` (new)
+- `factoryos/core/routing/RoutingPolicy.ts` (new)
+- `factoryos/core/intelligence/patterns/ExecutionPatterns.ts` (new)
+- `factoryos/core/intelligence/patterns/PatternBudget.ts` (new)
+- `factoryos/core/routing/LocalFirstPolicy.ts` (new)
+- `factoryos/scripts/routing-report.ts` (new)
+- `config/wave8-routing-policy.json` (new — separate from live `config/routing.json`)
+- `config/model-qualification.json` (new seed)
+- `apps/web/factoryos/tests/wave8/` (8 test files, 65 tests)
+- `docs/verification/wave8-adaptive-intelligence-fabric.md` (26-section verification report)
+
+**Contract impact:** New contracts only — no existing contract modified. `TaskProfile` is opt-in; `IntelligentRouter.routeExecute` gains an optional `taskProfile` parameter with byte-for-byte backward compatibility when absent.
+
+**Double-reserve fix:** `PatternBudget.allocateAttemptId(n)` = FNV-1a hash of `${policyVersion}:${n}`. `reserveModelInvocation()` accepts this deterministic `attemptId`, closing the gap where timestamp-derived IDs allowed retries to double-reserve budget.
+
+**Security:** `RoutingOutcomeStore` and `sanitizeDecisionRecord` use field allowlists (`ALLOWED_FIELDS` / `ALLOWED_DECISION_FIELDS`). No prompt text, output content, API keys, or secrets are persisted in any routing decision or outcome record.
+
+**Known limitations / deferred:**
+- CRITIQUE parallel reviewer execution (TaskDAG parallel nodes) — contract + tests only; live agent wiring deferred to Wave 8.8.
+- `routing/ProviderTester.ts` mock-PASS left as-is (marked unused by Wave 8 engine).
+- No online/automatic ranking updates; production selection changes only via policy version bump.
+- No integration into `scriptAgent`/`scene-agent` live floor code (8.8 integration points defined as contracts + tests with mock executors).
+
+**Implementation status:** IMPLEMENTED_AND_TESTED — 65/65 Wave 8 tests pass, typecheck clean, config valid, security grep clean. Baseline: `285e8b43677f68a1913d0933d2bcc23ea6181776`.
+
+**Validation required:**
+- `npm run factoryos:typecheck` passes (confirmed)
+- `npm run factoryos:test` — all Wave 8 suites green (confirmed: 65/65)
+- `/shortforge-routing-verify` skill: GREEN
+- Security grep: CLEAN (no prompt/secret leakage)
+
+**Rollback:** Revert `factoryos/core/routing/*` and `factoryos/core/intelligence/patterns/*` files; restore `config/wave8-routing-policy.json` and `config/model-qualification.json` to pre-Wave 8 state; remove test files. No existing production code is modified by Wave 8 (new files only + optional backward-compatible parameter).
+
+**Date / revision:** 2026-10-31 / Wave 8 vertical v1.0
+

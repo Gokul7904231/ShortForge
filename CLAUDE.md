@@ -123,6 +123,20 @@ make test && make lint && make format && make typecheck   # ruff + black + mypy 
 
 **Security invariants:** `jobId ^[a-zA-Z0-9_-]{8,64}$` at boundary + worker `realpath` prefix check; `executionToken = crypto.randomBytes(32).hex()` never `jobId`, `timingSafeEqual` on `claim`/`callback`; tier/capability-isolated provider dispatch is enforced by ComputePolicy and worker capability contracts; `Host`-derived SSRF via canonical `APP_ORIGIN||CONTROL_PLANE_URL`; GH Actions SHA-pinned + `INPUT_*` indirection.
 
+### Wave 8 — Adaptive Intelligence Authorities
+
+- **Routing** — `apps/web/ai/intelligent-router.ts` (`IntelligentRouter`) is the sole model-routing authority. `factoryos/core/routing/AdaptiveRouteEngine.ts` is the decision function it consults, not a second router.
+- **Orchestration** — `factoryos/core/overseer/TaskDAGPlanner.ts` (`TaskDAGExecutor`) remains the sole orchestrator. Pattern executors in `factoryos/core/intelligence/patterns/` call it; they do not replace it.
+- **Providers** — `apps/web/ai/capability-registry.ts` remains the sole provider registry. `factoryos/core/routing/ModelQualification.ts` is a per-model, per-task-category qualification cache — a model with no entry is `UNKNOWN`, and `UNKNOWN` is **not** qualified.
+- **Economics** — `factoryos/core/treasury/` remains the sole budget authority. `PatternBudget` wraps it with deterministic attempt IDs; it does not track spend independently.
+- **Compute** — `factoryos/core/compute/router/ComputeRouter.ts` remains the sole compute dispatcher. `AdaptiveRouteEngine` ranks candidates; it never dispatches.
+- **Acceptance** — F07 remains the sole acceptance authority. Routing tests never relax F07 rules.
+- **AER / Ascalon** remain shadow-only / target-program. Implementing routing does not promote them to production model status.
+
+**Wave 8 rules:** no duplicate routers, gateways, provider registries, compute routers, memory, or task-persistence systems; no prompt/secret/API-key logging in routing decisions (`RoutingDecisionRecord` + `RoutingOutcomeStore` use field allowlists — extend the allowlist, never bypass it); no unbounded retries (every pattern has a hard attempt ceiling and shared budget); production ranking weights change only via a human-owned policy-version bump; RESTRICTED data never leaves the host.
+
+**Verify with:** `/shortforge-routing-verify` (read-only: typecheck + `factoryos/tests/wave8/` + secret-leak grep). Auditors: `shortforge-routing-auditor` (architecture/duplication), `shortforge-routing-quality-auditor` (determinism/fail-closed/security).
+
 ## Environment
 
 Each service has its own `.env` (gitignored; see `*.example`):

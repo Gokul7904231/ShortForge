@@ -1,0 +1,22 @@
+{
+  "_comment": "Wave 8 seeded model qualification. Maps provider:model to per-category qualification level. UNKNOWN is the implicit default for unlisted models — UNKNOWN is NOT qualified for production routing.",
+  "_policy_version": "model-qualification:v1",
+  "models": {
+    "google:gemini-2.0-flash": {
+      "SCRIPT_GENERATION": "PROVISIONAL",
+      "SCRIPT_REVISION": "PROVISIONAL",
+      "RESEARCH_SYNTHESIS": "UNQUALIFIED",
+      "METADATA_EXTRACTION": "QUALIFIED",
+      "STRUCTURED_JSON_GENERATION": "QUALIFIED"
+    },
+    "local-llama:llama-3.1-8b": {
+      "METADATA_EXTRACTION": "QUALIFIED",
+      "SCENE_ANALYSIS": "PROVISIONAL",
+      "TEMPLATE_SELECTION": "QUALIFIED"
+    },
+    "openrouter:mistral-7b-instruct": {
+      "SCRIPT_GENERATION": "UNQUALIFIED",
+      "STRUCTURED_JSON_GENERATION": "UNQUALIFIED"
+    }
+  }
+}
