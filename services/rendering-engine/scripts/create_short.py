@@ -47,6 +47,40 @@ class VisualAssetGenerationError(RuntimeError):
     """Typed permanent-input/generation error when visual acquisition fails (no placeholders)."""
 
 
+_DEGRADED_TTS_USED = False
+
+
+def _synthesize_sapi_to_file(text: str, out_path: Path) -> None:
+    """Offline Windows SAPI speech fallback (real speech, labeled degraded_tts)."""
+    global _DEGRADED_TTS_USED
+    import uuid
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_wav = out_path.parent / f"_sapi_{uuid.uuid4().hex}.wav"
+    safe_text = text.replace("'", "''")
+    ps_cmd = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        f"$s.SetOutputToWaveFile('{tmp_wav}'); "
+        f"$s.Speak('{safe_text}'); "
+        "$s.Dispose()"
+    )
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], check=True, capture_output=True)
+    if out_path.suffix.lower() == ".mp3":
+        ffmpeg_exe = os.environ.get("IMAGEIO_FFMPEG_EXE", "ffmpeg")
+        subprocess.run(
+            [ffmpeg_exe, "-y", "-v", "error", "-i", str(tmp_wav), "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)],
+            check=True,
+            capture_output=True,
+        )
+        tmp_wav.unlink(missing_ok=True)
+    else:
+        tmp_wav.replace(out_path)
+    if not out_path.exists() or out_path.stat().st_size < 256:
+        raise RuntimeError(f"SAPI TTS produced missing/empty file: {out_path}")
+    _DEGRADED_TTS_USED = True
+
+
 def validate_motivational_preflight(scenes_list: list) -> list:
     """Enforce <50ms lexical & safe-area budget on motivational scenes before rendering."""
     preflight_scenes = [
@@ -461,6 +495,10 @@ def _edge_tts(text: str, out_wav: Path, voice: str = "en-US-ChristopherNeural", 
                 break
             except Exception as e:
                 if attempt == max_retries - 1:
+                    if os.environ.get("SHORTFORGE_ALLOW_SAPI_TTS") == "1" and os.name == "nt":
+                        print(f"[EDGE-TTS][DEGRADED_TTS] Falling back to Windows SAPI: {e}")
+                        _synthesize_sapi_to_file(text, out_wav)
+                        return
                     print(f"[EDGE-TTS] Failed after {max_retries} attempts: {e}")
                     raise
                 sleep_time = 2 ** attempt
@@ -895,6 +933,10 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
             raise RuntimeError(f"Generated MP3 file too small or empty: {out_mp3}")
         except Exception as e:
             if attempt == max_retries - 1:
+                if os.environ.get("SHORTFORGE_ALLOW_SAPI_TTS") == "1" and os.name == "nt":
+                    print(f"[EDGE-TTS][DEGRADED_TTS] Falling back to Windows SAPI for {out_mp3.name}: {e}")
+                    _synthesize_sapi_to_file(text, out_mp3)
+                    return
                 print(f"[EDGE-TTS] Failed concurrent generation of {out_mp3.name} after {max_retries} attempts: {e}")
                 raise
             sleep_time = 2 ** attempt
@@ -1199,11 +1241,19 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
                     raise RuntimeError(f"Concurrent TTS failed for segment text '{req['text']}': {res}")
 
         def _f03_tts_stage(_inp: dict) -> dict:
+            import base64
+
             asyncio.run(run_concurrent_tts())
-            return {"mp3s": [str(r["mp3"]) for r in tts_requests]}
+            mp3_b64: list[str] = []
+            for r in tts_requests:
+                if r["mp3"].exists() and r["mp3"].stat().st_size > 0:
+                    mp3_b64.append(base64.b64encode(r["mp3"].read_bytes()).decode("ascii"))
+                else:
+                    mp3_b64.append("")
+            return {"mp3s": [str(r["mp3"]) for r in tts_requests], "mp3_b64": mp3_b64}
 
         try:
-            dag_runner.execute_job(
+            tts_stage_out = dag_runner.execute_job(
                 job_id=f"{job_id}_quiz_tts",
                 initial_input={
                     "voice": voice_code,
@@ -1215,6 +1265,17 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
         except (GlobalBudgetExhaustedError, StageBudgetExhaustedError) as budget_err:
             _notify_dlq_if_configured(job, job_id, dag_runner, budget_err)
             raise
+        f03_res = tts_stage_out.get("F03_TTS", {}) if isinstance(tts_stage_out, dict) else {}
+        cached_b64 = f03_res.get("mp3_b64", []) if isinstance(f03_res, dict) else []
+        if cached_b64 and len(cached_b64) == len(tts_requests):
+            import base64
+
+            for r, b64_data in zip(tts_requests, cached_b64):
+                if b64_data and (not r["mp3"].exists() or r["mp3"].stat().st_size == 0):
+                    r["mp3"].parent.mkdir(parents=True, exist_ok=True)
+                    r["mp3"].write_bytes(base64.b64decode(b64_data))
+        if any((not r["mp3"].exists() or r["mp3"].stat().st_size == 0) for r in tts_requests):
+            asyncio.run(run_concurrent_tts())
         for req in tts_requests:
             created_files.add(req["mp3"])
         print(f"[PERF METRIC - TTS]: Concurrency completed in {time.perf_counter() - tts_start:.2f} seconds.")
@@ -1774,56 +1835,59 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
         video_url = None
         thumbnail_url = None
 
-        try:
-            raw_hashtags = job.get("hashtags", [])
-            clean_tags = [tag.replace("#", "").strip() for tag in raw_hashtags]
-            system_tags = ["shortforge", "automated_batch", "quiz_shorts"]
-            final_tags = clean_tags + system_tags
+        if os.environ.get("SHORTFORGE_LOCAL_STAGE_ONLY") == "1":
+            print(f"[StageOnly] Skipping external Cloudinary upload for {job_id}; staging locally.")
+        elif True:
+            try:
+                raw_hashtags = job.get("hashtags", [])
+                clean_tags = [tag.replace("#", "").strip() for tag in raw_hashtags]
+                system_tags = ["shortforge", "automated_batch", "quiz_shorts"]
+                final_tags = clean_tags + system_tags
 
-            print(f"🚀 Uploading to Cloudinary with tags: {final_tags}")
-            print(f"[Cloudinary] Uploading video to {folder_path}/{public_id_str} ...")
+                print(f"🚀 Uploading to Cloudinary with tags: {final_tags}")
+                print(f"[Cloudinary] Uploading video to {folder_path}/{public_id_str} ...")
 
-            upload_res = cloudinary.uploader.upload(
-                str(out_final),
-                resource_type="video",
-                folder=folder_path,
-                public_id=public_id_str,
-                overwrite=True,
-                tags=final_tags
-            )
-            video_url = upload_res.get("secure_url")
-            print(f"[Cloudinary] Video uploaded: {video_url}")
-        except Exception as cu_err:
-            print(f"[ERROR][Cloudinary] Quiz video upload failed: {cu_err}")
-            fail_payload = {
-                "jobId": job_id,
-                "status": "upload_failed",
-                "error": str(cu_err),
-                "artifactSha256": compute_file_sha256(out_final) if out_final.exists() else None,
-                "byteLength": out_final.stat().st_size if out_final.exists() else 0,
-                "renderProfile": "FAST_QUIZ",
-                "fps": FPS,
-                "resolution": "1080x1920",
-                "timings": timings,
-            }
-            (out_dir / "result.json").write_text(
-                json.dumps(fail_payload, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-            raise RuntimeError(f"Quiz artifact upload failed for {job_id}: {cu_err}") from cu_err
-
-        try:
-            if out_thumbnail.exists():
-                thumb_res = cloudinary.uploader.upload(
-                    str(out_thumbnail),
-                    resource_type="image",
+                upload_res = cloudinary.uploader.upload(
+                    str(out_final),
+                    resource_type="video",
                     folder=folder_path,
-                    public_id=f"{public_id_str}_thumb",
+                    public_id=public_id_str,
                     overwrite=True,
+                    tags=final_tags
                 )
-                thumbnail_url = thumb_res.get("secure_url")
-                print(f"[Cloudinary] Thumbnail uploaded: {thumbnail_url}")
-        except Exception as tu_err:
-            print(f"[Cloudinary] Thumbnail upload failed: {tu_err}")
+                video_url = upload_res.get("secure_url")
+                print(f"[Cloudinary] Video uploaded: {video_url}")
+            except Exception as cu_err:
+                print(f"[ERROR][Cloudinary] Quiz video upload failed: {cu_err}")
+                fail_payload = {
+                    "jobId": job_id,
+                    "status": "upload_failed",
+                    "error": str(cu_err),
+                    "artifactSha256": compute_file_sha256(out_final) if out_final.exists() else None,
+                    "byteLength": out_final.stat().st_size if out_final.exists() else 0,
+                    "renderProfile": "FAST_QUIZ",
+                    "fps": FPS,
+                    "resolution": "1080x1920",
+                    "timings": timings,
+                }
+                (out_dir / "result.json").write_text(
+                    json.dumps(fail_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                raise RuntimeError(f"Quiz artifact upload failed for {job_id}: {cu_err}") from cu_err
+
+            try:
+                if out_thumbnail.exists():
+                    thumb_res = cloudinary.uploader.upload(
+                        str(out_thumbnail),
+                        resource_type="image",
+                        folder=folder_path,
+                        public_id=f"{public_id_str}_thumb",
+                        overwrite=True,
+                    )
+                    thumbnail_url = thumb_res.get("secure_url")
+                    print(f"[Cloudinary] Thumbnail uploaded: {thumbnail_url}")
+            except Exception as tu_err:
+                print(f"[Cloudinary] Thumbnail upload failed: {tu_err}")
 
         print(f"[PERF METRIC - TOTAL]: Worker total execution time: {time.perf_counter() - total_start:.2f} seconds.")
 
@@ -1910,6 +1974,7 @@ def main() -> None:
                     "fps": result.get("fps", 30),
                     "resolution": result.get("resolution", "1080x1920"),
                     "cache": {"hits": 0, "misses": 0},
+                    "degraded_tts": _DEGRADED_TTS_USED,
                 },
             )
             print(f"[Worker] Wrote quiz staging result.json to {out_dir / 'result.json'}")

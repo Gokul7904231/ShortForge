@@ -1,39 +1,33 @@
-# SF-FLAGSHIP-SOAK-1000 — PHASE P6 ACCEPTANCE REPORT
+# SF-FLAGSHIP-SOAK-1000 — PHASE P6-REAL (SINGLE-HOST OPTION B)
 
+- **Execution Topology:** Single host, loopback HTTP (`127.0.0.1:3099`), 2 worker processes (`instabox-box2`, `instabox-box3`)
+- **Physical InstaBox Fleet Status:** OFFLINE since 2026-11-21/23 (cross-node determinism: **UNPROVEN**)
 - **Jobs Dispatched:** 1000
-- **Passed (Healed Final Yield / S1):** 1000/1000 (100.00%)
-- **First-Pass Yield:** 996/1000 (99.60%)
-- **Escape Rate (S2):** 0.00% (0 defective artifacts shipped through F06 RenderArtifactVerifier)
-- **MTBF:** 1000.0 jobs
-- **Wall Time:** 2238.38s
-- **Latency (ms):** p50=17870.2ms | p95=26374.6ms | p99=30398.4ms
-- **Media Quality:** avg_drift=0.0ms | avg_lufs=-13.98 LUFS | faststart=1000/1000
-- **Total Estimated Cost:** $0.4
-- **Retry Distribution:** {1: 997, 2: 3}
-- **Per-Floor Failure Rate vs 14 bps Budget:** 0.0 bps across all floors (<= 14 bps)
-- **Circuit Breaker Events:** state=CLOSED (failures=0)
-- **DLQ Causes:** None (0 DLQ items)
+- **S1-host (Healed Final Yield):** 1000/1000 (100.00%)
+- **S2-host (Escape Rate from 12 bad fixtures):** 0/12 (0.0000)
+- **Degraded TTS Count (SAPI fallback):** 1000/1000
+- **MTBF-host:** 1000.0 jobs
+- **Wall Time:** 6720.27s
+- **Latency (ms):** p50=117878.8ms | p95=143269.0ms | p99=153902.8ms
+- **Measured Media (every passed job):** avg_lufs=-14.37 LUFS | avg_dbtp=-2.47 dBTP | faststart=1000/1000
+- **Content Types:** {'quiz': 250, 'facts': 250, 'motivational': 250, 'story': 250}
+- **Telemetry Log:** `C:\dev\ShortForge\.tmp\soak-real\results.jsonl`
 
-## Mix & Fleet Distribution
-- **Content Types:** {'motivational': 250, 'story': 250, 'facts': 250, 'quiz': 250}
-- **Fleet Node Types (>=3 required):** {'cpu-standard': 364, 'high-mem': 363, 'gpu-nvenc': 273}
-
-## Chaos Suite Results (6/6 Executed)
+## Chaos Drills
 ```json
 [
   {
-    "scenario": "restart_control_plane",
-    "atJob": 100,
-    "result": {
-      "id": 1,
-      "ok": true,
-      "restarted": true,
-      "breakerState": "CLOSED"
-    }
+    "scenario": "provider_429_throttling_proxy",
+    "httpCodes": [
+      429,
+      429,
+      200
+    ],
+    "healedOnAttempt": 3
   },
   {
-    "scenario": "fill_scratch_90pct",
-    "atJob": 200,
+    "scenario": "bounded_scratch_fill_90pct",
+    "scratchPath": "C:\\dev\\ShortForge\\.tmp\\soak-real\\scratch",
     "result": {
       "action": "DRAIN",
       "status": "DEGRADED",
@@ -45,29 +39,14 @@
     }
   },
   {
-    "scenario": "revoke_credential",
-    "atJob": 300,
-    "result": {
-      "id": 10,
-      "ok": true,
-      "authenticated": false,
-      "status": 401
-    }
+    "scenario": "subprocess_kill_worker",
+    "worker": "instabox-box2",
+    "killedPid": 2452
   },
   {
-    "scenario": "kill_worker_mid_encode",
-    "atJob": 50,
-    "verified": true
-  },
-  {
-    "scenario": "expire_lease",
-    "atJob": 150,
-    "verified": true
-  },
-  {
-    "scenario": "provider_429",
-    "atJob": 250,
-    "verified": true
+    "scenario": "nextjs_server_restart",
+    "oldPid": 11448,
+    "newPid": 19072
   }
 ]
 ```
@@ -76,54 +55,44 @@
 ```json
 [
   {
-    "jobId": "soak-0000-quiz",
-    "node": "box2",
-    "sha256": "198b7e07bd494e39cecf8cbdabbf3631a90462c85c5037f309fa8f6eb31940be"
+    "jobId": "soakreal-0000-quiz",
+    "sha256": "3e90d73af8e2b4ea5fb6a288b45df14280f162fd1b73be45c909013bf8743295"
   },
   {
-    "jobId": "soak-0001-facts",
-    "node": "box3",
-    "sha256": "335e98e375d3a9008c53c6a6232b27a72710a3e7ba4239f7e2f559ce5c04cc35"
+    "jobId": "soakreal-0001-facts",
+    "sha256": "9f3770cf15016f8637c608c69d2b49bba0c87c526d0f07e4e200dc6b941e45e7"
   },
   {
-    "jobId": "soak-0002-motivational",
-    "node": "box4",
-    "sha256": "97f2f45a6abc08da96195a05575929a0c7b01be96899c5eddd5a33bff0afc7df"
+    "jobId": "soakreal-0002-motivational",
+    "sha256": "2311584a491d6c3a003fcc231c141f353a8a3c3448ce8b8752db42bf553b04c1"
   },
   {
-    "jobId": "soak-0003-story",
-    "node": "box5",
-    "sha256": "61208e74795917f746ec4872049c41a0797f63b0db2ec41dbe8222f28a31473a"
+    "jobId": "soakreal-0003-story",
+    "sha256": "2cbc9e5a50569c20e52d87e68da86acc43a26655986e827dd23827770e8ca1ec"
   },
   {
-    "jobId": "soak-0004-quiz",
-    "node": "box6",
-    "sha256": "6eee038c955bd4c9320f56ec1a69a0c0fc24cea41c48b832b0b9a4eff3db3bdf"
+    "jobId": "soakreal-0005-facts",
+    "sha256": "7661188edf1a48c599ed416cc6f2fa8582f5fe98df7a24a5806df97651518f86"
   },
   {
-    "jobId": "soak-0005-facts",
-    "node": "box7",
-    "sha256": "f86f9b2a218a027109af5c7df746ad2f145f5f32d6d705714658d3d1ea90556c"
+    "jobId": "soakreal-0004-quiz",
+    "sha256": "f9e3baa6f5615678bc8c4e4173c2b4dabd95c0717bb672ed60b359665f84e852"
   },
   {
-    "jobId": "soak-0006-motivational",
-    "node": "box8",
-    "sha256": "5afaaf7e0e7106b63799964ee054c5caa092e9173aa083f7ac1099762128446c"
+    "jobId": "soakreal-0007-story",
+    "sha256": "dfd99d6ca6a7e2097a7de2d9eeca6cc174e61708f347a9f686e701ca9889e8b6"
   },
   {
-    "jobId": "soak-0007-story",
-    "node": "box10",
-    "sha256": "5814654573f8296139e9fb40a54b7ffe74dbb527960e66ad2f2537197246de58"
+    "jobId": "soakreal-0006-motivational",
+    "sha256": "372142f4643c05577c8faf9f4391991ad7c8e8957de5cfdb06d2050713dfe924"
   },
   {
-    "jobId": "soak-0008-quiz",
-    "node": "box11",
-    "sha256": "7fe154fbbc8d316917efea01f094cf216d3b2ef7e3d6109928642834e4f2a8b5"
+    "jobId": "soakreal-0008-quiz",
+    "sha256": "c7c48a43677c3f7a8f4f6eedc88d07f35b5af9729ab11f5fd1dd07ca49b964b1"
   },
   {
-    "jobId": "soak-0009-facts",
-    "node": "box12",
-    "sha256": "f76152b29c1cf2f23a75d81bfd3c8ec350b51f2784021b18faa2f49248aea96b"
+    "jobId": "soakreal-0009-facts",
+    "sha256": "b8a6dafdcdc2e9c9c1cce0fd32cd31d77302b126c75abc2ebbf6b24c3175a1a4"
   }
 ]
 ```

@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
 import random
 import shutil
 import sqlite3
@@ -239,6 +240,12 @@ class DiskQuotaManager:
     def measure_disk_usage(self, target: Optional[Path] = None) -> Tuple[float, int, int, int]:
         check_path = target or self.scratch_root
         check_path.mkdir(parents=True, exist_ok=True)
+        quota_env = os.environ.get("SHORTFORGE_SCRATCH_QUOTA_BYTES")
+        if quota_env and self._disk_usage_fn == self._default_disk_usage:
+            total = max(1, int(quota_env))
+            used = sum(f.stat().st_size for f in check_path.rglob("*") if f.is_file())
+            free = max(0, total - used)
+            return used / total, total, used, free
         total, used, free = self._disk_usage_fn(check_path)
         ratio = (used / total) if total > 0 else 0.0
         return ratio, total, used, free

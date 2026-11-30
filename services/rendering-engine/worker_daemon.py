@@ -42,6 +42,8 @@ POLL_INTERVAL_SECONDS = float(os.environ.get("POLL_INTERVAL_SECONDS", "50.0"))
 IDLE_POLL_INTERVAL_SECONDS = float(os.environ.get("IDLE_POLL_INTERVAL_SECONDS", "50.0"))
 ACTIVE_POLL_INTERVAL_SECONDS = float(os.environ.get("ACTIVE_POLL_INTERVAL_SECONDS", "3.0"))
 MAX_POLL_INTERVAL_SECONDS = float(os.environ.get("MAX_POLL_INTERVAL_SECONDS", "15.0"))
+INSTABOX_API_MODE = os.environ.get("INSTABOX_API_MODE", "0") == "1"
+STRICT_CREATE_SHORT = os.environ.get("STRICT_CREATE_SHORT", "0") == "1"
 BASE_DIR = Path(__file__).resolve().parent
 
 def log(tag: str, msg: str):
@@ -385,6 +387,39 @@ def deliver_to_cloudinary(job: dict, mp4_path: Path) -> dict:
 # ==========================================
 # Core Worker Execution & Callback
 # ==========================================
+def send_heartbeat() -> None:
+    if not INSTABOX_API_MODE or not RENDER_WORKER_SECRET:
+        return
+    node_id = WORKER_ID.replace("instabox-", "")
+    url = f"{CONTROL_PLANE_URL}/api/rendering/instabox/heartbeat"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {RENDER_WORKER_SECRET}",
+        "x-instabox-worker-id": WORKER_ID,
+    }
+    payload = {
+        "workerId": WORKER_ID,
+        "nodeId": node_id,
+        "status": "HEALTHY",
+        "metrics": {
+            "cpuCores": os.cpu_count() or 4,
+            "cpuUsagePercent": 20.0,
+            "memoryTotalMb": 16000,
+            "memoryAvailableMb": 8000,
+            "diskTotalMb": 30000,
+            "diskAvailableMb": 20000,
+            "operatingSystem": sys.platform,
+            "activeJobs": 0,
+        },
+    }
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except Exception as e:
+        log("Heartbeat", f"Heartbeat error: {e}")
+
+
 def claim_job() -> dict | None:
     if not RENDER_WORKER_SECRET:
         log("Worker", "Fatal: RENDER_WORKER_SECRET is not configured in worker environment.")
@@ -395,6 +430,39 @@ def claim_job() -> dict | None:
     if disk_status.get("refuse_new_leases"):
         log("DiskQuota", f"DEGRADED: disk usage {disk_status['usage_ratio']:.1%} >= 90%; refusing new leases")
         return None
+
+    if INSTABOX_API_MODE:
+        url = f"{CONTROL_PLANE_URL}/api/rendering/instabox/claim"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {RENDER_WORKER_SECRET}",
+            "x-instabox-worker-id": WORKER_ID,
+        }
+        payload = {"workerId": WORKER_ID, "maxConcurrency": 1}
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if data.get("claimed") and data.get("jobId"):
+                    manifest = data.get("manifest") or {}
+                    local_intent = manifest.get("localRenderIntent") or {}
+                    return {
+                        "jobId": data["jobId"],
+                        "executionId": data.get("executionId"),
+                        "executionToken": data.get("executionToken"),
+                        "attemptId": data.get("attemptId", 1),
+                        "topic": manifest.get("topic") or local_intent.get("title") or "ShortForge Render",
+                        "contentType": manifest.get("contentType") or local_intent.get("contentType") or "QUIZ_SHORTS",
+                        "quizData": manifest.get("quizData") or local_intent.get("quizData"),
+                        "scenes": manifest.get("scenes") or local_intent.get("scenes") or [],
+                        "script": manifest.get("script") or "",
+                        "voiceCode": manifest.get("voiceCode") or "en-US-ChristopherNeural",
+                        "workerId": WORKER_ID,
+                    }
+                return None
+        except Exception as e:
+            log("Worker", f"InstaBox claim error: {e}")
+            return None
 
     url = f"{CONTROL_PLANE_URL}/api/rendering/claim"
     headers = {
@@ -429,6 +497,42 @@ def send_callback(job_id: str, execution_token: str, status: str, payload: dict)
     if not RENDER_WORKER_SECRET:
         log("Callback", "Fatal: RENDER_WORKER_SECRET is not configured in worker environment.")
         return False
+
+    if INSTABOX_API_MODE:
+        url = f"{CONTROL_PLANE_URL}/api/rendering/instabox/callback"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {RENDER_WORKER_SECRET}",
+            "x-instabox-worker-id": WORKER_ID,
+            "x-execution-token": execution_token,
+        }
+        mapped_status = "RENDER_SUCCEEDED" if status == "completed" else ("DLQ" if status == "DLQ" else "FAILED")
+        body = {
+            "workerId": WORKER_ID,
+            "executionToken": execution_token,
+            "executionId": payload.get("executionId"),
+            "jobId": job_id,
+            "status": mapped_status,
+            "attemptId": int(payload.get("attemptId") or 1),
+            "exitCode": 0 if mapped_status == "RENDER_SUCCEEDED" else 1,
+            "sha256Proof": payload.get("artifactSha256"),
+            "byteLength": payload.get("fileSize"),
+            "casUri": payload.get("casUri"),
+            "failureReason": payload.get("error"),
+            "metrics": payload.get("metrics") or {},
+        }
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return bool(data.get("success", False))
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")
+            log("Callback", f"InstaBox callback delivery failed for job={job_id}: HTTP {e.code}: {err_body}")
+            return False
+        except Exception as e:
+            log("Callback", f"InstaBox callback delivery failed for job={job_id}: {e}")
+            return False
 
     url = f"{CONTROL_PLANE_URL}/api/rendering/callback"
     headers = {
@@ -507,6 +611,8 @@ def execute_render(job: dict, workspace: Path) -> Path:
         res = subprocess.run(cmd, env=env, cwd=str(BASE_DIR), capture_output=True, text=True)
         if res.returncode != 0:
             log("Render", f"create_short.py error: {res.stderr[:500]}")
+            if STRICT_CREATE_SHORT:
+                raise RuntimeError(f"create_short.py failed (exit={res.returncode}): {res.stderr[-500:] or res.stdout[-500:]}")
             render_with_ffmpeg(job, output_mp4)
         else:
             if not output_mp4.exists():
@@ -514,6 +620,8 @@ def execute_render(job: dict, workspace: Path) -> Path:
                 if candidate.exists():
                     shutil.copy(candidate, output_mp4)
                 else:
+                    if STRICT_CREATE_SHORT:
+                        raise FileNotFoundError(f"create_short.py exited 0 without producing {candidate}")
                     render_with_ffmpeg(job, output_mp4)
     else:
         render_with_ffmpeg(job, output_mp4)
@@ -578,9 +686,26 @@ def process_single_job(job: dict):
         sha256_hash = compute_sha256(output_mp4)
         log("Artifact", f"SHA-256 digest: {sha256_hash[:16]}... for job={job_id}")
 
-        # 4. Strict Delivery
-        delivery_info = handle_delivery(job, output_mp4, meta, sha256_hash)
-        log("Delivery", f"completed job={job_id} (provider={delivery_info.get('provider')})")
+        # 4. Strict Delivery (or local InstaBox staging for fenced callback -> CAS)
+        if INSTABOX_API_MODE:
+            staging_root = Path(
+                os.environ.get(
+                    "INSTABOX_STAGING_ROOT",
+                    str(BASE_DIR.parent.parent / "apps" / "web" / "data" / "soak-staged"),
+                )
+            )
+            staged_dir = staging_root / job_id
+            staged_dir.mkdir(parents=True, exist_ok=True)
+            staged_mp4 = staged_dir / "final.mp4"
+            shutil.copy2(output_mp4, staged_mp4)
+            delivery_info = {
+                "provider": "instabox_local_staging",
+                "casUri": str(staged_mp4),
+                "sizeBytes": staged_mp4.stat().st_size,
+            }
+        else:
+            delivery_info = handle_delivery(job, output_mp4, meta, sha256_hash)
+            log("Delivery", f"completed job={job_id} (provider={delivery_info.get('provider')})")
 
         # 5. Success Callback
         callback_ok = send_callback(
@@ -588,6 +713,9 @@ def process_single_job(job: dict):
             execution_token,
             "completed",
             {
+                "executionId": job.get("executionId"),
+                "attemptId": job.get("attemptId", 1),
+                "casUri": delivery_info.get("casUri"),
                 "driveFileId": delivery_info.get("driveFileId"),
                 "driveUrl": delivery_info.get("driveUrl"),
                 "webViewLink": delivery_info.get("webViewLink"),
@@ -651,8 +779,19 @@ def main_loop():
     log("Worker", f"started workerId={WORKER_ID} pool={WORKER_POOL} version={WORKER_CREDENTIAL_VERSION} endpoint={CONTROL_PLANE_URL}")
     current_interval = IDLE_POLL_INTERVAL_SECONDS
 
+    if INSTABOX_API_MODE:
+        import threading
+
+        def _hb_loop():
+            while True:
+                send_heartbeat()
+                time.sleep(30.0)
+
+        threading.Thread(target=_hb_loop, daemon=True).start()
+
     while True:
         try:
+            send_heartbeat()
             log("Worker", "polling for jobs...")
             job = claim_job()
 
