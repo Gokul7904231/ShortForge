@@ -2,15 +2,15 @@
 
 - **Execution Topology:** Single host, loopback HTTP (`127.0.0.1:3099`), 2 worker processes (`instabox-box2`, `instabox-box3`)
 - **Physical InstaBox Fleet Status:** OFFLINE since 2026-11-21/23 (cross-node determinism: **UNPROVEN**)
-- **Unique Jobs Dispatched:** 200 (total attempt records: 209)
+- **Unique Jobs Dispatched:** 200 (total attempt records: 218)
 - **First-Pass Yield:** 191/200 (95.50%)
 - **S1-host (Healed Final Yield):** 191/200 (95.50%)
-- **DLQ (Exhausted 3 Attempts):** 0
+- **DLQ (Exhausted 3 Attempts):** 9
 - **S2-host (Escape Rate from 12 bad fixtures):** 0/12 (0.0000)
 - **Degraded TTS Count (edge-tts fallback):** 1/200
 - **MTBF-host:** 22.2 jobs
-- **Wall Time:** 11150.27s (expected=10473.23s, reconciled=True, drift=6.46%)
-- **Latency (ms):** p50=95591.5ms | p95=131881.1ms | p99=300011.1ms
+- **Wall Time:** 12144.88s (expected=11437.33s, reconciled=True, drift=6.19%)
+- **Latency (ms):** p50=96052.4ms | p95=135199.5ms | p99=250381.8ms
 - **Measured Media (every passed job):** avg_lufs=-13.51 LUFS | avg_dbtp=-2.45 dBTP | faststart=191/191
 - **Content Types:** {'facts': 50, 'quiz': 50, 'story': 50, 'motivational': 50}
 - **Telemetry Log:** `C:\Users\ASUS\OneDrive\Desktop\123\aishorts\.tmp\soak-real\results.jsonl`
@@ -53,12 +53,12 @@
   {
     "scenario": "subprocess_kill_worker",
     "worker": "instabox-box2",
-    "killedPid": 42940
+    "killedPid": 42284
   },
   {
     "scenario": "nextjs_server_restart",
-    "oldPid": 41500,
-    "newPid": 38160
+    "oldPid": 39836,
+    "newPid": 45748
   }
 ]
 ```
