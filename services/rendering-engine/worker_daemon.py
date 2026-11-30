@@ -457,6 +457,7 @@ def claim_job() -> dict | None:
                         "scenes": manifest.get("scenes") or local_intent.get("scenes") or [],
                         "script": manifest.get("script") or "",
                         "voiceCode": manifest.get("voiceCode") or "en-US-ChristopherNeural",
+                        "voiceId": manifest.get("voiceId") or local_intent.get("voiceId"),
                         "workerId": WORKER_ID,
                     }
                 return None
@@ -698,6 +699,18 @@ def process_single_job(job: dict):
             staged_dir.mkdir(parents=True, exist_ok=True)
             staged_mp4 = staged_dir / "final.mp4"
             shutil.copy2(output_mp4, staged_mp4)
+            result_candidates = [
+                output_mp4.parent / job_id / "result.json",
+                output_mp4.parent / "result.json",
+                workspace_dir / job_id / "result.json",
+                workspace_dir / "result.json",
+            ]
+            src_result = next((p for p in result_candidates if p.exists()), None)
+            if src_result is None:
+                raise FileNotFoundError(
+                    f"Missing result.json for job={job_id} in {[str(p) for p in result_candidates]}"
+                )
+            shutil.copy2(src_result, staged_dir / "result.json")
             delivery_info = {
                 "provider": "instabox_local_staging",
                 "casUri": str(staged_mp4),

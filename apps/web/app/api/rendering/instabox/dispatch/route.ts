@@ -14,6 +14,9 @@ import {
   type InstaBoxWorkerNodeId,
 } from "@/factoryos/core/compute/instabox/InstaBoxContracts";
 
+const ALLOWED_VOICES = new Set(["af_heart", "af_bella"]);
+const DEFAULT_VOICE_ID = "af_heart";
+
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
@@ -138,6 +141,15 @@ export async function POST(request: NextRequest) {
     const durationSeconds = Math.max(1, Math.min(maxDurationSeconds, Number(body.duration || 2)));
     const jobId = body.jobId || `instabox-job-${targetNodeId || "fleet"}-${Date.now().toString(36)}`;
     const topic = body.topic || "ShortForge FactoryOS Distributed Render";
+    const voiceId =
+      body.voiceId === undefined || body.voiceId === null ? DEFAULT_VOICE_ID : body.voiceId;
+
+    if (typeof voiceId !== "string" || !ALLOWED_VOICES.has(voiceId)) {
+      return NextResponse.json(
+        { success: false, error: `Unknown voiceId: ${String(voiceId)}` },
+        { status: 400 },
+      );
+    }
 
     const nodeIndex = targetNodeId ? parseInt(targetNodeId.replace(/\D/g, "") || "1", 10) : 1;
     const audioFreq = 220 + ((nodeIndex * 55) % 880);
@@ -195,6 +207,7 @@ export async function POST(request: NextRequest) {
         topic,
         duration: durationSeconds,
         fps: 30,
+        voiceId,
         localRenderIntent,
         targetNodeId,
       },

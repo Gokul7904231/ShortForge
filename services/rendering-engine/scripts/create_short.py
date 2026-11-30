@@ -41,6 +41,7 @@ from core.recovery import (
     StageBudgetExhaustedError,
 )
 from core.timeline import ScenePlan, TimelinePlan
+from core.voice_registry import DEFAULT_VOICE, resolve as resolve_voice
 
 
 class VisualAssetGenerationError(RuntimeError):
@@ -48,37 +49,200 @@ class VisualAssetGenerationError(RuntimeError):
 
 
 _DEGRADED_TTS_USED = False
+_TTS_ENGINE_USED = "kokoro"
+_ACTIVE_VOICE_ID = DEFAULT_VOICE
 
 
-def _synthesize_sapi_to_file(text: str, out_path: Path) -> None:
-    """Offline Windows SAPI speech fallback (real speech, labeled degraded_tts)."""
-    global _DEGRADED_TTS_USED
+def _rate_to_speed(rate: str | None) -> float:
+    """Convert an edge-tts rate string (e.g. '+20%') into a Kokoro speed multiplier."""
+    if not rate:
+        return 1.0
+    s = str(rate).strip().rstrip("%")
+    try:
+        pct = float(s)
+        return max(0.5, min(2.0, 1.0 + pct / 100.0))
+    except ValueError:
+        return 1.0
+
+
+def _get_tts_cas_dir() -> Path:
+    cas_root = Path(os.environ.get("SHORTFORGE_CAS_DIR", str(_ENGINE_ROOT / ".cas")))
+    return cas_root / "tts"
+
+
+def _write_wav_bytes_to_target(wav_bytes: bytes, out_path: Path) -> None:
+    """Write WAV bytes to out_path, transcoding to MP3 if out_path has .mp3 suffix."""
     import uuid
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_wav = out_path.parent / f"_sapi_{uuid.uuid4().hex}.wav"
-    safe_text = text.replace("'", "''")
-    ps_cmd = (
-        "Add-Type -AssemblyName System.Speech; "
-        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        f"$s.SetOutputToWaveFile('{tmp_wav}'); "
-        f"$s.Speak('{safe_text}'); "
-        "$s.Dispose()"
-    )
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], check=True, capture_output=True)
     if out_path.suffix.lower() == ".mp3":
-        ffmpeg_exe = os.environ.get("IMAGEIO_FFMPEG_EXE", "ffmpeg")
-        subprocess.run(
-            [ffmpeg_exe, "-y", "-v", "error", "-i", str(tmp_wav), "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)],
-            check=True,
-            capture_output=True,
-        )
-        tmp_wav.unlink(missing_ok=True)
+        tmp_wav = out_path.parent / f"_tts_{uuid.uuid4().hex}.wav"
+        try:
+            tmp_wav.write_bytes(wav_bytes)
+            ffmpeg_exe = os.environ.get("IMAGEIO_FFMPEG_EXE", "ffmpeg")
+            subprocess.run(
+                [ffmpeg_exe, "-y", "-v", "error", "-i", str(tmp_wav), "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)],
+                check=True,
+                capture_output=True,
+            )
+        finally:
+            tmp_wav.unlink(missing_ok=True)
     else:
-        tmp_wav.replace(out_path)
+        tmp_out = out_path.parent / f"_tts_{uuid.uuid4().hex}.wav"
+        tmp_out.write_bytes(wav_bytes)
+        tmp_out.replace(out_path)
     if not out_path.exists() or out_path.stat().st_size < 256:
-        raise RuntimeError(f"SAPI TTS produced missing/empty file: {out_path}")
-    _DEGRADED_TTS_USED = True
+        raise RuntimeError(f"TTS output missing/empty: {out_path}")
+
+
+def _local_tts(
+    text: str,
+    out_wav: Path,
+    voice: str = DEFAULT_VOICE,
+    lang: str = "en-us",
+    speed: float = 1.0,
+) -> None:
+    """Synthesize speech via local Kokoro TTS service with CAS caching."""
+    import base64
+    import urllib.request
+
+    cas_tts_dir = _get_tts_cas_dir()
+    index_dir = cas_tts_dir / "index"
+    req_hash = hashlib.sha256(f"{text}|{voice}|{lang}|{speed:.4f}".encode("utf-8")).hexdigest()
+    index_file = index_dir / f"{req_hash}.key"
+
+    if index_file.exists():
+        cached_key = index_file.read_text(encoding="utf-8").strip()
+        if cached_key:
+            cas_wav = cas_tts_dir / f"{cached_key}.wav"
+            if cas_wav.exists() and cas_wav.stat().st_size >= 256:
+                _write_wav_bytes_to_target(cas_wav.read_bytes(), out_wav)
+                return
+
+    base_url = os.environ.get("SHORTFORGE_TTS_URL", "http://127.0.0.1:8200").rstrip("/")
+    payload = json.dumps({
+        "text": text,
+        "voice": voice,
+        "lang": lang,
+        "speed": speed,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/synthesize",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    wav_b64 = data.get("wav_b64")
+    if not wav_b64:
+        raise RuntimeError("Local TTS /synthesize returned empty wav_b64")
+    wav_bytes = base64.b64decode(wav_b64)
+    if len(wav_bytes) < 256:
+        raise RuntimeError(f"Local TTS returned invalid WAV size={len(wav_bytes)}")
+
+    cache_key = data.get("cacheKey")
+    if cache_key and isinstance(cache_key, str):
+        cas_tts_dir.mkdir(parents=True, exist_ok=True)
+        index_dir.mkdir(parents=True, exist_ok=True)
+        cas_wav = cas_tts_dir / f"{cache_key}.wav"
+        tmp_cas = cas_tts_dir / f".{cache_key}.{os.getpid()}.tmp"
+        tmp_cas.write_bytes(wav_bytes)
+        tmp_cas.replace(cas_wav)
+        index_file.write_text(cache_key, encoding="utf-8")
+
+    _write_wav_bytes_to_target(wav_bytes, out_wav)
+
+
+def _split_wav_on_silence(wav_path: Path, expected_count: int) -> list[bytes]:
+    """Split a mono/stereo 16-bit PCM WAV on silence; fail closed if count != expected_count."""
+    import io
+    import struct
+    import wave
+
+    with wave.open(str(wav_path), "rb") as wf:
+        nchannels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        framerate = wf.getframerate()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+
+    if sampwidth != 2 or nframes == 0:
+        raise RuntimeError(f"Unsupported WAV format for silence split: sampwidth={sampwidth}, frames={nframes}")
+
+    total_samples = len(raw) // sampwidth
+    samples = struct.unpack(f"<{total_samples}h", raw)
+    # Mix down to mono amplitude per frame for energy detection
+    if nchannels > 1:
+        mono = [
+            sum(abs(samples[i * nchannels + c]) for c in range(nchannels)) // nchannels
+            for i in range(nframes)
+        ]
+    else:
+        mono = [abs(s) for s in samples]
+
+    win_frames = max(1, int(framerate * 0.02))  # 20ms windows
+    win_rms: list[float] = []
+    for start in range(0, len(mono), win_frames):
+        chunk = mono[start : start + win_frames]
+        if chunk:
+            win_rms.append(math.sqrt(sum(v * v for v in chunk) / len(chunk)))
+
+    peak = max(win_rms) if win_rms else 0.0
+    thresh = max(180.0, peak * 0.03)
+    active = [rms >= thresh for rms in win_rms]
+
+    # Merge brief silences (< 220ms -> 11 windows) inside a single utterance
+    min_silence_wins = max(1, int(0.22 / 0.02))
+    merged = list(active)
+    i = 0
+    while i < len(merged):
+        if not merged[i]:
+            j = i
+            while j < len(merged) and not merged[j]:
+                j += 1
+            if i > 0 and j < len(merged) and (j - i) < min_silence_wins:
+                for k in range(i, j):
+                    merged[k] = True
+            i = j
+        else:
+            i += 1
+
+    # Extract contiguous active regions >= 60ms (3 windows)
+    min_speech_wins = 3
+    segments_frames: list[tuple[int, int]] = []
+    i = 0
+    while i < len(merged):
+        if merged[i]:
+            j = i
+            while j < len(merged) and merged[j]:
+                j += 1
+            if (j - i) >= min_speech_wins:
+                pad_wins = 2  # 40ms padding
+                f_start = max(0, (i - pad_wins) * win_frames)
+                f_end = min(nframes, (j + pad_wins) * win_frames)
+                segments_frames.append((f_start, f_end))
+            i = j
+        else:
+            i += 1
+
+    if len(segments_frames) != expected_count:
+        raise RuntimeError(
+            f"Silence split segment count mismatch: expected={expected_count}, got={len(segments_frames)}"
+        )
+
+    bytes_per_frame = nchannels * sampwidth
+    out_wavs: list[bytes] = []
+    for f_start, f_end in segments_frames:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as out_wf:
+            out_wf.setnchannels(nchannels)
+            out_wf.setsampwidth(sampwidth)
+            out_wf.setframerate(framerate)
+            out_wf.writeframes(raw[f_start * bytes_per_frame : f_end * bytes_per_frame])
+        out_wavs.append(buf.getvalue())
+    return out_wavs
 
 
 def validate_motivational_preflight(scenes_list: list) -> list:
@@ -409,6 +573,8 @@ def _finalize_render_and_upload(
                 "videoSizeMb": video_size_mb,
                 "playable": probe.get("playable", True),
                 "audioDetected": probe.get("audioDetected", True),
+                "degraded_tts": _DEGRADED_TTS_USED,
+                "ttsEngine": _TTS_ENGINE_USED,
             },
         )
         nested_res = out_dir / job_id / "result.json"
@@ -435,6 +601,8 @@ def _finalize_render_and_upload(
             "cache": {"hits": cache_hits, "misses": cache_misses},
             "videoDuration": dur,
             "videoSizeMb": video_size_mb,
+            "degraded_tts": _DEGRADED_TTS_USED,
+            "ttsEngine": _TTS_ENGINE_USED,
         }
         try:
             (out_dir / "result.json").write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -464,16 +632,31 @@ def _run(cmd: list[str], *, cwd: Path | None = None) -> None:
     subprocess.run(cmd, check=True, cwd=str(cwd) if cwd else None)
 
 
-def _edge_tts(text: str, out_wav: Path, voice: str = "en-US-ChristopherNeural", rate: str | None = None) -> None:
-    """Generates high-quality neural TTS audio from text using edge-tts library asynchronously.
-    Bypasses external GPU requirements entirely.
-    """
+def _edge_tts(
+    text: str,
+    out_wav: Path,
+    voice: str = "en-US-ChristopherNeural",
+    rate: str | None = None,
+    voice_id: str | None = None,
+) -> None:
+    """Generates TTS audio: local Kokoro TTS primary, edge-tts secondary fallback."""
+    global _DEGRADED_TTS_USED, _TTS_ENGINE_USED
     import asyncio
     import edge_tts
     import time as _sleep
     import uuid
 
     out_wav.parent.mkdir(parents=True, exist_ok=True)
+    target_voice = voice_id or _ACTIVE_VOICE_ID
+    try:
+        _local_tts(text, out_wav, voice=target_voice, lang="en-us", speed=_rate_to_speed(rate))
+        if not _DEGRADED_TTS_USED:
+            _TTS_ENGINE_USED = "kokoro"
+        return
+    except Exception as local_err:
+        print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed ({local_err}); falling back to edge-tts")
+        _DEGRADED_TTS_USED = True
+        _TTS_ENGINE_USED = "edge-tts"
 
     # Resolve shared memory path for temporary MP3 synthesis to prevent disk write
     shm_dir = Path("/dev/shm")
@@ -495,10 +678,6 @@ def _edge_tts(text: str, out_wav: Path, voice: str = "en-US-ChristopherNeural", 
                 break
             except Exception as e:
                 if attempt == max_retries - 1:
-                    if os.environ.get("SHORTFORGE_ALLOW_SAPI_TTS") == "1" and os.name == "nt":
-                        print(f"[EDGE-TTS][DEGRADED_TTS] Falling back to Windows SAPI: {e}")
-                        _synthesize_sapi_to_file(text, out_wav)
-                        return
                     print(f"[EDGE-TTS] Failed after {max_retries} attempts: {e}")
                     raise
                 sleep_time = 2 ** attempt
@@ -914,29 +1093,41 @@ def _process_flag_background(flag_url: str, out_path: Path) -> bool:
 
 
 async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Path) -> None:
-    """Generates a single TTS audio clip as an MP3 asynchronously.
-    Includes network retry logic for robustness.
-    """
-    import edge_tts
+    """Generates a single TTS audio clip: local Kokoro TTS primary, edge-tts secondary fallback."""
+    global _DEGRADED_TTS_USED, _TTS_ENGINE_USED
     import asyncio
-    
+    import edge_tts
+
+    try:
+        await asyncio.to_thread(
+            _local_tts,
+            text,
+            out_mp3,
+            _ACTIVE_VOICE_ID,
+            "en-us",
+            _rate_to_speed(rate),
+        )
+        if not _DEGRADED_TTS_USED:
+            _TTS_ENGINE_USED = "kokoro"
+        return
+    except Exception as local_err:
+        print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed for {out_mp3.name} ({local_err}); falling back to edge-tts")
+        _DEGRADED_TTS_USED = True
+        _TTS_ENGINE_USED = "edge-tts"
+
     r = rate if rate else "+0%"
     max_retries = 3
     for attempt in range(max_retries):
         try:
             communicate = edge_tts.Communicate(text, voice, rate=r)
             await communicate.save(str(out_mp3))
-            
+
             # Verify file exists and is readable
             if out_mp3.exists() and out_mp3.stat().st_size >= 256:
                 return
             raise RuntimeError(f"Generated MP3 file too small or empty: {out_mp3}")
         except Exception as e:
             if attempt == max_retries - 1:
-                if os.environ.get("SHORTFORGE_ALLOW_SAPI_TTS") == "1" and os.name == "nt":
-                    print(f"[EDGE-TTS][DEGRADED_TTS] Falling back to Windows SAPI for {out_mp3.name}: {e}")
-                    _synthesize_sapi_to_file(text, out_mp3)
-                    return
                 print(f"[EDGE-TTS] Failed concurrent generation of {out_mp3.name} after {max_retries} attempts: {e}")
                 raise
             sleep_time = 2 ** attempt
@@ -1176,6 +1367,9 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
                     print(f"[Watermark] Failed to load {wmc}: {wm_e}")
 
         # 4. Audio Synthesis
+        global _ACTIVE_VOICE_ID, _TTS_ENGINE_USED
+        resolved_voice = resolve_voice(job.get("voiceId"))
+        _ACTIVE_VOICE_ID = str(resolved_voice.get("voice_id") or resolved_voice.get("id"))
         tts_start = time.perf_counter()
         ffmpeg_exe = os.environ.get("IMAGEIO_FFMPEG_EXE", "ffmpeg")
 
@@ -1191,12 +1385,14 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
         tts_requests = []
         hook_mp3 = shm_dir / f"quiz_{job_id}_hook.mp3"
-        tts_requests.append({
+        hook_req = {
             "text": quiz_data.get("hook", "Let's test your knowledge."),
             "mp3": hook_mp3,
-            "rate": "+20%"
-        })
+            "rate": "+20%",
+        }
+        tts_requests.append(hook_req)
 
+        question_groups: list[list[dict]] = []
         is_rapid = len(questions) <= 8
         rapid_rate = "+30%" if is_rapid else "+20%"
         for idx, q in enumerate(questions):
@@ -1209,36 +1405,84 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
             a_narr = f"{q['answer']}" if "answer" in q else f"{q['options'][q['answerIndex']]}"
             exp_narr = q.get("explanation", "").strip() if not is_rapid else ""
 
-            tts_requests.append({"text": q_narr, "mp3": q_mp3, "rate": rapid_rate})
-            tts_requests.append({"text": a_narr, "mp3": a_mp3, "rate": "+25%"})
+            group: list[dict] = [
+                {"text": q_narr, "mp3": q_mp3, "rate": rapid_rate},
+                {"text": a_narr, "mp3": a_mp3, "rate": "+25%"},
+            ]
             if exp_narr:
-                tts_requests.append({"text": exp_narr, "mp3": exp_mp3, "rate": "+20%"})
+                group.append({"text": exp_narr, "mp3": exp_mp3, "rate": "+20%"})
+            tts_requests.extend(group)
+            question_groups.append(group)
 
         outro_mp3 = shm_dir / f"quiz_{job_id}_outro.mp3"
-        tts_requests.append({
+        outro_req = {
             "text": "For more quizzes, subscribe and comment your score below!",
             "mp3": outro_mp3,
-            "rate": "+20%"
-        })
+            "rate": "+20%",
+        }
+        tts_requests.append(outro_req)
+
+        async def _synth_question_group(idx: int, group: list[dict]) -> None:
+            bundle_wav = shm_dir / f"quiz_{job_id}_bundle_{idx}.wav"
+            created_files.add(bundle_wav)
+            try:
+                bundled_text = "\n\n...\n\n".join(seg["text"] for seg in group)
+                await asyncio.to_thread(
+                    _local_tts,
+                    bundled_text,
+                    bundle_wav,
+                    _ACTIVE_VOICE_ID,
+                    "en-us",
+                    _rate_to_speed(group[0]["rate"]),
+                )
+                split_wavs = await asyncio.to_thread(_split_wav_on_silence, bundle_wav, len(group))
+                for seg, wav_bytes in zip(group, split_wavs):
+                    await asyncio.to_thread(_write_wav_bytes_to_target, wav_bytes, seg["mp3"])
+                if not _DEGRADED_TTS_USED:
+                    _TTS_ENGINE_USED = "kokoro"
+                return
+            except Exception as bundle_err:
+                print(
+                    f"[TTS][QUIZ_BUNDLE] Group {idx} bundle/split failed ({bundle_err}); "
+                    "falling back to per-segment synthesis"
+                )
+            for seg in group:
+                await _async_generate_tts_mp3(
+                    text=seg["text"],
+                    voice=voice_code,
+                    rate=seg["rate"],
+                    out_mp3=seg["mp3"],
+                )
 
         async def run_concurrent_tts():
-            tasks = []
             for req in tts_requests:
                 created_files.add(req["mp3"])
-                tasks.append(
-                    asyncio.create_task(
-                        _async_generate_tts_mp3(
-                            text=req["text"],
-                            voice=voice_code,
-                            rate=req["rate"],
-                            out_mp3=req["mp3"]
-                        )
+            tasks = [
+                asyncio.create_task(
+                    _async_generate_tts_mp3(
+                        text=hook_req["text"],
+                        voice=voice_code,
+                        rate=hook_req["rate"],
+                        out_mp3=hook_req["mp3"],
                     )
-                )
+                ),
+                *[
+                    asyncio.create_task(_synth_question_group(idx, group))
+                    for idx, group in enumerate(question_groups)
+                ],
+                asyncio.create_task(
+                    _async_generate_tts_mp3(
+                        text=outro_req["text"],
+                        voice=voice_code,
+                        rate=outro_req["rate"],
+                        out_mp3=outro_req["mp3"],
+                    )
+                ),
+            ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
-            for res, req in zip(results, tts_requests):
+            for res in results:
                 if isinstance(res, Exception):
-                    raise RuntimeError(f"Concurrent TTS failed for segment text '{req['text']}': {res}")
+                    raise RuntimeError(f"Concurrent TTS failed: {res}")
 
         def _f03_tts_stage(_inp: dict) -> dict:
             import base64
@@ -1869,6 +2113,8 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
                     "fps": FPS,
                     "resolution": "1080x1920",
                     "timings": timings,
+                    "degraded_tts": _DEGRADED_TTS_USED,
+                    "ttsEngine": _TTS_ENGINE_USED,
                 }
                 (out_dir / "result.json").write_text(
                     json.dumps(fail_payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -1917,6 +2163,9 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
 
 def main() -> None:
+    global _DEGRADED_TTS_USED, _TTS_ENGINE_USED, _ACTIVE_VOICE_ID
+    _DEGRADED_TTS_USED = False
+    _TTS_ENGINE_USED = "kokoro"
     start_time = time.time()
     parser = argparse.ArgumentParser(
         description="Hybrid short generator: images + voice + captions -> final.mp4"
@@ -1927,6 +2176,9 @@ def main() -> None:
 
     job_path = Path(args.jobJsonPath)
     job = json.loads(job_path.read_text(encoding="utf-8"))
+
+    resolved_voice = resolve_voice(job.get("voiceId"))
+    _ACTIVE_VOICE_ID = str(resolved_voice.get("voice_id") or resolved_voice.get("id"))
 
     topic = str(job.get("topic", ""))
     script = str(job.get("script", ""))
@@ -1975,6 +2227,7 @@ def main() -> None:
                     "resolution": result.get("resolution", "1080x1920"),
                     "cache": {"hits": 0, "misses": 0},
                     "degraded_tts": _DEGRADED_TTS_USED,
+                    "ttsEngine": _TTS_ENGINE_USED,
                 },
             )
             print(f"[Worker] Wrote quiz staging result.json to {out_dir / 'result.json'}")
@@ -2085,7 +2338,7 @@ def main() -> None:
 
         step2_start = time.time()
         try:
-            _edge_tts(tts_text, out_audio)
+            _edge_tts(tts_text, out_audio, voice_id=_ACTIVE_VOICE_ID)
             print("[STEP 2] Audio complete")
         except Exception as e:
             print(f"[ERROR][STEP 2] {e}")

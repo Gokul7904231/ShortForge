@@ -29,15 +29,15 @@ import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENGINE_ROOT = REPO_ROOT / "services" / "rendering-engine"
 if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
-from core.commit import compute_file_sha256  # noqa: E402
-from core.recovery import DiskQuotaManager  # noqa: E402
+from core.commit import compute_file_sha256
+from core.recovery import DiskQuotaManager
 
 TOPICS = [
     "Quantum Mechanics",
@@ -130,7 +130,6 @@ def _start_worker(repo_root: Path, port: int, node_id: str, staging_root: Path, 
     env["INSTABOX_API_MODE"] = "1"
     env["STRICT_CREATE_SHORT"] = "1"
     env["SHORTFORGE_LOCAL_STAGE_ONLY"] = "1"
-    env["SHORTFORGE_ALLOW_SAPI_TTS"] = "1"
     env["INSTABOX_STAGING_ROOT"] = str(staging_root)
     env["SHORTFORGE_SCRATCH_ROOT"] = str(scratch_root)
     env["SHORTFORGE_SCRATCH_QUOTA_BYTES"] = str(4 * 1024 * 1024 * 1024)
@@ -148,7 +147,7 @@ def _start_worker(repo_root: Path, port: int, node_id: str, staging_root: Path, 
     )
 
 
-def _measure_media_every_job(mp4_path: Path) -> Dict[str, Any]:
+def _measure_media_every_job(mp4_path: Path) -> dict[str, Any]:
     probe_cmd = [
         "ffprobe", "-v", "error",
         "-show_entries", "stream=codec_type,codec_name,width,height,nb_frames,duration",
@@ -159,10 +158,14 @@ def _measure_media_every_job(mp4_path: Path) -> Dict[str, Any]:
     data = json.loads(res.stdout)
     streams = data.get("streams", [])
     v = next((s for s in streams if s.get("codec_type") == "video"), {})
+    a = next((s for s in streams if s.get("codec_type") == "audio"), {})
     nb_frames = int(v.get("nb_frames") or 0)
     v_dur = float(v.get("duration") or 0.0)
+    a_dur = float(a.get("duration") or 0.0)
+    if not a_dur or not v_dur:
+        raise RuntimeError(f"Missing audio or video stream duration in {mp4_path} (v_dur={v_dur}, a_dur={a_dur})")
     f_dur = float((data.get("format") or {}).get("duration") or v_dur)
-    drift_ms = round(abs(v_dur - f_dur) * 1000.0, 2)
+    drift_ms = round(abs(v_dur - a_dur) * 1000.0, 2)
 
     head = mp4_path.read_bytes()[:4096]
     moov_pos = head.find(b"moov")
@@ -185,10 +188,148 @@ def _measure_media_every_job(mp4_path: Path) -> Dict[str, Any]:
     }
 
 
-def _build_job_payload(idx: int) -> Dict[str, Any]:
+def _read_staged_tts_metadata(staged_dir: Path, job_id: str) -> dict[str, Any]:
+    """Read degraded_tts and tts_engine/ttsEngine from staged_dir / job_id / result.json; fail if missing."""
+    result_path = staged_dir / job_id / "result.json"
+    if not result_path.exists():
+        raise FileNotFoundError(f"Missing staged result.json at {result_path}")
+    data = json.loads(result_path.read_text(encoding="utf-8"))
+    tts_engine = data.get("tts_engine") if "tts_engine" in data else data.get("ttsEngine")
+    if "degraded_tts" not in data or tts_engine is None:
+        raise KeyError(f"Missing degraded_tts or tts_engine/ttsEngine in {result_path}")
+    return {
+        "degraded_tts": bool(data["degraded_tts"]),
+        "tts_engine": str(tts_engine),
+    }
+
+
+def _assert_safe_scratch_path(scratch_root: Path, repo_root: Path) -> None:
+    """Ensure scratch_root is never the system drive root or the repository root."""
+    resolved_scratch = scratch_root.resolve()
+    resolved_repo = repo_root.resolve()
+    assert str(resolved_scratch) != str(Path(resolved_scratch.anchor)), "Refusing to operate on system drive root"
+    assert resolved_scratch != resolved_repo, "Refusing to operate on repository root"
+    assert resolved_repo in resolved_scratch.parents, "Scratch root must be scoped inside repository root"
+
+
+def _run_bounded_scratch_fill_drill(scratch_root: Path, repo_root: Path) -> dict[str, Any]:
+    """Exercise real 8MB DiskQuotaManager GC (7MB) and DRAIN (7.5MB) + worker_daemon.claim_job() refusal."""
+    _assert_safe_scratch_path(scratch_root, repo_root)
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    fill_file = scratch_root / "bounded_fill.bin"
+    prev_quota = os.environ.get("SHORTFORGE_SCRATCH_QUOTA_BYTES")
+    prev_scratch = os.environ.get("SHORTFORGE_SCRATCH_ROOT")
+
+    import worker_daemon
+
+    prev_secret = worker_daemon.RENDER_WORKER_SECRET
+    try:
+        os.environ["SHORTFORGE_SCRATCH_QUOTA_BYTES"] = str(8 * 1024 * 1024)
+        os.environ["SHORTFORGE_SCRATCH_ROOT"] = str(scratch_root)
+        if not worker_daemon.RENDER_WORKER_SECRET:
+            worker_daemon.RENDER_WORKER_SECRET = "soak-quota-drill-secret"
+
+        fill_file.write_bytes(b"\x00" * (7 * 1024 * 1024))
+        dq_gc = DiskQuotaManager(scratch_root=scratch_root).check_and_enforce()
+        if dq_gc.get("action") != "GC" or dq_gc.get("refuse_new_leases") is not False:
+            raise AssertionError(f"Expected 7MB/8MB to trigger GC without refusing leases, got {dq_gc}")
+
+        fill_file.write_bytes(b"\x00" * int(7.5 * 1024 * 1024))
+        dq_drain = DiskQuotaManager(scratch_root=scratch_root).check_and_enforce()
+        if dq_drain.get("refuse_new_leases") is not True:
+            raise AssertionError(f"Expected 7.5MB/8MB to refuse_new_leases=True, got {dq_drain}")
+        if worker_daemon.claim_job() is not None:
+            raise AssertionError("Expected worker_daemon.claim_job() to return None under >=90% scratch fill")
+    finally:
+        fill_file.unlink(missing_ok=True)
+        worker_daemon.RENDER_WORKER_SECRET = prev_secret
+        if prev_quota is None:
+            os.environ.pop("SHORTFORGE_SCRATCH_QUOTA_BYTES", None)
+        else:
+            os.environ["SHORTFORGE_SCRATCH_QUOTA_BYTES"] = prev_quota
+        if prev_scratch is None:
+            os.environ.pop("SHORTFORGE_SCRATCH_ROOT", None)
+        else:
+            os.environ["SHORTFORGE_SCRATCH_ROOT"] = prev_scratch
+
+    return {
+        "scenario": "bounded_scratch_fill_90pct",
+        "scratchPath": str(scratch_root),
+        "gc_7mb": dq_gc,
+        "result": dq_drain,
+        "claim_job_returned_none": True,
+    }
+
+
+def _load_resume_state(
+    results_jsonl: Path, resume: bool
+) -> tuple[list[dict[str, Any]], set[str], Counter[str]]:
+    """Load prior results.jsonl on resume; keep all records, mark only passed jobs done, count attempts."""
+    existing_results: list[dict[str, Any]] = []
+    if resume and results_jsonl.exists():
+        for line in results_jsonl.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                existing_results.append(json.loads(line))
+    elif not resume and results_jsonl.exists():
+        results_jsonl.unlink()
+    done_ids = {r["jobId"] for r in existing_results if r.get("passed")}
+    attempts_by_job: Counter[str] = Counter(r["jobId"] for r in existing_results)
+    return existing_results, done_ids, attempts_by_job
+
+
+def _compute_soak_yield(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute first-pass and healed yield over unique jobIds (latest attempt)."""
+    first_by_job: dict[str, dict[str, Any]] = {}
+    latest_by_job: dict[str, dict[str, Any]] = {}
+    for rec in results:
+        jid = rec["jobId"]
+        if jid not in first_by_job:
+            first_by_job[jid] = rec
+        latest_by_job[jid] = rec
+    unique_jobs = len(latest_by_job)
+    first_pass_passed = sum(1 for r in first_by_job.values() if r.get("passed"))
+    healed_passed = sum(1 for r in latest_by_job.values() if r.get("passed"))
+    dlq_count = sum(
+        1
+        for r in latest_by_job.values()
+        if not r.get("passed") and (r.get("final") == "DLQ" or r.get("attempt", 1) >= 3)
+    )
+    first_pass_yield = (first_pass_passed / unique_jobs * 100.0) if unique_jobs else 0.0
+    healed_yield = (healed_passed / unique_jobs * 100.0) if unique_jobs else 0.0
+    return {
+        "uniqueJobs": unique_jobs,
+        "firstPassPassed": first_pass_passed,
+        "healedPassed": healed_passed,
+        "failed": unique_jobs - healed_passed,
+        "dlqCount": dlq_count,
+        "firstPassYieldPct": first_pass_yield,
+        "healedYieldPct": healed_yield,
+        "latestRecords": list(latest_by_job.values()),
+    }
+
+
+def _load_prior_wall_sec(soak_meta_path: Path, resume: bool) -> float:
+    if resume and soak_meta_path.exists():
+        data = json.loads(soak_meta_path.read_text(encoding="utf-8"))
+        return float(data.get("wall_sec", 0.0))
+    if not resume and soak_meta_path.exists():
+        soak_meta_path.unlink()
+    return 0.0
+
+
+def _reconcile_wall_time(
+    wall_sec: float, latencies_ms: list[float], concurrency: int, tolerance: float = 0.10
+) -> tuple[bool, float, float]:
+    expected_wall_sec = (sum(latencies_ms) / 1000.0) / max(1, concurrency)
+    if expected_wall_sec <= 0.0:
+        return True, 0.0, 0.0
+    drift_ratio = abs(wall_sec - expected_wall_sec) / expected_wall_sec
+    return drift_ratio <= tolerance, round(expected_wall_sec, 2), round(drift_ratio, 4)
+
+
+def _build_job_payload(idx: int) -> dict[str, Any]:
     ctype = CONTENT_TYPES[idx % len(CONTENT_TYPES)]
     topic = TOPICS[idx % len(TOPICS)]
-    node_id = WORKERS[idx % len(WORKERS)]
     job_id = f"soakreal-{idx:04d}-{ctype}"
     duration = 15 + (idx % 46)  # 15..60s
 
@@ -221,7 +362,7 @@ def _build_job_payload(idx: int) -> Dict[str, Any]:
     }
 
 
-def _run_bad_fixture_escape_gate(repo_root: Path, base_url: str, staging_root: Path) -> Dict[str, Any]:
+def _run_bad_fixture_escape_gate(repo_root: Path, base_url: str, staging_root: Path) -> dict[str, Any]:
     bad_dir = repo_root / "tests" / "fixtures" / "media" / "bad"
     bad_files = sorted(bad_dir.glob("*.mp4"))
     assert len(bad_files) == 12, f"Expected 12 bad fixtures, found {len(bad_files)}"
@@ -240,7 +381,7 @@ def _run_bad_fixture_escape_gate(repo_root: Path, base_url: str, staging_root: P
             headers={"Authorization": f"Bearer {sec}"},
         )
     escaped = 0
-    details: List[Dict[str, Any]] = []
+    details: list[dict[str, Any]] = []
 
     for i, bad_mp4 in enumerate(bad_files):
         gn = gate_nodes[i % len(gate_nodes)]
@@ -253,7 +394,7 @@ def _run_bad_fixture_escape_gate(repo_root: Path, base_url: str, staging_root: P
         job_id = f"bad-fixture-gate-{i:02d}"
 
         # Create active lease via dispatch in background, claim it, then POST bad MP4 to /callback
-        disp_result: Dict[str, Any] = {}
+        disp_result: dict[str, Any] = {}
 
         def _do_disp():
             code, body = _http_json(
@@ -312,7 +453,7 @@ def _run_bad_fixture_escape_gate(repo_root: Path, base_url: str, staging_root: P
     return {"total": len(bad_files), "escaped": escaped, "escapeRate": escaped / len(bad_files), "details": details}
 
 
-def _run_429_throttling_proxy_drill() -> Dict[str, Any]:
+def _run_429_throttling_proxy_drill() -> dict[str, Any]:
     attempts = {"count": 0}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -365,27 +506,24 @@ def main() -> None:
     for stale_state in (state_dir / "instabox_fleet_state.json", state_dir / "circuit_breaker.sqlite3"):
         stale_state.unlink(missing_ok=True)
 
-    # Assert bounded scratch path is NEVER the system drive root
-    assert str(scratch_root) != str(Path(scratch_root.anchor)), "Refusing to operate on system drive root"
+    _assert_safe_scratch_path(scratch_root, repo_root)
 
     results_jsonl = soak_root / "results.jsonl"
-    existing_results: List[Dict[str, Any]] = []
-    done_ids: set[str] = set()
-    if args.resume and results_jsonl.exists():
-        for line in results_jsonl.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                rec = json.loads(line)
-                existing_results.append(rec)
-                done_ids.add(rec["jobId"])
-        print(f"[SOAK-REAL] Resuming with {len(existing_results)} existing records", flush=True)
-    elif results_jsonl.exists():
-        results_jsonl.unlink()
+    soak_meta_path = soak_root / "soak_meta.json"
+    existing_results, done_ids, attempts_by_job = _load_resume_state(results_jsonl, args.resume)
+    prior_wall = _load_prior_wall_sec(soak_meta_path, args.resume)
+    if args.resume and existing_results:
+        print(
+            f"[SOAK-REAL] Resuming with {len(existing_results)} existing records "
+            f"(passed={len(done_ids)}, prior_wall={prior_wall}s)",
+            flush=True,
+        )
     jsonl_lock = threading.Lock()
 
     next_proc = _start_next_server(repo_root, args.port, state_dir)
-    worker_procs: Dict[str, subprocess.Popen] = {}
-    chaos_events: List[Dict[str, Any]] = []
-    results: List[Dict[str, Any]] = list(existing_results)
+    worker_procs: dict[str, subprocess.Popen] = {}
+    chaos_events: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = list(existing_results)
     t_wall = time.perf_counter()
 
     try:
@@ -423,16 +561,9 @@ def main() -> None:
 
         # 2. Real chaos: 429 throttling proxy & bounded scratch fill
         chaos_events.append(_run_429_throttling_proxy_drill())
-        fill_file = scratch_root / "bounded_fill.bin"
-        fill_file.write_bytes(b"\x00" * (1024 * 1024))
-        dq_res = DiskQuotaManager(
-            scratch_root=scratch_root,
-            disk_usage_fn=lambda _p: (1000, 920, 80),
-        ).check_and_enforce()
-        fill_file.unlink(missing_ok=True)
-        chaos_events.append({"scenario": "bounded_scratch_fill_90pct", "scratchPath": str(scratch_root), "result": dq_res})
+        chaos_events.append(_run_bounded_scratch_fill_drill(scratch_root, repo_root))
 
-        def _dispatch_one(idx: int) -> Dict[str, Any]:
+        def _dispatch_one(idx: int, attempt: int) -> dict[str, Any]:
             payload = _build_job_payload(idx)
             t0 = time.perf_counter()
             try:
@@ -447,28 +578,31 @@ def main() -> None:
                 code, body = 599, {"success": False, "error": f"HTTP client exception: {exc}"}
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             ok = code == 200 and bool(body.get("success"))
-            rec: Dict[str, Any] = {
+            rec: dict[str, Any] = {
                 "jobId": payload["jobId"],
+                "attempt": attempt,
                 "worker": body.get("receipt", {}).get("providerId", "instabox"),
                 "contentType": CONTENT_TYPES[idx % len(CONTENT_TYPES)],
                 "httpStatus": code,
                 "passed": ok,
                 "latencyMs": latency_ms,
-                "degraded_tts": True if os.environ.get("SHORTFORGE_ALLOW_SAPI_TTS", "1") == "1" else False,
             }
             if ok:
                 cas_path = Path(body["artifact"]["localPhysicalPath"])
                 rec["casSha256"] = body["artifact"]["computedSha256"]
                 rec["f06Status"] = body["verifierResult"]["status"]
                 rec["f07Status"] = body["f07Audit"]["overallStatus"]
+                rec.update(_read_staged_tts_metadata(staging_root, payload["jobId"]))
                 rec.update(_measure_media_every_job(cas_path))
             else:
                 rec["error"] = body.get("error")
-            with jsonl_lock:
-                with open(results_jsonl, "a", encoding="utf-8") as jf:
-                    jf.write(json.dumps(rec) + "\n")
+                if attempt >= 3:
+                    rec["final"] = "DLQ"
+            with jsonl_lock, open(results_jsonl, "a", encoding="utf-8") as jf:
+                jf.write(json.dumps(rec) + "\n")
             return rec
 
+        t_wall = time.perf_counter()
         with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
             for batch_start in range(0, args.jobs, 25):
                 if batch_start == 50 and "box2" in worker_procs:
@@ -487,37 +621,69 @@ def main() -> None:
                     chaos_events.append({"scenario": "nextjs_server_restart", "oldPid": old_pid, "newPid": next_proc.pid})
 
                 batch_end = min(args.jobs, batch_start + 25)
-                pending_indices = [i for i in range(batch_start, batch_end) if _build_job_payload(i)["jobId"] not in done_ids]
-                if not pending_indices:
+                pending_jobs: list[tuple[int, int]] = []
+                for i in range(batch_start, batch_end):
+                    jid = _build_job_payload(i)["jobId"]
+                    if jid in done_ids or attempts_by_job[jid] >= 3:
+                        continue
+                    attempt = attempts_by_job[jid] + 1
+                    attempts_by_job[jid] = attempt
+                    pending_jobs.append((i, attempt))
+                if not pending_jobs:
                     continue
-                futs = [pool.submit(_dispatch_one, i) for i in pending_indices]
+                futs = [pool.submit(_dispatch_one, i, att) for i, att in pending_jobs]
                 for fut in as_completed(futs):
                     results.append(fut.result())
-                passed_now = sum(1 for r in results if r["passed"])
-                print(f"[SOAK-REAL] {len(results)}/{args.jobs} | passed={passed_now}", flush=True)
+                yield_now = _compute_soak_yield(results)
+                print(
+                    f"[SOAK-REAL] {yield_now['uniqueJobs']}/{args.jobs} | passed={yield_now['healedPassed']}",
+                    flush=True,
+                )
     finally:
         for wp in worker_procs.values():
             _kill_proc_tree(wp)
         _kill_proc_tree(next_proc)
 
-    wall_sec = round(time.perf_counter() - t_wall, 2)
-    total = len(results)
-    passed = sum(1 for r in results if r["passed"])
-    failed = total - passed
-    degraded_tts_count = sum(1 for r in results if r.get("degraded_tts"))
-    s1_host = (passed / total * 100.0) if total else 0.0
+    wall_sec = round(prior_wall + round(time.perf_counter() - t_wall, 2), 2)
+    yield_stats = _compute_soak_yield(results)
+    latest_records = yield_stats["latestRecords"]
+    total = yield_stats["uniqueJobs"]
+    passed = yield_stats["healedPassed"]
+    failed = yield_stats["failed"]
+    first_pass_passed = yield_stats["firstPassPassed"]
+    first_pass_yield = yield_stats["firstPassYieldPct"]
+    s1_host = yield_stats["healedYieldPct"]
+    dlq_count = yield_stats["dlqCount"]
+
+    degraded_tts_count = sum(1 for r in latest_records if r.get("degraded_tts"))
     s2_host = bad_gate["escapeRate"]
     mtbf = total if failed == 0 else (total / failed)
-    latencies = sorted(r["latencyMs"] for r in results) if results else [0.0]
+    latencies = sorted(r["latencyMs"] for r in latest_records) if latest_records else [0.0]
     p50 = latencies[int(0.50 * len(latencies))]
     p95 = latencies[min(len(latencies) - 1, int(0.95 * len(latencies)))]
     p99 = latencies[min(len(latencies) - 1, int(0.99 * len(latencies)))]
-    lufs_vals = [r["lufs"] for r in results if "lufs" in r]
-    dbtp_vals = [r["dbtp"] for r in results if "dbtp" in r]
+    lufs_vals = [r["lufs"] for r in latest_records if "lufs" in r]
+    dbtp_vals = [r["dbtp"] for r in latest_records if "dbtp" in r]
     avg_lufs = round(sum(lufs_vals) / len(lufs_vals), 2) if lufs_vals else 0.0
     avg_dbtp = round(sum(dbtp_vals) / len(dbtp_vals), 2) if dbtp_vals else 0.0
-    faststart_ok = sum(1 for r in results if r.get("faststart"))
-    sample_hashes = [{"jobId": r["jobId"], "sha256": r.get("casSha256", "")} for r in results[:10]]
+    faststart_ok = sum(1 for r in latest_records if r.get("faststart"))
+    sample_hashes = [{"jobId": r["jobId"], "sha256": r.get("casSha256", "")} for r in latest_records[:10]]
+    wall_reconciled, expected_wall_sec, wall_drift_ratio = _reconcile_wall_time(
+        wall_sec, [r["latencyMs"] for r in results], args.concurrency
+    )
+    soak_meta_path.write_text(
+        json.dumps(
+            {
+                "wall_sec": wall_sec,
+                "concurrency": args.concurrency,
+                "expected_wall_sec": expected_wall_sec,
+                "wall_reconciled": wall_reconciled,
+                "wall_drift_ratio": wall_drift_ratio,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
 
     report_path = repo_root / "docs" / "acceptance" / "SF-FLAGSHIP-soak-1000.md"
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -525,15 +691,17 @@ def main() -> None:
 
 - **Execution Topology:** Single host, loopback HTTP (`127.0.0.1:{args.port}`), 2 worker processes (`instabox-box2`, `instabox-box3`)
 - **Physical InstaBox Fleet Status:** OFFLINE since 2026-11-21/23 (cross-node determinism: **UNPROVEN**)
-- **Jobs Dispatched:** {total}
+- **Unique Jobs Dispatched:** {total} (total attempt records: {len(results)})
+- **First-Pass Yield:** {first_pass_passed}/{total} ({first_pass_yield:.2f}%)
 - **S1-host (Healed Final Yield):** {passed}/{total} ({s1_host:.2f}%)
+- **DLQ (Exhausted 3 Attempts):** {dlq_count}
 - **S2-host (Escape Rate from 12 bad fixtures):** {bad_gate['escaped']}/{bad_gate['total']} ({s2_host:.4f})
-- **Degraded TTS Count (SAPI fallback):** {degraded_tts_count}/{total}
+- **Degraded TTS Count (edge-tts fallback):** {degraded_tts_count}/{total}
 - **MTBF-host:** {mtbf:.1f} jobs
-- **Wall Time:** {wall_sec}s
+- **Wall Time:** {wall_sec}s (expected={expected_wall_sec}s, reconciled={wall_reconciled}, drift={wall_drift_ratio:.2%})
 - **Latency (ms):** p50={p50}ms | p95={p95}ms | p99={p99}ms
 - **Measured Media (every passed job):** avg_lufs={avg_lufs} LUFS | avg_dbtp={avg_dbtp} dBTP | faststart={faststart_ok}/{passed}
-- **Content Types:** {dict(Counter(r['contentType'] for r in results))}
+- **Content Types:** {dict(Counter(r['contentType'] for r in latest_records))}
 - **Telemetry Log:** `{results_jsonl}`
 
 ## Chaos Drills
