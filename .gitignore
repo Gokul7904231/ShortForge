@@ -190,6 +190,10 @@ training/ascalon/data/teacher/*.tmp
 *.pth
 *.onnx
 
+# Kokoro TTS model blobs — large, re-downloadable, pinned by hash in tts_manifest.json
+services/rendering-engine/assets/tts/*.onnx
+services/rendering-engine/assets/tts/*.bin
+
 # Allow tracking canonical schema, scripts, notebooks, evals, and raw packet structures
 !training/ascalon/schemas/**
 !training/ascalon/scripts/**
