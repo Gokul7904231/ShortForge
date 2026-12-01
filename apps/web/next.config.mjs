@@ -22,6 +22,7 @@ const nextConfig = {
     '*': [
       './node_modules/@firebase/util/**/*',
       './node_modules/next/dist/compiled/stacktrace-parser/**/*',
+      './node_modules/@swc/helpers/**/*',
     ],
   },
   outputFileTracingExcludes: {
