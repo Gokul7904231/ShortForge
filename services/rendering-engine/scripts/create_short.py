@@ -1184,6 +1184,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
         }
 
     job_id = str(job.get("jobId") or out_dir.name)
+    attempt_id = int(job.get("attemptId") or 1)
 
     # 1. Strict 4-Option Validation (Renderer does not invent missing options)
     questions = quiz_data.get("questions", [])
@@ -1268,6 +1269,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
                     "preflight_items": preflight_items,
                 },
                 stages=[("F02", _f02_quiz_preflight), ("F03", _f03_audio_asset_prep)],
+                attempt_id=attempt_id,
             )
         except (GlobalBudgetExhaustedError, StageBudgetExhaustedError) as budget_err:
             _notify_dlq_if_configured(job, job_id, dag_runner, budget_err)
@@ -1505,6 +1507,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
                 },
                 stages=[("F03_TTS", _f03_tts_stage)],
                 stage_kinds={"F03_TTS": "voice"},
+                attempt_id=attempt_id,
             )
         except (GlobalBudgetExhaustedError, StageBudgetExhaustedError) as budget_err:
             _notify_dlq_if_configured(job, job_id, dag_runner, budget_err)
@@ -2043,6 +2046,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
                 job_id=f"{job_id}_quiz_encode",
                 initial_input={"outAudio": str(out_audio), "totalFrames": total_frames, "outFinal": str(out_final)},
                 stages=[("F05_ENCODE", _f05_encode_stage)],
+                attempt_id=attempt_id,
             )
         except (GlobalBudgetExhaustedError, StageBudgetExhaustedError) as budget_err:
             _notify_dlq_if_configured(job, job_id, dag_runner, budget_err)

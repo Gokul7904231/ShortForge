@@ -60,6 +60,44 @@ def test_p5_durable_sqlite_budgets_survive_process_restart(tmp_path: Path) -> No
     assert data["jobId"] == "job-restart-1"
 
 
+def test_p5_stage_budget_is_per_dispatch_attempt(tmp_path: Path) -> None:
+    """Attempt 1 and 2 each get 3 fresh F03_TTS tries; attempt 4 is refused by the job cap."""
+    runner = CheckpointedDAGRunner(
+        cas_dir=tmp_path / "cas",
+        dlq_dir=tmp_path / "dlq",
+        toolchain_hash="tc_v1",
+    )
+    calls = {"n": 0}
+
+    def f03_tts(_inp):
+        calls["n"] += 1
+        raise TimeoutError("tts timeout")
+
+    def run(attempt_id: int):
+        return runner.execute_job(
+            job_id="job-attempt-budget",
+            attempt_id=attempt_id,
+            initial_input={"segments": 1},
+            stages=[("F03_TTS", f03_tts)],
+            sleep_fn=lambda _s: None,
+        )
+
+    with pytest.raises(StageBudgetExhaustedError):
+        run(1)
+    assert calls["n"] == 3
+
+    # Second dispatch attempt gets a fresh stage budget, not the spent attempt-1 counters.
+    with pytest.raises(StageBudgetExhaustedError):
+        run(2)
+    assert calls["n"] == 6
+
+    # Job-level cap of 3 dispatch attempts refuses attempt 4 before any stage runs.
+    with pytest.raises(GlobalBudgetExhaustedError):
+        run(4)
+    assert calls["n"] == 6
+    assert (tmp_path / "dlq" / "job-attempt-budget" / "bundle.json").exists()
+
+
 def test_p5_execute_job_real_retry_and_healing_ladder(tmp_path: Path) -> None:
     """Transient failure retries <=3 with backoff sleep; permanent visual walks gen->stock->template."""
     runner = CheckpointedDAGRunner(

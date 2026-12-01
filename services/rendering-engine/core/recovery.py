@@ -31,15 +31,17 @@ from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 MAX_STAGE_ATTEMPTS = 3
 MAX_GLOBAL_ATTEMPTS = 5
+MAX_JOB_ATTEMPTS = 3
 PER_JOB_QUOTA_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB
 
 
 class StageBudgetExhaustedError(RuntimeError):
-    """Raised when a single floor exceeds MAX_STAGE_ATTEMPTS (3)."""
+    """Raised when a single floor exceeds MAX_STAGE_ATTEMPTS (3) for one dispatch attempt."""
 
 
 class GlobalBudgetExhaustedError(RuntimeError):
-    """Raised when a job exceeds MAX_GLOBAL_ATTEMPTS (5) across all floors."""
+    """Raised when a job attempt exceeds MAX_GLOBAL_ATTEMPTS (5) across all floors, or when
+    the job exceeds MAX_JOB_ATTEMPTS (3) total dispatch attempts."""
 
 
 class CircuitOpenError(RuntimeError):
@@ -308,45 +310,55 @@ class CheckpointedDAGRunner:
     def _init_db(self) -> None:
         conn = self._connect()
         try:
+            # attempt_id was added to both budget tables; counters are transient, so an
+            # old-schema table is recreated rather than migrated row by row.
+            for table in ("stage_attempts", "global_attempts"):
+                cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if cols and "attempt_id" not in cols:
+                    conn.execute(f"DROP TABLE {table}")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS stage_attempts (
                     job_id TEXT NOT NULL,
+                    attempt_id INTEGER NOT NULL,
                     floor_id TEXT NOT NULL,
                     attempts INTEGER NOT NULL,
                     updated_at REAL NOT NULL,
-                    PRIMARY KEY (job_id, floor_id)
+                    PRIMARY KEY (job_id, attempt_id, floor_id)
                 )
                 """
             )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS global_attempts (
-                    job_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    attempt_id INTEGER NOT NULL,
                     attempts INTEGER NOT NULL,
-                    updated_at REAL NOT NULL
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (job_id, attempt_id)
                 )
                 """
             )
         finally:
             conn.close()
 
-    def get_global_attempts(self, job_id: str) -> int:
+    def get_global_attempts(self, job_id: str, attempt_id: int = 1) -> int:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT attempts FROM global_attempts WHERE job_id = ?", (job_id,)
+                "SELECT attempts FROM global_attempts WHERE job_id = ? AND attempt_id = ?",
+                (job_id, attempt_id),
             ).fetchone()
             return int(row[0]) if row else 0
         finally:
             conn.close()
 
-    def get_stage_attempts(self, job_id: str, floor_id: str) -> int:
+    def get_stage_attempts(self, job_id: str, floor_id: str, attempt_id: int = 1) -> int:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT attempts FROM stage_attempts WHERE job_id = ? AND floor_id = ?",
-                (job_id, floor_id),
+                "SELECT attempts FROM stage_attempts WHERE job_id = ? AND attempt_id = ? AND floor_id = ?",
+                (job_id, attempt_id, floor_id),
             ).fetchone()
             return int(row[0]) if row else 0
         finally:
@@ -382,14 +394,17 @@ class CheckpointedDAGRunner:
             encoding="utf-8",
         )
 
-    def write_dlq_bundle(self, job_id: str, forensic_context: Dict[str, Any]) -> Dict[str, Any]:
+    def write_dlq_bundle(
+        self, job_id: str, forensic_context: Dict[str, Any], attempt_id: int = 1
+    ) -> Dict[str, Any]:
         bundle_dir = self.dlq_dir / job_id
         bundle_dir.mkdir(parents=True, exist_ok=True)
         bundle_path = bundle_dir / "bundle.json"
         payload = {
             "jobId": job_id,
+            "attemptId": attempt_id,
             "toolchainHash": self.toolchain_hash,
-            "globalAttempts": self.get_global_attempts(job_id),
+            "globalAttempts": self.get_global_attempts(job_id, attempt_id),
             "ir": forensic_context.get("ir", {}),
             "probes": forensic_context.get("probes", []),
             "inputHashes": forensic_context.get("inputHashes", {}),
@@ -403,34 +418,49 @@ class CheckpointedDAGRunner:
         job_id: str,
         floor_id: str,
         *,
+        attempt_id: int = 1,
         forensic_context: Optional[Dict[str, Any]] = None,
     ) -> Tuple[int, int]:
         now = time.time()
+        if attempt_id > MAX_JOB_ATTEMPTS:
+            self.write_dlq_bundle(
+                job_id,
+                forensic_context or {"logs": [f"Job attempt {attempt_id} exceeds {MAX_JOB_ATTEMPTS}"]},
+                attempt_id,
+            )
+            raise GlobalBudgetExhaustedError(
+                f"Job {job_id} attempt {attempt_id} exceeds job attempt budget ({MAX_JOB_ATTEMPTS}); routed to DLQ"
+            )
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
             g_row = conn.execute(
-                "SELECT attempts FROM global_attempts WHERE job_id = ?", (job_id,)
+                "SELECT attempts FROM global_attempts WHERE job_id = ? AND attempt_id = ?",
+                (job_id, attempt_id),
             ).fetchone()
             g_count = (int(g_row[0]) if g_row else 0) + 1
             if g_count > MAX_GLOBAL_ATTEMPTS:
                 conn.execute("ROLLBACK")
                 self.write_dlq_bundle(
-                    job_id, forensic_context or {"logs": [f"Global budget exhausted at {floor_id}"]}
+                    job_id,
+                    forensic_context or {"logs": [f"Global budget exhausted at {floor_id}"]},
+                    attempt_id,
                 )
                 raise GlobalBudgetExhaustedError(
                     f"Job {job_id} exceeded global attempt budget ({MAX_GLOBAL_ATTEMPTS}); routed to DLQ"
                 )
 
             s_row = conn.execute(
-                "SELECT attempts FROM stage_attempts WHERE job_id = ? AND floor_id = ?",
-                (job_id, floor_id),
+                "SELECT attempts FROM stage_attempts WHERE job_id = ? AND attempt_id = ? AND floor_id = ?",
+                (job_id, attempt_id, floor_id),
             ).fetchone()
             s_count = (int(s_row[0]) if s_row else 0) + 1
             if s_count > MAX_STAGE_ATTEMPTS:
                 conn.execute("ROLLBACK")
                 self.write_dlq_bundle(
-                    job_id, forensic_context or {"logs": [f"Stage budget exhausted at {floor_id}"]}
+                    job_id,
+                    forensic_context or {"logs": [f"Stage budget exhausted at {floor_id}"]},
+                    attempt_id,
                 )
                 raise StageBudgetExhaustedError(
                     f"Job {job_id} floor {floor_id} exceeded stage attempt budget ({MAX_STAGE_ATTEMPTS})"
@@ -438,19 +468,19 @@ class CheckpointedDAGRunner:
 
             conn.execute(
                 """
-                INSERT INTO global_attempts (job_id, attempts, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(job_id) DO UPDATE SET attempts = excluded.attempts, updated_at = excluded.updated_at
+                INSERT INTO global_attempts (job_id, attempt_id, attempts, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(job_id, attempt_id) DO UPDATE SET attempts = excluded.attempts, updated_at = excluded.updated_at
                 """,
-                (job_id, g_count, now),
+                (job_id, attempt_id, g_count, now),
             )
             conn.execute(
                 """
-                INSERT INTO stage_attempts (job_id, floor_id, attempts, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(job_id, floor_id) DO UPDATE SET attempts = excluded.attempts, updated_at = excluded.updated_at
+                INSERT INTO stage_attempts (job_id, attempt_id, floor_id, attempts, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(job_id, attempt_id, floor_id) DO UPDATE SET attempts = excluded.attempts, updated_at = excluded.updated_at
                 """,
-                (job_id, floor_id, s_count, now),
+                (job_id, attempt_id, floor_id, s_count, now),
             )
             conn.execute("COMMIT")
             return s_count, g_count
@@ -477,6 +507,7 @@ class CheckpointedDAGRunner:
         sleep_fn: Callable[[float], None] = time.sleep,
         ladder: Optional[HealingLadder] = None,
         stage_kinds: Optional[Dict[str, str]] = None,
+        attempt_id: int = 1,
     ) -> Any:
         healing = ladder or HealingLadder()
         kinds = stage_kinds or {}
@@ -503,6 +534,7 @@ class CheckpointedDAGRunner:
                 stage_attempt, _ = self.record_stage_attempt(
                     job_id,
                     floor_id,
+                    attempt_id=attempt_id,
                     forensic_context={"ir": initial_input, "logs": logs},
                 )
                 try:
@@ -520,7 +552,7 @@ class CheckpointedDAGRunner:
                     if cls == "systemic":
                         if breaker is not None:
                             breaker.record_failure()
-                        self.write_dlq_bundle(job_id, {"ir": initial_input, "logs": logs})
+                        self.write_dlq_bundle(job_id, {"ir": initial_input, "logs": logs}, attempt_id)
                         raise
                     if cls == "transient":
                         delay = compute_jittered_backoff_sec(stage_attempt)
@@ -533,7 +565,7 @@ class CheckpointedDAGRunner:
                             else healing.next_visual_fallback(fallback_mode or healing.VISUAL_LADDER[0])
                         )
                         if next_fb is None:
-                            self.write_dlq_bundle(job_id, {"ir": initial_input, "logs": logs})
+                            self.write_dlq_bundle(job_id, {"ir": initial_input, "logs": logs}, attempt_id)
                             raise
                         fallback_mode = next_fb
                         continue

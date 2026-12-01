@@ -141,6 +141,7 @@ export async function POST(request: NextRequest) {
     const durationSeconds = Math.max(1, Math.min(maxDurationSeconds, Number(body.duration || 2)));
     const jobId = body.jobId || `instabox-job-${targetNodeId || "fleet"}-${Date.now().toString(36)}`;
     const topic = body.topic || "ShortForge FactoryOS Distributed Render";
+    const attemptId = Math.max(1, Math.floor(Number(body.attemptId) || 1));
     const voiceId =
       body.voiceId === undefined || body.voiceId === null ? DEFAULT_VOICE_ID : body.voiceId;
 
@@ -210,6 +211,7 @@ export async function POST(request: NextRequest) {
         voiceId,
         localRenderIntent,
         targetNodeId,
+        attemptId,
       },
       inputArtifacts: {
         bundleId: `bundle_${jobId}`,

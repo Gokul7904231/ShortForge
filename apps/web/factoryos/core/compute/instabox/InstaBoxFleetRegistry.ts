@@ -552,6 +552,7 @@ export class InstaBoxFleetRegistry {
     const nextPending = record.pendingJobs.shift()!;
     const executionToken = `tok_${crypto.randomBytes(24).toString("hex")}`;
     const executionId = `exec_${workerId}_${nextPending.job.jobId}_${Date.now()}`;
+    const attemptId = Math.max(1, Math.floor(Number(nextPending.job.manifest?.attemptId) || 1));
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + InstaBoxFleetRegistry.DEFAULT_LEASE_DURATION_MS).toISOString();
 
@@ -560,7 +561,7 @@ export class InstaBoxFleetRegistry {
       jobId: nextPending.job.jobId,
       executionId,
       executionToken,
-      attemptId: 1,
+      attemptId,
       workerId,
       nodeId,
       claimedAt: now.toISOString(),
@@ -581,7 +582,7 @@ export class InstaBoxFleetRegistry {
       jobId: nextPending.job.jobId,
       executionId,
       executionToken,
-      attemptId: 1,
+      attemptId,
       timeoutMs: nextPending.job.timeoutMs,
       leaseExpiresAt,
       manifest: nextPending.job.manifest,
