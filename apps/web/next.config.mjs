@@ -23,6 +23,10 @@ const nextConfig = {
       './node_modules/@firebase/util/**/*',
       './node_modules/next/dist/compiled/stacktrace-parser/**/*',
       './node_modules/@swc/helpers/**/*',
+      './node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/util.cjs',
+      './node_modules/google-auth-library/build/src/shared.cjs',
+      './node_modules/@google-cloud/storage/build/cjs/src/package-json-helper.cjs',
+      './node_modules/fetch-blob/streams.cjs',
     ],
   },
   outputFileTracingExcludes: {
