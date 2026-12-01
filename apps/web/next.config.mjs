@@ -21,12 +21,20 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '*': [
       './node_modules/@firebase/util/**/*',
+      './node_modules/@firebase/component/**/*',
+      './node_modules/@firebase/logger/**/*',
       './node_modules/next/dist/compiled/stacktrace-parser/**/*',
       './node_modules/@swc/helpers/**/*',
       './node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/util.cjs',
       './node_modules/google-auth-library/build/src/shared.cjs',
       './node_modules/@google-cloud/storage/build/cjs/src/package-json-helper.cjs',
       './node_modules/fetch-blob/streams.cjs',
+      './node_modules/fast-xml-parser/**/*',
+      './node_modules/lodash.camelcase/**/*',
+      './node_modules/lodash.clonedeep/**/*',
+      './node_modules/@google-cloud/storage/node_modules/gcp-metadata/**/*',
+      './node_modules/google-auth-library/node_modules/gcp-metadata/**/*',
+      './node_modules/google-gax/node_modules/gcp-metadata/**/*',
     ],
   },
   outputFileTracingExcludes: {
