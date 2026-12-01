@@ -1,0 +1,109 @@
+{
+  "engine": "kokoro-onnx",
+  "release": "thewh1teagle/kokoro-onnx/model-files-v1.0",
+  "kokoro-v1.0.onnx": {
+    "sha256": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+    "bytes": 325532387
+  },
+  "voices-v1.0.bin": {
+    "sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+    "bytes": 28214398
+  },
+  "voices": [
+    "af_alloy",
+    "af_aoede",
+    "af_bella",
+    "af_heart",
+    "af_jessica",
+    "af_kore",
+    "af_nicole",
+    "af_nova",
+    "af_river",
+    "af_sarah",
+    "af_sky",
+    "am_adam",
+    "am_echo",
+    "am_eric",
+    "am_fenrir",
+    "am_liam",
+    "am_michael",
+    "am_onyx",
+    "am_puck",
+    "am_santa",
+    "bf_alice",
+    "bf_emma",
+    "bf_isabella",
+    "bf_lily",
+    "bm_daniel",
+    "bm_fable",
+    "bm_george",
+    "bm_lewis",
+    "ef_dora",
+    "em_alex",
+    "em_santa",
+    "ff_siwis",
+    "hf_alpha",
+    "hf_beta",
+    "hm_omega",
+    "hm_psi",
+    "if_sara",
+    "im_nicola",
+    "jf_alpha",
+    "jf_gongitsune",
+    "jf_nezumi",
+    "jf_tebukuro",
+    "jm_kumo",
+    "pf_dora",
+    "pm_alex",
+    "pm_santa",
+    "zf_xiaobei",
+    "zf_xiaoni",
+    "zf_xiaoxiao",
+    "zf_xiaoyi",
+    "zm_yunjian",
+    "zm_yunxi",
+    "zm_yunxia",
+    "zm_yunyang"
+  ],
+  "onnxruntime": {
+    "version": "1.32.0",
+    "pinnedAt": "2026-12-01",
+    "pinnedFor": "SF-TTS-NODE-001"
+  },
+  "provenance": {
+    "release": "thewh1teagle/kokoro-onnx@model-files-v1.0",
+    "upstreamDigestPublished": false,
+    "note": "No upstream sha256/digest is published for these blobs (GitHub release API digest=null; HF publishes per-voice .pt + .pth only). Byte sizes are GitHub-published asset sizes; hashes are pinned in this manifest before download.",
+    "downloads": [
+      {
+        "at": "2026-11-30",
+        "host": "instabox-box2",
+        "client": "curl",
+        "result": "match",
+        "kokoro-v1.0.onnx": {
+          "sha256": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+          "bytes": 325532387
+        },
+        "voices-v1.0.bin": {
+          "sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+          "bytes": 28214398
+        }
+      },
+      {
+        "at": "2026-12-01",
+        "host": "instabox-box2",
+        "client": "python-urllib (fresh transfer, hashed then discarded)",
+        "result": "match",
+        "kokoro-v1.0.onnx": {
+          "sha256": "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
+          "bytes": 325532387
+        },
+        "voices-v1.0.bin": {
+          "sha256": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+          "bytes": 28214398
+        }
+      }
+    ],
+    "verifiedBy": "SF-TTS-NODE-001"
+  }
+}
