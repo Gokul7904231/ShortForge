@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -56,6 +57,7 @@ WORKER_SECRETS = {
     "box2": "soak-secret-box2-1234567890",
     "box3": "soak-secret-box3-1234567890",
 }
+RUN_ID = os.environ.get("SOAK_RUN_ID") or uuid.uuid4().hex[:8]
 
 
 def _http_json(url: str, method: str = "GET", payload: dict | None = None, headers: dict | None = None, timeout: int = 300) -> tuple[int, dict]:
@@ -330,7 +332,7 @@ def _reconcile_wall_time(
 def _build_job_payload(idx: int) -> dict[str, Any]:
     ctype = CONTENT_TYPES[idx % len(CONTENT_TYPES)]
     topic = TOPICS[idx % len(TOPICS)]
-    job_id = f"soakreal-{idx:04d}-{ctype}"
+    job_id = f"soak-{RUN_ID}-{idx:04d}-{ctype}"
     duration = 15 + (idx % 46)  # 15..60s
 
     # All 4 content types carry authentic 3-question quiz/fact/motivational/story payloads
@@ -565,6 +567,7 @@ def main() -> None:
 
         def _dispatch_one(idx: int, attempt: int) -> dict[str, Any]:
             payload = _build_job_payload(idx)
+            payload["attemptId"] = attempt
             t0 = time.perf_counter()
             try:
                 code, body = _http_json(
