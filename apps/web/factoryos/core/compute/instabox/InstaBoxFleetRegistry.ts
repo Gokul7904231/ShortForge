@@ -11,6 +11,8 @@
  */
 
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   INSTABOX_WORKER_NODE_IDS,
   INSTABOX_EXCLUDED_NODES,
@@ -58,13 +60,28 @@ export interface InstaBoxNodeRecord {
 export class InstaBoxFleetRegistry {
   private static instance: InstaBoxFleetRegistry | null = null;
   private readonly nodes = new Map<InstaBoxWorkerNodeId, InstaBoxNodeRecord>();
+  private readonly dlqJobs = new Map<
+    string,
+    { jobId: string; workerId: string; reason: string; dlqBundle: Record<string, unknown>; recordedAt: string }
+  >();
   private readonly cas = ContentAddressedStore.getInstance();
+  private readonly stateFilePath: string;
 
-  public static readonly HEARTBEAT_DEGRADED_THRESHOLD_MS = 45_000; // 45 seconds (3 missed heartbeats)
-  public static readonly HEARTBEAT_BLOCKED_THRESHOLD_MS = 90_000; // 90 seconds
+  public static readonly HEARTBEAT_DEGRADED_THRESHOLD_MS = 150_000; // 150 seconds (3 missed 50s heartbeats)
+  public static readonly HEARTBEAT_BLOCKED_THRESHOLD_MS = 300_000; // 300 seconds
   public static readonly DEFAULT_LEASE_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 
-  private constructor() {
+  private constructor(customStatePath?: string) {
+    this.stateFilePath =
+      customStatePath ||
+      process.env.INSTABOX_STATE_FILE ||
+      path.join(
+        process.cwd(),
+        "data",
+        "factoryos_state",
+        "instabox_fleet_state.json",
+      );
+
     for (const nodeId of INSTABOX_WORKER_NODE_IDS) {
       const workerId = formatInstaBoxWorkerId(nodeId);
       const provider = new InstaBoxComputeProvider(this, nodeId, workerId);
@@ -80,18 +97,136 @@ export class InstaBoxFleetRegistry {
         pendingJobs: [],
       });
     }
+
+    this.loadPersistedState();
+  }
+
+  private loadPersistedState(): void {
+    try {
+      if (fs.existsSync(this.stateFilePath)) {
+        const raw = fs.readFileSync(this.stateFilePath, "utf8");
+        const data = JSON.parse(raw);
+        if (data && Array.isArray(data.nodes)) {
+          for (const nodeData of data.nodes) {
+            const record = this.nodes.get(nodeData.nodeId);
+            if (record) {
+              if (nodeData.metrics) record.metrics = nodeData.metrics;
+              if (nodeData.lastHeartbeatAt) record.lastHeartbeatAt = nodeData.lastHeartbeatAt;
+              if (typeof nodeData.consecutiveFailures === "number") {
+                record.consecutiveFailures = nodeData.consecutiveFailures;
+              }
+              if (typeof nodeData.totalAttempts === "number") {
+                record.totalAttempts = nodeData.totalAttempts;
+              }
+              if (typeof nodeData.successfulExecutions === "number") {
+                record.successfulExecutions = nodeData.successfulExecutions;
+              }
+              if (typeof nodeData.failedExecutions === "number") {
+                record.failedExecutions = nodeData.failedExecutions;
+              }
+              if (typeof nodeData.isDraining === "boolean") {
+                record.isDraining = nodeData.isDraining;
+              }
+              if (typeof nodeData.adminDraining === "boolean") {
+                record.adminDraining = nodeData.adminDraining;
+              }
+              if (nodeData.activeLease && nodeData.activeLease.leaseExpiresAt) {
+                const expiresAt = new Date(nodeData.activeLease.leaseExpiresAt).getTime();
+                if (Date.now() < expiresAt) {
+                  record.activeLease = {
+                    ...nodeData.activeLease,
+                    resolveReceipt: () => {},
+                    rejectReceipt: () => {},
+                  };
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Graceful fallback on corrupt state
+    }
+  }
+
+  private persistState(): void {
+    try {
+      const dir = path.dirname(this.stateFilePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+
+      const nodesData = Array.from(this.nodes.values()).map((n) => ({
+        nodeId: n.nodeId,
+        workerId: n.workerId,
+        metrics: n.metrics,
+        lastHeartbeatAt: n.lastHeartbeatAt,
+        consecutiveFailures: n.consecutiveFailures,
+        totalAttempts: n.totalAttempts,
+        successfulExecutions: n.successfulExecutions,
+        failedExecutions: n.failedExecutions,
+        isDraining: n.isDraining,
+        adminDraining: n.adminDraining,
+        activeLease: n.activeLease
+          ? {
+              jobId: n.activeLease.jobId,
+              executionId: n.activeLease.executionId,
+              executionToken: n.activeLease.executionToken,
+              attemptId: n.activeLease.attemptId,
+              workerId: n.activeLease.workerId,
+              nodeId: n.activeLease.nodeId,
+              claimedAt: n.activeLease.claimedAt,
+              lastProgressAt: n.activeLease.lastProgressAt,
+              leaseExpiresAt: n.activeLease.leaseExpiresAt,
+              timeoutMs: n.activeLease.timeoutMs,
+              job: n.activeLease.job,
+            }
+          : undefined,
+      }));
+
+      const payload = {
+        updatedAt: new Date().toISOString(),
+        nodes: nodesData,
+      };
+
+      const tmp = `${this.stateFilePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
+      fs.renameSync(tmp, this.stateFilePath);
+    } catch {
+      // Best-effort atomic persist
+    }
   }
 
   public static getInstance(): InstaBoxFleetRegistry {
-    if (!InstaBoxFleetRegistry.instance) {
-      InstaBoxFleetRegistry.instance = new InstaBoxFleetRegistry();
+    const globalKey = Symbol.for("factoryos.instabox.fleet_registry");
+    const globalObj = globalThis as unknown as { [key: symbol]: InstaBoxFleetRegistry };
+    if (!globalObj[globalKey]) {
+      globalObj[globalKey] = new InstaBoxFleetRegistry();
     }
-    return InstaBoxFleetRegistry.instance;
+    return globalObj[globalKey];
   }
 
-  public static resetInstanceForTesting(): InstaBoxFleetRegistry {
-    InstaBoxFleetRegistry.instance = new InstaBoxFleetRegistry();
-    return InstaBoxFleetRegistry.instance;
+  public static resetInstanceForTesting(customStatePath?: string): InstaBoxFleetRegistry {
+    const globalKey = Symbol.for("factoryos.instabox.fleet_registry");
+    const globalObj = globalThis as unknown as { [key: symbol]: InstaBoxFleetRegistry };
+    if (globalObj[globalKey]) {
+      for (const node of globalObj[globalKey].nodes.values()) {
+        for (const pending of node.pendingJobs) {
+          clearTimeout(pending.timeoutHandle);
+        }
+        node.pendingJobs = [];
+      }
+    }
+    const stateFile =
+      customStatePath ||
+      path.join(
+        process.cwd(),
+        "data",
+        "factoryos_state",
+        `test_fleet_state_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.json`,
+      );
+    globalObj[globalKey] = new InstaBoxFleetRegistry(stateFile);
+    return globalObj[globalKey];
   }
 
   public getAllNodeIds(): readonly InstaBoxWorkerNodeId[] {
@@ -111,12 +246,45 @@ export class InstaBoxFleetRegistry {
     return Array.from(this.nodes.values()).map((n) => n.provider);
   }
 
-  public isCredentialConfigured(): boolean {
-    return Boolean(
-      process.env.INSTABOX_WORKER_SECRET ||
-        process.env.RENDER_WORKER_SECRET ||
-        process.env.INTERNAL_API_SECRET_KEY,
-    );
+  public isCredentialConfigured(nodeId?: InstaBoxWorkerNodeId): boolean {
+    if (nodeId) {
+      const perWorker = (
+        process.env[`INSTABOX_WORKER_SECRET_${nodeId.toUpperCase()}`] ||
+        process.env[`INSTABOX_WORKER_SECRET_${nodeId}`]
+      )?.trim();
+      return Boolean(perWorker && perWorker.length >= 16);
+    }
+
+    // Require all eleven individual worker credentials for fleet readiness (no general fallback)
+    return INSTABOX_WORKER_NODE_IDS.every((id) => {
+      const s = (
+        process.env[`INSTABOX_WORKER_SECRET_${id.toUpperCase()}`] ||
+        process.env[`INSTABOX_WORKER_SECRET_${id}`]
+      )?.trim();
+      return Boolean(s && s.length >= 16);
+    });
+  }
+
+  public authenticateControlPlaneAdmin(token: string): boolean {
+    if (!token) return false;
+    const cleanToken = token.trim();
+    if (!cleanToken) return false;
+
+    const adminSecret = (
+      process.env.INSTABOX_CONTROL_PLANE_ADMIN_SECRET ||
+      process.env.INTERNAL_API_SECRET_KEY ||
+      ""
+    ).trim();
+
+    if (!adminSecret) return false;
+
+    try {
+      const a = Buffer.from(cleanToken);
+      const b = Buffer.from(adminSecret);
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    } catch {
+      return false;
+    }
   }
 
   public authenticateWorker(token: string, workerId?: string): boolean {
@@ -124,38 +292,27 @@ export class InstaBoxFleetRegistry {
     const cleanToken = token.trim();
     if (!cleanToken) return false;
 
-    // 1. Check per-worker specific secret if workerId is supplied
-    if (workerId) {
-      const nodeId = parseInstaBoxNodeId(workerId);
-      if (nodeId) {
-        const perWorkerEnvKey = `INSTABOX_WORKER_SECRET_${nodeId.toUpperCase()}`;
-        const perWorkerSecret = process.env[perWorkerEnvKey]?.trim();
-        if (perWorkerSecret) {
-          try {
-            const a = Buffer.from(cleanToken);
-            const b = Buffer.from(perWorkerSecret);
-            if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-              return true;
-            }
-          } catch {
-            // fall through to fleet credentials
-          }
-        }
-      }
+    // Strict worker identity: workerId is required and must map to an allowed worker node
+    if (!workerId) return false;
+
+    const nodeId = parseInstaBoxNodeId(workerId);
+    if (!nodeId || !isAllowedInstaBoxWorkerNode(nodeId)) {
+      return false; // box9 or unregistered node fails closed
     }
 
-    // 2. Check shared fleet credentials
-    const expected = (
-      process.env.INSTABOX_WORKER_SECRET ||
-      process.env.RENDER_WORKER_SECRET ||
-      process.env.INTERNAL_API_SECRET_KEY ||
-      ""
-    ).trim();
-    if (!expected) return false;
+    // Require exact per-worker specific secret (fail closed: no general worker fallback permitted)
+    const perWorkerSecret = (
+      process.env[`INSTABOX_WORKER_SECRET_${nodeId.toUpperCase()}`] ||
+      process.env[`INSTABOX_WORKER_SECRET_${nodeId}`]
+    )?.trim();
+
+    if (!perWorkerSecret) {
+      return false; // fail closed: individual per-worker secret is strictly required
+    }
 
     try {
       const a = Buffer.from(cleanToken);
-      const b = Buffer.from(expected);
+      const b = Buffer.from(perWorkerSecret);
       return a.length === b.length && crypto.timingSafeEqual(a, b);
     } catch {
       return false;
@@ -187,15 +344,15 @@ export class InstaBoxFleetRegistry {
 
     if (record.adminDraining) {
       record.isDraining = true;
-    } else if (request.status === "DRAINING") {
-      record.isDraining = true;
     } else {
       record.isDraining = false;
     }
 
+    this.persistState();
+
     return {
       acknowledged: true,
-      action: record.isDraining ? "DRAIN" : "POLL",
+      action: record.adminDraining ? "DRAIN" : "POLL",
     };
   }
 
@@ -204,6 +361,7 @@ export class InstaBoxFleetRegistry {
     if (record) {
       record.isDraining = draining;
       record.adminDraining = draining;
+      this.persistState();
     }
   }
 
@@ -221,7 +379,7 @@ export class InstaBoxFleetRegistry {
       };
     }
 
-    if (!this.isCredentialConfigured()) {
+    if (!this.isCredentialConfigured(nodeId)) {
       return {
         state: "BLOCKED",
         lastCheckedAt: new Date().toISOString(),
@@ -229,7 +387,7 @@ export class InstaBoxFleetRegistry {
         activeJobs: 0,
         successRate: 0.0,
         avgLatencyMs: 0,
-        failureReason: "InstaBox worker credential (INSTABOX_WORKER_SECRET) is not configured.",
+        failureReason: `InstaBox worker credential for ${nodeId} (INSTABOX_WORKER_SECRET_${nodeId.toUpperCase()}) is not configured.`,
       };
     }
 
@@ -300,7 +458,7 @@ export class InstaBoxFleetRegistry {
       transferBandwidthMbps: 500,
       maxConcurrency: 1, // Conservative initial render concurrency
       maxJobDurationSeconds: 1800,
-      isCredentialConfigured: this.isCredentialConfigured(),
+      isCredentialConfigured: this.isCredentialConfigured(nodeId),
     };
   }
 
@@ -416,6 +574,7 @@ export class InstaBoxFleetRegistry {
     };
 
     nextPending.onProgress?.(`Job ${nextPending.job.jobId} claimed by InstaBox worker ${workerId}.`);
+    this.persistState();
 
     return {
       claimed: true,
@@ -453,6 +612,8 @@ export class InstaBoxFleetRegistry {
     lease.onProgress?.(
       `[${workerId}] Progress ${progressPercent}%: ${message || "rendering"}`,
     );
+
+    this.persistState();
 
     return true;
   }
@@ -529,6 +690,7 @@ export class InstaBoxFleetRegistry {
     record.activeLease = undefined;
     record.successfulExecutions++;
     record.consecutiveFailures = 0;
+    this.persistState();
 
     lease.resolveReceipt(receipt);
     return receipt;
@@ -575,8 +737,30 @@ export class InstaBoxFleetRegistry {
     record.activeLease = undefined;
     record.failedExecutions++;
     record.consecutiveFailures++;
+    this.persistState();
 
     lease.resolveReceipt(receipt);
     return receipt;
+  }
+
+  public dlqActiveJob(
+    workerId: string,
+    executionToken: string,
+    reason: string,
+    dlqBundle: Record<string, unknown> = {},
+  ): ExecutionReceipt {
+    const receipt = this.failActiveJob(workerId, executionToken, reason);
+    this.dlqJobs.set(receipt.jobId, {
+      jobId: receipt.jobId,
+      workerId,
+      reason,
+      dlqBundle,
+      recordedAt: new Date().toISOString(),
+    });
+    return receipt;
+  }
+
+  public getDlqRecord(jobId: string) {
+    return this.dlqJobs.get(jobId);
   }
 }

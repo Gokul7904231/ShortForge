@@ -58,6 +58,9 @@ describe("InstaBox Fleet Integration & Physical Verification", () => {
 
   beforeEach(() => {
     process.env.INSTABOX_WORKER_SECRET = TEST_SECRET;
+    INSTABOX_WORKER_NODE_IDS.forEach((id) => {
+      process.env[`INSTABOX_WORKER_SECRET_${id.toUpperCase()}`] = TEST_SECRET;
+    });
     registry = InstaBoxFleetRegistry.resetInstanceForTesting();
     tempTestDir = path.join(process.cwd(), "data", "test_instabox_" + Date.now());
     fs.mkdirSync(tempTestDir, { recursive: true });
@@ -65,6 +68,9 @@ describe("InstaBox Fleet Integration & Physical Verification", () => {
 
   afterEach(() => {
     process.env.INSTABOX_WORKER_SECRET = originalEnvSecret;
+    INSTABOX_WORKER_NODE_IDS.forEach((id) => {
+      delete process.env[`INSTABOX_WORKER_SECRET_${id.toUpperCase()}`];
+    });
     if (fs.existsSync(tempTestDir)) {
       try {
         fs.rmSync(tempTestDir, { recursive: true, force: true });
@@ -108,9 +114,10 @@ describe("InstaBox Fleet Integration & Physical Verification", () => {
 
   // 2. Invalid worker authentication
   it("Scenario 2: rejects invalid worker authentication", () => {
-    expect(registry.authenticateWorker("wrong-secret")).toBe(false);
-    expect(registry.authenticateWorker("")).toBe(false);
-    expect(registry.authenticateWorker(TEST_SECRET)).toBe(true);
+    expect(registry.authenticateWorker("wrong-secret", "instabox-box2")).toBe(false);
+    expect(registry.authenticateWorker("", "instabox-box2")).toBe(false);
+    expect(registry.authenticateWorker(TEST_SECRET)).toBe(false); // missing workerId fails closed
+    expect(registry.authenticateWorker(TEST_SECRET, "instabox-box2")).toBe(true);
   });
 
   // 3. Worker health degradation
@@ -136,13 +143,13 @@ describe("InstaBox Fleet Integration & Physical Verification", () => {
     });
     expect(registry.getNodeHealth("box3").state).toBe("HEALTHY");
 
-    // Simulate elapsed time > 45s -> DEGRADED
+    // Simulate elapsed time > 150s (3 missed 50s heartbeats) -> DEGRADED
     const record = registry.getNodeRecord("box3")!;
-    record.lastHeartbeatAt = new Date(Date.now() - 50_000).toISOString();
+    record.lastHeartbeatAt = new Date(Date.now() - 160_000).toISOString();
     expect(registry.getNodeHealth("box3").state).toBe("DEGRADED");
 
-    // Simulate elapsed time > 90s -> BLOCKED
-    record.lastHeartbeatAt = new Date(Date.now() - 100_000).toISOString();
+    // Simulate elapsed time > 300s -> BLOCKED
+    record.lastHeartbeatAt = new Date(Date.now() - 320_000).toISOString();
     expect(registry.getNodeHealth("box3").state).toBe("BLOCKED");
   });
 

@@ -1,0 +1,115 @@
+{
+  "updatedAt": "2026-11-30T07:22:27.583Z",
+  "nodes": [
+    {
+      "nodeId": "box2",
+      "workerId": "instabox-box2",
+      "metrics": {
+        "cpuCores": 4,
+        "cpuUsagePercent": 20,
+        "memoryTotalMb": 16000,
+        "memoryAvailableMb": 8000,
+        "diskTotalMb": 30000,
+        "diskAvailableMb": 20000,
+        "operatingSystem": "linux",
+        "activeJobs": 0
+      },
+      "lastHeartbeatAt": "2026-11-30T07:22:27.583Z",
+      "consecutiveFailures": 0,
+      "totalAttempts": 5,
+      "successfulExecutions": 5,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box3",
+      "workerId": "instabox-box3",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box4",
+      "workerId": "instabox-box4",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box5",
+      "workerId": "instabox-box5",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box6",
+      "workerId": "instabox-box6",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box7",
+      "workerId": "instabox-box7",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box8",
+      "workerId": "instabox-box8",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box10",
+      "workerId": "instabox-box10",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box11",
+      "workerId": "instabox-box11",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box12",
+      "workerId": "instabox-box12",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    },
+    {
+      "nodeId": "box13",
+      "workerId": "instabox-box13",
+      "consecutiveFailures": 0,
+      "totalAttempts": 0,
+      "successfulExecutions": 0,
+      "failedExecutions": 0,
+      "isDraining": false
+    }
+  ]
+}

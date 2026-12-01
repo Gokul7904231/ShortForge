@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBoxFleetRegistry";
+import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/ControlPlaneCircuitBreaker";
 import { RenderArtifactVerifier } from "@/factoryos/core/fabric/verification/RenderArtifactVerifier";
 import { VerificationEngine } from "@/factoryos/core/verification/VerificationEngine";
 
@@ -38,22 +39,40 @@ export async function POST(request: NextRequest) {
       failureReason,
     } = body;
 
-    if (!workerId || !executionToken || !jobId || !status) {
+    if (
+      !workerId ||
+      !executionToken ||
+      !jobId ||
+      !status ||
+      typeof attemptId !== "number" ||
+      !Number.isInteger(attemptId) ||
+      attemptId <= 0
+    ) {
       return NextResponse.json(
         {
           success: false,
-          error: "Missing required fields: workerId, executionToken, jobId, and status.",
+          error: "Missing or invalid required fields: workerId, executionToken, jobId, status, and positive integer attemptId.",
         },
         { status: 400 },
       );
     }
 
-    // 2. Validate active lease and attempt token
+    // 2. Validate active lease, execution token, and identity
     const record = registry.getNodeRecordByWorkerId(workerId);
     const lease = record?.activeLease;
     if (!lease || lease.executionToken !== executionToken) {
       return NextResponse.json(
-        { success: false, error: "Stale or unauthorized execution token." },
+        { success: false, error: "Stale, duplicate, or unauthorized execution token." },
+        { status: 409 },
+      );
+    }
+
+    if (lease.workerId !== workerId) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Worker identity mismatch: lease assigned to ${lease.workerId}, received ${workerId}.`,
+        },
         { status: 409 },
       );
     }
@@ -68,20 +87,69 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (typeof attemptId === "number" && attemptId < lease.attemptId) {
+    // Verify execution identity if provided
+    const executionId = body.executionId || request.headers.get("x-execution-id");
+    if (executionId && lease.executionId && executionId !== lease.executionId) {
       return NextResponse.json(
         {
           success: false,
-          error: `Stale callback attempt ${attemptId} rejected; current attempt is ${lease.attemptId}.`,
+          error: `Execution ID mismatch: lease is for ${lease.executionId}, received ${executionId}.`,
         },
         { status: 409 },
       );
     }
 
-    // 3. Handle FAILED status
-    if (status !== "COMPLETED") {
+    // Check lease expiration
+    if (lease.leaseExpiresAt) {
+      const expiresAt = new Date(lease.leaseExpiresAt).getTime();
+      if (Date.now() > expiresAt) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Lease expired at ${lease.leaseExpiresAt}. Current time is ${new Date().toISOString()}.`,
+          },
+          { status: 409 },
+        );
+      }
+    }
+
+    // Require exact attempt ID equality (rejects stale, superseded, or mismatched attempts)
+    if (attemptId !== lease.attemptId) {
+      const relation = attemptId < lease.attemptId ? "stale" : "superseded/invalid";
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Callback attempt ${attemptId} rejected (${relation}); exact expected attempt ID is ${lease.attemptId}.`,
+        },
+        { status: 409 },
+      );
+    }
+
+    // 3. Handle DLQ and FAILED status
+    const breaker = ControlPlaneCircuitBreaker.getInstance();
+    if (status === "DLQ") {
+      const reason = failureReason || "Worker exhausted retry budget and routed job to DLQ";
+      const dlqReceipt = registry.dlqActiveJob(
+        workerId,
+        executionToken,
+        reason,
+        (body.dlqBundle && typeof body.dlqBundle === "object" ? body.dlqBundle : {}) as Record<string, unknown>,
+      );
+      breaker.recordFailure();
+      return NextResponse.json({
+        success: true,
+        jobId,
+        status: "DLQ",
+        failureReason: reason,
+        receiptId: dlqReceipt.receiptId,
+        dlqRecorded: Boolean(registry.getDlqRecord(jobId)),
+      });
+    }
+
+    if (status !== "RENDER_SUCCEEDED" && status !== "COMPLETED") {
       const reason = failureReason || `Worker reported failure with exit code ${exitCode ?? 1}`;
       const failReceipt = registry.failActiveJob(workerId, executionToken, reason);
+      breaker.recordFailure();
       return NextResponse.json({
         success: true,
         jobId,
@@ -131,9 +199,9 @@ export async function POST(request: NextRequest) {
         path.join(process.cwd(), "apps", "web", "data"),
       ],
       expected: {
-        width: Number(output.width || manifest.width || 1080),
-        height: Number(output.height || manifest.height || 1920),
-        fps: Number(output.fps || manifest.fps || 30),
+        width: 1080,
+        height: 1920,
+        fps: 30,
         videoCodec: "h264",
         audioCodec: "aac",
         requireAudio: true,
@@ -180,6 +248,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 5. Verification Succeeded: Authoritatively Mark COMPLETED
+    breaker.recordSuccess();
     const receipt = registry.completeActiveJob(workerId, executionToken, {
       exitCode: exitCode ?? 0,
       sha256Proof,

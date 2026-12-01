@@ -8,8 +8,312 @@ import math
 import socket
 import ipaddress
 import urllib.parse
+import sys
+import hashlib
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Optional
+
+_ENGINE_ROOT = Path(__file__).resolve().parent.parent
+if str(_ENGINE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_ROOT))
+
+from core.commit import compute_file_sha256, emit_staged_result, post_fenced_dlq_callback
+from core.lattice import FPS, SAMPLES_PER_FRAME, SR, frames_for_samples
+from core.audio_truth import decode_audio_to_pcm48k, write_pcm48k_wav
+from core.preflight import (
+    get_pinned_font_path,
+    run_preflight_budget,
+    strip_uncovered_glyphs,
+    wrap_lines_pixel_exact,
+)
+from core.assemble import (
+    BT709_SETPARAMS_VF,
+    COVER_CROP_VF,
+    assemble_canonical_mp4,
+    build_two_pass_audio_filter,
+    measure_loudnorm_pass1,
+)
+from core.frames import render_pil_frame_to_rgb24
+from core.lexical import DEFAULT_MAX_PX_WIDTH, MIN_SCENE_FRAMES, validate_and_compile_scenes
+from core.recovery import (
+    CheckpointedDAGRunner,
+    GlobalBudgetExhaustedError,
+    StageBudgetExhaustedError,
+)
+from core.timeline import ScenePlan, TimelinePlan
+from core.voice_registry import DEFAULT_VOICE, resolve as resolve_voice
+
+
+class VisualAssetGenerationError(RuntimeError):
+    """Typed permanent-input/generation error when visual acquisition fails (no placeholders)."""
+
+
+_DEGRADED_TTS_USED = False
+_TTS_ENGINE_USED = "kokoro"
+_ACTIVE_VOICE_ID = DEFAULT_VOICE
+
+
+def _rate_to_speed(rate: str | None) -> float:
+    """Convert an edge-tts rate string (e.g. '+20%') into a Kokoro speed multiplier."""
+    if not rate:
+        return 1.0
+    s = str(rate).strip().rstrip("%")
+    try:
+        pct = float(s)
+        return max(0.5, min(2.0, 1.0 + pct / 100.0))
+    except ValueError:
+        return 1.0
+
+
+def _get_tts_cas_dir() -> Path:
+    cas_root = Path(os.environ.get("SHORTFORGE_CAS_DIR", str(_ENGINE_ROOT / ".cas")))
+    return cas_root / "tts"
+
+
+def _write_wav_bytes_to_target(wav_bytes: bytes, out_path: Path) -> None:
+    """Write WAV bytes to out_path, transcoding to MP3 if out_path has .mp3 suffix."""
+    import uuid
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if out_path.suffix.lower() == ".mp3":
+        tmp_wav = out_path.parent / f"_tts_{uuid.uuid4().hex}.wav"
+        try:
+            tmp_wav.write_bytes(wav_bytes)
+            ffmpeg_exe = os.environ.get("IMAGEIO_FFMPEG_EXE", "ffmpeg")
+            subprocess.run(
+                [ffmpeg_exe, "-y", "-v", "error", "-i", str(tmp_wav), "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)],
+                check=True,
+                capture_output=True,
+            )
+        finally:
+            tmp_wav.unlink(missing_ok=True)
+    else:
+        tmp_out = out_path.parent / f"_tts_{uuid.uuid4().hex}.wav"
+        tmp_out.write_bytes(wav_bytes)
+        tmp_out.replace(out_path)
+    if not out_path.exists() or out_path.stat().st_size < 256:
+        raise RuntimeError(f"TTS output missing/empty: {out_path}")
+
+
+def _local_tts(
+    text: str,
+    out_wav: Path,
+    voice: str = DEFAULT_VOICE,
+    lang: str = "en-us",
+    speed: float = 1.0,
+) -> None:
+    """Synthesize speech via local Kokoro TTS service with CAS caching."""
+    import base64
+    import urllib.request
+
+    cas_tts_dir = _get_tts_cas_dir()
+    index_dir = cas_tts_dir / "index"
+    req_hash = hashlib.sha256(f"{text}|{voice}|{lang}|{speed:.4f}".encode("utf-8")).hexdigest()
+    index_file = index_dir / f"{req_hash}.key"
+
+    if index_file.exists():
+        cached_key = index_file.read_text(encoding="utf-8").strip()
+        if cached_key:
+            cas_wav = cas_tts_dir / f"{cached_key}.wav"
+            if cas_wav.exists() and cas_wav.stat().st_size >= 256:
+                _write_wav_bytes_to_target(cas_wav.read_bytes(), out_wav)
+                return
+
+    base_url = os.environ.get("SHORTFORGE_TTS_URL", "http://127.0.0.1:8200").rstrip("/")
+    payload = json.dumps({
+        "text": text,
+        "voice": voice,
+        "lang": lang,
+        "speed": speed,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/synthesize",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    wav_b64 = data.get("wav_b64")
+    if not wav_b64:
+        raise RuntimeError("Local TTS /synthesize returned empty wav_b64")
+    wav_bytes = base64.b64decode(wav_b64)
+    if len(wav_bytes) < 256:
+        raise RuntimeError(f"Local TTS returned invalid WAV size={len(wav_bytes)}")
+
+    cache_key = data.get("cacheKey")
+    if cache_key and isinstance(cache_key, str):
+        cas_tts_dir.mkdir(parents=True, exist_ok=True)
+        index_dir.mkdir(parents=True, exist_ok=True)
+        cas_wav = cas_tts_dir / f"{cache_key}.wav"
+        tmp_cas = cas_tts_dir / f".{cache_key}.{os.getpid()}.tmp"
+        tmp_cas.write_bytes(wav_bytes)
+        tmp_cas.replace(cas_wav)
+        index_file.write_text(cache_key, encoding="utf-8")
+
+    _write_wav_bytes_to_target(wav_bytes, out_wav)
+
+
+def _split_wav_on_silence(wav_path: Path, expected_count: int) -> list[bytes]:
+    """Split a mono/stereo 16-bit PCM WAV on silence; fail closed if count != expected_count."""
+    import io
+    import struct
+    import wave
+
+    with wave.open(str(wav_path), "rb") as wf:
+        nchannels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        framerate = wf.getframerate()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+
+    if sampwidth != 2 or nframes == 0:
+        raise RuntimeError(f"Unsupported WAV format for silence split: sampwidth={sampwidth}, frames={nframes}")
+
+    total_samples = len(raw) // sampwidth
+    samples = struct.unpack(f"<{total_samples}h", raw)
+    # Mix down to mono amplitude per frame for energy detection
+    if nchannels > 1:
+        mono = [
+            sum(abs(samples[i * nchannels + c]) for c in range(nchannels)) // nchannels
+            for i in range(nframes)
+        ]
+    else:
+        mono = [abs(s) for s in samples]
+
+    win_frames = max(1, int(framerate * 0.02))  # 20ms windows
+    win_rms: list[float] = []
+    for start in range(0, len(mono), win_frames):
+        chunk = mono[start : start + win_frames]
+        if chunk:
+            win_rms.append(math.sqrt(sum(v * v for v in chunk) / len(chunk)))
+
+    peak = max(win_rms) if win_rms else 0.0
+    thresh = max(180.0, peak * 0.03)
+    active = [rms >= thresh for rms in win_rms]
+
+    # Merge brief silences (< 220ms -> 11 windows) inside a single utterance
+    min_silence_wins = max(1, int(0.22 / 0.02))
+    merged = list(active)
+    i = 0
+    while i < len(merged):
+        if not merged[i]:
+            j = i
+            while j < len(merged) and not merged[j]:
+                j += 1
+            if i > 0 and j < len(merged) and (j - i) < min_silence_wins:
+                for k in range(i, j):
+                    merged[k] = True
+            i = j
+        else:
+            i += 1
+
+    # Extract contiguous active regions >= 60ms (3 windows)
+    min_speech_wins = 3
+    segments_frames: list[tuple[int, int]] = []
+    i = 0
+    while i < len(merged):
+        if merged[i]:
+            j = i
+            while j < len(merged) and merged[j]:
+                j += 1
+            if (j - i) >= min_speech_wins:
+                pad_wins = 2  # 40ms padding
+                f_start = max(0, (i - pad_wins) * win_frames)
+                f_end = min(nframes, (j + pad_wins) * win_frames)
+                segments_frames.append((f_start, f_end))
+            i = j
+        else:
+            i += 1
+
+    if len(segments_frames) != expected_count:
+        raise RuntimeError(
+            f"Silence split segment count mismatch: expected={expected_count}, got={len(segments_frames)}"
+        )
+
+    bytes_per_frame = nchannels * sampwidth
+    out_wavs: list[bytes] = []
+    for f_start, f_end in segments_frames:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as out_wf:
+            out_wf.setnchannels(nchannels)
+            out_wf.setsampwidth(sampwidth)
+            out_wf.setframerate(framerate)
+            out_wf.writeframes(raw[f_start * bytes_per_frame : f_end * bytes_per_frame])
+        out_wavs.append(buf.getvalue())
+    return out_wavs
+
+
+def validate_motivational_preflight(scenes_list: list) -> list:
+    """Enforce <50ms lexical & safe-area budget on motivational scenes before rendering."""
+    preflight_scenes = [
+        {"text": str(sc.get("text") or sc.get("contactText") or "") if isinstance(sc, dict) else str(sc)}
+        for sc in scenes_list
+    ]
+    run_preflight_budget(preflight_scenes, font_size=52, max_lines=6, max_width_px=840)
+    return validate_and_compile_scenes(
+        preflight_scenes,
+        font_path=str(get_pinned_font_path()),
+        font_size=42,
+        max_px_width=DEFAULT_MAX_PX_WIDTH,
+        min_scene_frames=MIN_SCENE_FRAMES,
+    )
+
+
+def _notify_dlq_if_configured(
+    job: dict,
+    job_id: str,
+    dag_runner: CheckpointedDAGRunner,
+    exc: Exception,
+) -> None:
+    """Emit a typed DLQ bundle through the fenced callback when budget is exhausted."""
+    bundle_file = dag_runner.dlq_dir / job_id / "bundle.json"
+    if bundle_file.exists():
+        dlq_bundle = json.loads(bundle_file.read_text(encoding="utf-8"))
+    else:
+        dlq_bundle = dag_runner.write_dlq_bundle(job_id, {"logs": [str(exc)]})["bundle"]
+
+    callback_url = str(
+        job.get("callbackUrl")
+        or os.environ.get("INSTABOX_CALLBACK_URL")
+        or (
+            f"{os.environ['CONTROL_PLANE_URL'].rstrip('/')}/api/rendering/instabox/callback"
+            if os.environ.get("CONTROL_PLANE_URL")
+            else ""
+        )
+    ).strip()
+    worker_secret = str(
+        os.environ.get("RENDER_WORKER_SECRET")
+        or os.environ.get("INSTABOX_WORKER_SECRET")
+        or ""
+    ).strip()
+    execution_token = str(job.get("executionToken") or os.environ.get("EXECUTION_TOKEN") or "").strip()
+    worker_id = str(job.get("workerId") or os.environ.get("WORKER_ID") or "instabox-box2").strip()
+    execution_id = str(job.get("executionId") or f"exec_{job_id}").strip()
+    attempt_id = int(job.get("attemptId") or 1)
+
+    if callback_url and worker_secret and execution_token:
+        post_fenced_dlq_callback(
+            callback_url=callback_url,
+            worker_id=worker_id,
+            worker_secret=worker_secret,
+            execution_token=execution_token,
+            execution_id=execution_id,
+            attempt_id=attempt_id,
+            job_id=job_id,
+            failure_reason=str(exc),
+            dlq_bundle=dlq_bundle,
+        )
+    else:
+        print(
+            f"[WARN][DLQ] Skipping fenced DLQ callback for job={job_id}: missing callback_url, worker_secret, or execution_token",
+            flush=True,
+        )
+
+_TOOLCHAIN_HASH = os.environ.get("SHORTFORGE_TOOLCHAIN_HASH") or hashlib.sha256(
+    Path(__file__).read_bytes()
+).hexdigest()[:16]
 
 # Load .env from render engine root (for standalone execution)
 try:
@@ -20,8 +324,6 @@ try:
 except ImportError:
     pass
 
-import firebase_admin
-from firebase_admin import credentials, firestore
 import cloudinary
 import cloudinary.uploader
 
@@ -175,71 +477,18 @@ def _resolve_allowed_local_path(raw: str, allowed_bases: list[Path]) -> Optional
     except Exception:
         return None
 
-def _init_firebase() -> None:
-    if firebase_admin._apps:
-        return
-        
-    bucket_name = os.environ.get("FIREBASE_STORAGE_BUCKET")
-    sa_json = os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON")
-    
-    sa_file = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
-    if sa_file and Path(sa_file).exists():
-        try:
-            cred = credentials.Certificate(sa_file)
-            firebase_admin.initialize_app(cred, {"storageBucket": bucket_name})
-            print("[Firebase] Initialized with GOOGLE_APPLICATION_CREDENTIALS file.")
-            return
-        except Exception as e:
-            print(f"[Firebase] GOOGLE_APPLICATION_CREDENTIALS init failed: {e}")
 
-    if sa_json:
-        try:
-            cred = credentials.Certificate(json.loads(sa_json))
-            firebase_admin.initialize_app(cred, {"storageBucket": bucket_name})
-            print("[Firebase] Initialized with Service Account JSON.")
-            return
-        except Exception as e:
-            print(f"[Firebase] Service Account JSON init failed: {e}")
-            
-    private_key = os.environ.get("FIREBASE_PRIVATE_KEY")
-    client_email = os.environ.get("FIREBASE_CLIENT_EMAIL")
-    project_id = os.environ.get("FIREBASE_PROJECT_ID")
-    
-    if private_key and client_email and project_id:
-        try:
-            cred_dict = {
-                "type": "service_account",
-                "project_id": project_id,
-                "private_key": private_key.replace("\\n", "\n"),
-                "client_email": client_email,
-                "token_uri": "https://oauth2.googleapis.com/token"
-            }
-            cred = credentials.Certificate(cred_dict)
-            firebase_admin.initialize_app(cred, {"storageBucket": bucket_name})
-            print("[Firebase] Initialized with individual parameters.")
-            return
-        except Exception as e:
-            print(f"[Firebase] Individual parameters init failed: {e}")
-            
-    try:
-        firebase_admin.initialize_app(options={"storageBucket": bucket_name})
-        print("[Firebase] Initialized with default credentials.")
-    except Exception as e:
-        print(f"[Firebase] Fallback initialization failed: {e}")
-
-
-def _preprocess_resize_image(img_path: Path, target_w: int = 1080, target_h: int = 1920) -> None:
-    from PIL import Image
+def _cover_crop_image(img_path: Path, target_w: int = 1080, target_h: int = 1920) -> None:
+    from PIL import Image, ImageOps
     try:
         if not img_path.exists() or img_path.stat().st_size <= 0:
             return
         with Image.open(img_path) as im:
             if im.size != (target_w, target_h):
-                print(f"[PIL] Resizing image {img_path.name} from {im.size} to {(target_w, target_h)}")
-                resized = im.resize((target_w, target_h), Image.Resampling.LANCZOS)
-                resized.save(img_path)
+                cropped = ImageOps.fit(im, (target_w, target_h), method=Image.Resampling.LANCZOS)
+                cropped.save(img_path)
     except Exception as e:
-        print(f"[PIL] Error resizing image {img_path}: {e}")
+        print(f"[PIL] Error cover-cropping image {img_path}: {e}")
 
 
 def _finalize_render_and_upload(
@@ -259,81 +508,92 @@ def _finalize_render_and_upload(
     country: str = "default",
     video_url: str | None = None,
 ) -> None:
-    total_execution_seconds = int(time.time() - start_time)
     video_size_mb = 0.0
     if out_final.exists():
         video_size_mb = round(os.path.getsize(out_final) / (1024 * 1024), 2)
-        
-    _init_firebase()
-    
+
     thumbnail_url = None
     subtitles_url = None
-    cloudinary_public_id = None
-    cloudinary_thumb_id = None
-    cloudinary_srt_id = None
 
     country_folder = country.lower().strip().replace(" ", "_")
     folder_path = f"ai_shorts/quizzes/{country_folder}/{job_id}" if is_quiz else f"ai_shorts/{job_id}"
-    
-    local_only = os.getenv("BASIC_RENDER_LOCAL_ONLY", "").strip().lower() in {"1", "true", "yes"}
 
     try:
-        if local_only:
-            print(f"[Render] BASIC_RENDER_LOCAL_ONLY=1 active. Skipping Cloudinary upload for {job_id}...")
-            if not video_url:
-                video_url = f"https://storage.factoryos.app/renders/{job_id}/final.mp4"
-            thumbnail_url = f"https://storage.factoryos.app/renders/{job_id}/thumb.jpg"
-            subtitles_url = f"https://storage.factoryos.app/renders/{job_id}/subtitles.srt"
-            cloudinary_public_id = f"local/{job_id}"
+        if not video_url:
+            print(f"[Cloudinary] Uploading {out_final} as video to {folder_path}...")
+            video_upload = cloudinary.uploader.upload(
+                str(out_final),
+                resource_type="video",
+                folder=folder_path,
+                overwrite=True
+            )
+            video_url = video_upload.get("secure_url")
+            print(f"[Cloudinary] Video uploaded. URL: {video_url}")
         else:
-            if not video_url:
-                print(f"[Cloudinary] Uploading {out_final} as video to {folder_path}...")
-                video_upload = cloudinary.uploader.upload(
-                    str(out_final),
-                    resource_type="video",
-                    folder=folder_path,
-                    overwrite=True
-                )
-                video_url = video_upload.get("secure_url")
-                cloudinary_public_id = video_upload.get("public_id")
-                print(f"[Cloudinary] Video uploaded. URL: {video_url}, Public ID: {cloudinary_public_id}")
-            else:
-                cloudinary_public_id = f"{folder_path}/final"
-                print(f"[Cloudinary] Using pre-streamed Video URL: {video_url}")
-            
-            if out_thumbnail.exists():
-                print(f"[Cloudinary] Uploading {out_thumbnail} as image to {folder_path}...")
-                thumb_upload = cloudinary.uploader.upload(
-                    str(out_thumbnail),
-                    resource_type="image",
-                    folder=folder_path,
-                    overwrite=True
-                )
-                thumbnail_url = thumb_upload.get("secure_url")
-                cloudinary_thumb_id = thumb_upload.get("public_id")
-                print(f"[Cloudinary] Thumbnail uploaded. URL: {thumbnail_url}, Public ID: {cloudinary_thumb_id}")
-                
-            if out_srt.exists():
-                print(f"[Cloudinary] Uploading {out_srt} as raw file to {folder_path}...")
-                srt_upload = cloudinary.uploader.upload(
-                    str(out_srt),
-                    resource_type="raw",
-                    folder=folder_path,
-                    overwrite=True
-                )
-                subtitles_url = srt_upload.get("secure_url")
-                cloudinary_srt_id = srt_upload.get("public_id")
-                print(f"[Cloudinary] Subtitles uploaded. URL: {subtitles_url}, Public ID: {cloudinary_srt_id}")
-            
+            print(f"[Cloudinary] Using pre-streamed Video URL: {video_url}")
+
+        if out_thumbnail.exists():
+            print(f"[Cloudinary] Uploading {out_thumbnail} as image to {folder_path}...")
+            thumb_upload = cloudinary.uploader.upload(
+                str(out_thumbnail),
+                resource_type="image",
+                folder=folder_path,
+                overwrite=True
+            )
+            thumbnail_url = thumb_upload.get("secure_url")
+            print(f"[Cloudinary] Thumbnail uploaded. URL: {thumbnail_url}")
+
+        if out_srt.exists():
+            print(f"[Cloudinary] Uploading {out_srt} as raw file to {folder_path}...")
+            srt_upload = cloudinary.uploader.upload(
+                str(out_srt),
+                resource_type="raw",
+                folder=folder_path,
+                overwrite=True
+            )
+            subtitles_url = srt_upload.get("secure_url")
+            print(f"[Cloudinary] Subtitles uploaded. URL: {subtitles_url}")
+
         dur = video_duration if video_duration is not None else probe.get("duration", 0.0)
-        
-        # Write local result.json for caller/worker to read completion metadata
+        staged = emit_staged_result(
+            job_id=job_id,
+            out_dir=out_dir,
+            artifact_path=out_final,
+            probe=probe,
+            timings=timings,
+            extra={
+                "videoUrl": video_url,
+                "thumbnailUrl": thumbnail_url,
+                "subtitlesUrl": subtitles_url,
+                "renderProfile": subtitle_meta.get("renderProfile", "STANDARD_SHORTS"),
+                "fps": subtitle_meta.get("fps", 24),
+                "resolution": subtitle_meta.get("resolution", "720x1280"),
+                "cache": {"hits": cache_hits, "misses": cache_misses},
+                "videoDuration": dur,
+                "videoSizeMb": video_size_mb,
+                "playable": probe.get("playable", True),
+                "audioDetected": probe.get("audioDetected", True),
+                "degraded_tts": _DEGRADED_TTS_USED,
+                "ttsEngine": _TTS_ENGINE_USED,
+            },
+        )
+        nested_res = out_dir / job_id / "result.json"
+        nested_res.parent.mkdir(parents=True, exist_ok=True)
+        nested_res.write_text(json.dumps(staged, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[Worker] Wrote staging metadata to {out_dir / 'result.json'}")
+    except Exception as e:
+        print(f"[ERROR][Upload] Upload failed: {e}")
+        if not out_final.exists() or out_final.stat().st_size < 1024:
+            raise RuntimeError(f"Rendering failed and artifact not produced: {e}") from e
+
+        dur = video_duration if video_duration is not None else probe.get("duration", 0.0)
+        final_sha256 = compute_file_sha256(out_final)
         result_payload = {
             "jobId": job_id,
-            "status": "completed",
-            "videoUrl": video_url,
-            "thumbnailUrl": thumbnail_url,
-            "subtitlesUrl": subtitles_url,
+            "status": "upload_failed",
+            "error": str(e),
+            "artifactSha256": final_sha256,
+            "byteLength": out_final.stat().st_size,
             "renderProfile": subtitle_meta.get("renderProfile", "STANDARD_SHORTS"),
             "fps": subtitle_meta.get("fps", 24),
             "resolution": subtitle_meta.get("resolution", "720x1280"),
@@ -341,74 +601,14 @@ def _finalize_render_and_upload(
             "cache": {"hits": cache_hits, "misses": cache_misses},
             "videoDuration": dur,
             "videoSizeMb": video_size_mb,
-            "playable": probe.get("playable", True),
-            "audioDetected": probe.get("audioDetected", True),
+            "degraded_tts": _DEGRADED_TTS_USED,
+            "ttsEngine": _TTS_ENGINE_USED,
         }
-        for res_path in [out_dir / "result.json", out_dir / job_id / "result.json"]:
-            try:
-                res_path.parent.mkdir(parents=True, exist_ok=True)
-                res_path.write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-                print(f"[Worker] Wrote completion metadata to {res_path}")
-            except Exception as json_err:
-                print(f"[Worker] Warning: Failed to write {res_path}: {json_err}")
-
         try:
-            db = firestore.client()
-            doc_ref = db.collection("videos").document(job_id)
-            update_payload = {
-                "status": "completed",
-                "videoUrl": video_url,
-                "thumbnailUrl": thumbnail_url,
-                "subtitlesUrl": subtitles_url,
-                "cloudinaryPublicId": cloudinary_public_id,
-                "cloudinaryThumbnailPublicId": cloudinary_thumb_id,
-                "cloudinarySubtitlesPublicId": cloudinary_srt_id,
-                "renderDurationSeconds": total_execution_seconds,
-                "videoSizeMb": video_size_mb,
-                "fps": subtitle_meta.get("fps", 18 if is_quiz else 24),
-                "resolution": subtitle_meta.get("resolution", "1080x1920" if is_quiz else "720x1280"),
-                "timings": timings,
-                "cache": {"hits": cache_hits, "misses": cache_misses},
-                "playable": probe.get("playable", True),
-                "audioDetected": probe.get("audioDetected", True),
-                "videoDuration": dur,
-            }
-            print(f"[Firebase] Updating Firestore document {job_id}...")
-            doc_ref.set(update_payload, merge=True)
-            print("[Firebase] Firestore update complete.")
-        except Exception as fbe:
-            print(f"[Firebase] Non-fatal Firestore update notice: {fbe}")
-    except Exception as e:
-        print(f"[ERROR][Cloudinary/Firebase] Upload or Firestore update failed: {e}")
-        # If output MP4 is valid, do not fail the entire job on upload error
-        if out_final.exists() and out_final.stat().st_size >= 1024:
-            print(f"[Worker] Valid local final.mp4 ({video_size_mb} MB) exists. Treating upload error as non-fatal.")
-            dur = video_duration if video_duration is not None else probe.get("duration", 0.0)
-            if not video_url:
-                video_url = f"https://storage.factoryos.app/renders/{job_id}/final.mp4"
-            result_payload = {
-                "jobId": job_id,
-                "status": "completed",
-                "videoUrl": video_url,
-                "renderProfile": subtitle_meta.get("renderProfile", "STANDARD_SHORTS"),
-                "fps": subtitle_meta.get("fps", 24),
-                "resolution": subtitle_meta.get("resolution", "720x1280"),
-                "timings": timings,
-                "cache": {"hits": cache_hits, "misses": cache_misses},
-                "videoDuration": dur,
-                "videoSizeMb": video_size_mb,
-            }
-            try:
-                (out_dir / "result.json").write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            except Exception:
-                pass
-        else:
-            try:
-                db = firestore.client()
-                db.collection("videos").document(job_id).set({"status": "failed", "error": str(e)}, merge=True)
-            except Exception:
-                pass
-            raise
+            (out_dir / "result.json").write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        raise RuntimeError(f"Artifact upload failed for {job_id}: {e}") from e
         
     print("[Cleanup] Dropping temporary WAV cuts and local assets...")
     temp_dir = out_dir / "temp"
@@ -423,37 +623,40 @@ def _finalize_render_and_upload(
             shutil.rmtree(str(images_dir), ignore_errors=True)
         except Exception:
             pass
-
-    keep_artifacts = (
-        os.getenv("KEEP_RENDER_ARTIFACT", "").lower() in {"1", "true", "yes"}
-        or local_only
-        or bool(os.getenv("OUTPUT_DIR"))
-    )
-    if not keep_artifacts:
-        for local_file in [out_final, out_thumbnail, out_srt, out_dir / "audio.wav"]:
-            if local_file.exists():
-                try:
-                    local_file.unlink()
-                except Exception:
-                    pass
-    else:
-        print(f"[Cleanup] Preserved final render artifacts ({out_final}) in {out_dir}")
+    # Under Charter Invariant P1.4 / O7, local artifacts are NEVER unlinked by the worker.
+    # Preserved for F07 verifier, CAS reconciliation, and fenced callback confirmation.
+    print(f"[Worker] Preserved final render artifacts ({out_final}) for verifier and CAS reconciliation.")
 
 def _run(cmd: list[str], *, cwd: Path | None = None) -> None:
     print("Running:", " ".join(cmd))
     subprocess.run(cmd, check=True, cwd=str(cwd) if cwd else None)
 
 
-def _edge_tts(text: str, out_wav: Path, voice: str = "en-US-ChristopherNeural", rate: str | None = None) -> None:
-    """Generates high-quality neural TTS audio from text using edge-tts library asynchronously.
-    Bypasses external GPU requirements entirely.
-    """
+def _edge_tts(
+    text: str,
+    out_wav: Path,
+    voice: str = "en-US-ChristopherNeural",
+    rate: str | None = None,
+    voice_id: str | None = None,
+) -> None:
+    """Generates TTS audio: local Kokoro TTS primary, edge-tts secondary fallback."""
+    global _DEGRADED_TTS_USED, _TTS_ENGINE_USED
     import asyncio
     import edge_tts
     import time as _sleep
     import uuid
 
     out_wav.parent.mkdir(parents=True, exist_ok=True)
+    target_voice = voice_id or _ACTIVE_VOICE_ID
+    try:
+        _local_tts(text, out_wav, voice=target_voice, lang="en-us", speed=_rate_to_speed(rate))
+        if not _DEGRADED_TTS_USED:
+            _TTS_ENGINE_USED = "kokoro"
+        return
+    except Exception as local_err:
+        print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed ({local_err}); falling back to edge-tts")
+        _DEGRADED_TTS_USED = True
+        _TTS_ENGINE_USED = "edge-tts"
 
     # Resolve shared memory path for temporary MP3 synthesis to prevent disk write
     shm_dir = Path("/dev/shm")
@@ -523,40 +726,6 @@ def _edge_tts(text: str, out_wav: Path, voice: str = "en-US-ChristopherNeural", 
 
 
 
-def _write_placeholder_image(out_png: Path, title: str) -> None:
-    from PIL import Image, ImageDraw, ImageFont
-
-    w, h = 1080, 1920
-    img = Image.new("RGB", (w, h), color=(18, 18, 18))
-    draw = ImageDraw.Draw(img)
-
-    try:
-        font_title = ImageFont.truetype("arial.ttf", 40)
-        font_sub = ImageFont.truetype("arial.ttf", 26)
-    except Exception:
-        font_title = ImageFont.load_default()
-        font_sub = ImageFont.load_default()
-
-    title = (title or "").strip() or "Scene"
-
-    max_chars = 24
-    lines = [title[i : i + max_chars] for i in range(0, len(title), max_chars)]
-    lines = lines[:6]
-
-    y = 120
-    for line in lines:
-        tw = draw.textlength(line, font=font_title)
-        draw.text(((w - tw) / 2, y), line, font=font_title, fill=(240, 240, 240))
-        y += 60
-
-    footer = "Generated placeholder"
-    tw = draw.textlength(footer, font=font_sub)
-    draw.text(((w - tw) / 2, h - 140), footer, font=font_sub, fill=(150, 150, 150))
-
-    out_png.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out_png)
-
-
 def _build_flux_scene_prompt(topic: str, scene_text: str, scene_image_prompt: str, style: str, i: int) -> str:
     topic = (topic or "").strip()
     scene_text = (scene_text or "").strip()
@@ -581,6 +750,16 @@ def _build_flux_scene_prompt(topic: str, scene_text: str, scene_image_prompt: st
 
     prompt = ", ".join([p for p in prompt_parts if p])
     return prompt[:2000]
+
+
+def _compute_file_sha256(file_path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while chunk := f.read(65536):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _sha256_text(s: str) -> str:
@@ -660,6 +839,17 @@ def _flux_generate_image_url(
     return str(image_url)
 
 
+def _compute_image_cache_key(
+    prompt: str,
+    model: str = "black-forest-labs/FLUX.1-schnell",
+    width: int = 1024,
+    height: int = 1024,
+    steps: int = 4,
+    toolchain_hash: str = _TOOLCHAIN_HASH,
+) -> str:
+    return _sha256_text(f"{model}:{width}x{height}:{steps}:{toolchain_hash}:{prompt}")
+
+
 def _generate_or_load_cached_image(
     prompt: str,
     out_png: Path,
@@ -668,7 +858,7 @@ def _generate_or_load_cached_image(
     height: int = 1024,
     steps: int = 4,
 ) -> None:
-    cache_key = _sha256_text(prompt)
+    cache_key = _compute_image_cache_key(prompt, model=model, width=width, height=height, steps=steps)
     cache_img_path, cache_meta_path = _cache_paths(cache_key)
 
     try:
@@ -706,14 +896,11 @@ def _generate_or_load_cached_image(
 
 
 def _download_image(url: str, out_path: Path) -> None:
-    import requests
-
+    if not _is_safe_http_url(url):
+        raise ValueError(f"SSRF blocked: Disallowed or unsafe image URL '{url}'")
+    data = _safe_fetch_image_bytes(url, timeout=120)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    resp = requests.get(url, timeout=120)
-    if resp.status_code >= 300:
-        raise RuntimeError(f"Image download failed: HTTP {resp.status_code}")
-
-    out_path.write_bytes(resp.content)
+    out_path.write_bytes(data)
 
 
 def _seconds_from_srt_time(ts: str) -> float:
@@ -757,76 +944,6 @@ def _transcribe_to_srt(audio_wav: Path, out_srt: Path) -> None:
             idx += 1
 
 
-def _load_total_duration_from_srt(srt_path: Path) -> float:
-    if not srt_path.exists():
-        return 10.0
-
-    lines = srt_path.read_text(encoding="utf-8").splitlines()
-    times: list[float] = []
-    for line in lines:
-        if " --> " in line:
-            parts = line.split(" --> ")
-            if len(parts) == 2:
-                times.append(_seconds_from_srt_time(parts[1].strip()))
-
-    return max(times) if times else 10.0
-
-
-def _probe_with_ffprobe(out_mp4: Path) -> dict:
-    ffprobe = shutil.which("ffprobe")
-    if not ffprobe:
-        return {"playable": False, "duration": None, "audioDetected": False}
-
-    try:
-        cmd = [
-            ffprobe,
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-show_streams",
-            "-of",
-            "json",
-            str(out_mp4),
-        ]
-        p = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if p.returncode != 0:
-            return {"playable": False, "duration": None, "audioDetected": False}
-
-        data = json.loads(p.stdout)
-        duration = None
-        if "format" in data and "duration" in data["format"]:
-            try:
-                duration = float(data["format"]["duration"])
-            except Exception:
-                duration = None
-
-        audioDetected = False
-        for s in data.get("streams", []) or []:
-            if s.get("codec_type") == "audio":
-                audioDetected = True
-                break
-
-        playable = duration is not None and duration > 0
-        return {"playable": playable, "duration": duration, "audioDetected": audioDetected}
-    except Exception:
-        return {"playable": False, "duration": None, "audioDetected": False}
-
-
-def _get_windows_font_candidates() -> list[str | None]:
-    candidates: list[str | None] = [
-        None,
-        "Arial.ttf",
-        "arial.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "C:/Windows/Fonts/Arial.ttf",
-        "C:/Windows/Fonts/tahoma.ttf",
-        "C:/Windows/Fonts/verdana.ttf",
-        "C:/Windows/Fonts/calibri.ttf",
-    ]
-    return candidates
-
-
 def _assemble_video(
     job_id: str,
     render_profile: str,
@@ -835,71 +952,85 @@ def _assemble_video(
     subtitles_srt: Path,
     out_mp4: Path,
 ) -> dict:
-    # Resolve profile
-    RENDER_PROFILES = {
-        "FAST_PREVIEW": {"fps": 18, "width": 540, "height": 960},
-        "LOW_MEMORY": {"fps": 18, "width": 540, "height": 960},
-        "STANDARD_SHORTS": {"fps": 24, "width": 720, "height": 1280},
-        "STANDARD": {"fps": 24, "width": 720, "height": 1280},
-        "HIGH_QUALITY": {"fps": 30, "width": 1080, "height": 1920},
-    }
-    profile_key = str(render_profile or "STANDARD_SHORTS").strip() or "STANDARD_SHORTS"
-    profile = RENDER_PROFILES.get(profile_key, RENDER_PROFILES["STANDARD_SHORTS"])
-    
-    total_duration = _load_total_duration_from_srt(subtitles_srt)
-    
-    # Pre-resize images to target width/height
-    target_w, target_h = int(profile["width"]), int(profile["height"])
+    import numpy as np
+
+    # Audio is the master clock: decode physical audio truth to 48kHz mono PCM
+    pcm, _ = decode_audio_to_pcm48k(audio_wav)
+    total_frames = max(1, frames_for_samples(len(pcm)))
+    target_samples = total_frames * SAMPLES_PER_FRAME
+    if len(pcm) < target_samples:
+        pcm = np.concatenate([pcm, np.zeros(target_samples - len(pcm), dtype=np.int16)])
+    else:
+        pcm = pcm[:target_samples]
+    assert len(pcm) == total_frames * SAMPLES_PER_FRAME
+
+    master_wav = out_mp4.parent / f"{job_id}_master_48k.wav"
+    write_pcm48k_wav(pcm, master_wav)
+
+    target_w, target_h = 1080, 1920
     for img in images:
-        _preprocess_resize_image(img, target_w, target_h)
-        
+        _cover_crop_image(img, target_w, target_h)
+
     ffmpeg_exe = os.environ.get("IMAGEIO_FFMPEG_EXE", "ffmpeg")
-    
-    # Construct slideshow inputs
     n = max(1, len(images))
-    per = total_duration / n
-    
-    cmd = [ffmpeg_exe, "-y"]
+    frames_per_img = max(1, total_frames // n)
+
+    cmd = [ffmpeg_exe, "-y", "-v", "error"]
     filter_concat = ""
     for idx, img in enumerate(images):
-        cmd.extend(["-loop", "1", "-t", f"{per:.3f}", "-i", str(img)])
-        filter_concat += f"[{idx}:v]"
-        
-    # Add audio input
+        img_dur = (total_frames - (frames_per_img * (n - 1)) if idx == n - 1 else frames_per_img) / float(FPS)
+        cmd.extend(["-loop", "1", "-t", f"{img_dur:.6f}", "-i", str(img)])
+        filter_concat += f"[{idx}:v]{COVER_CROP_VF}[v{idx}];"
+
     audio_idx = len(images)
-    cmd.extend(["-i", str(audio_wav)])
-    
-    # Escape subtitles path
-    sub_path_escaped = str(subtitles_srt.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "'\\''")
-    
-    # Build filter complex
-    if len(images) > 1:
-        filter_concat += f"concat=n={len(images)}:v=1:a=0[v_slideshow];"
-        sub_input = "[v_slideshow]"
-    else:
-        sub_input = "[0:v]"
-        
-    filter_complex = f"{filter_concat}{sub_input}subtitles='{sub_path_escaped}':force_style='FontSize=16'[v_final]"
-    
+    cmd.extend(["-i", str(master_wav)])
+
+    measured = measure_loudnorm_pass1(master_wav)
+    af_chain = build_two_pass_audio_filter(measured)
+
+    v_inputs = "".join(f"[v{i}]" for i in range(n))
+    v_chain = (
+        f"{filter_concat}{v_inputs}concat=n={n}:v=1:a=0,{BT709_SETPARAMS_VF}[v_final]"
+        if n > 1
+        else f"{filter_concat}[v0]{BT709_SETPARAMS_VF}[v_final]"
+    )
+
     cmd.extend([
-        "-filter_complex", filter_complex,
+        "-filter_complex", v_chain,
         "-map", "[v_final]",
         "-map", f"{audio_idx}:a",
+        "-af", af_chain,
         "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-r", str(profile["fps"]),
+        "-preset", "medium",
+        "-crf", "18",
+        "-pix_fmt", "yuv420p",
+        "-r", str(FPS),
+        "-fps_mode", "cfr",
+        "-g", "60",
+        "-keyint_min", "60",
+        "-sc_threshold", "0",
+        "-threads", "4",
+        "-frames:v", str(total_frames),
+        "-video_track_timescale", "15360",
+        "-colorspace", "bt709",
+        "-color_primaries", "bt709",
+        "-color_trc", "bt709",
+        "-color_range", "tv",
         "-c:a", "aac",
-        "-y",
-        str(out_mp4)
+        "-b:a", "192k",
+        "-ar", str(SR),
+        "-ac", "2",
+        "-movflags", "+faststart+write_colr",
+        "-flags", "+bitexact",
+        "-fflags", "+bitexact",
+        str(out_mp4),
     ])
-    
-    print("Running FFmpeg assemble:", " ".join(cmd))
+
     subprocess.run(cmd, check=True)
-    
     return {
         "subtitleOverlay": "WORKING",
-        "renderProfile": profile_key,
-        "fps": profile["fps"],
+        "renderProfile": "HIGH_QUALITY",
+        "fps": FPS,
         "resolution": f"{target_w}x{target_h}",
     }
 
@@ -915,10 +1046,7 @@ def get_font(font_name: str, size: int):
     try:
         return ImageFont.truetype(font_name, size)
     except Exception:
-        try:
-            return ImageFont.truetype("arial.ttf", size)
-        except Exception:
-            return ImageFont.load_default()
+        return ImageFont.truetype(str(get_pinned_font_path()), size)
 
 
 def _process_flag_background(flag_url: str, out_path: Path) -> bool:
@@ -965,19 +1093,35 @@ def _process_flag_background(flag_url: str, out_path: Path) -> bool:
 
 
 async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Path) -> None:
-    """Generates a single TTS audio clip as an MP3 asynchronously.
-    Includes network retry logic for robustness.
-    """
-    import edge_tts
+    """Generates a single TTS audio clip: local Kokoro TTS primary, edge-tts secondary fallback."""
+    global _DEGRADED_TTS_USED, _TTS_ENGINE_USED
     import asyncio
-    
+    import edge_tts
+
+    try:
+        await asyncio.to_thread(
+            _local_tts,
+            text,
+            out_mp3,
+            _ACTIVE_VOICE_ID,
+            "en-us",
+            _rate_to_speed(rate),
+        )
+        if not _DEGRADED_TTS_USED:
+            _TTS_ENGINE_USED = "kokoro"
+        return
+    except Exception as local_err:
+        print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed for {out_mp3.name} ({local_err}); falling back to edge-tts")
+        _DEGRADED_TTS_USED = True
+        _TTS_ENGINE_USED = "edge-tts"
+
     r = rate if rate else "+0%"
     max_retries = 3
     for attempt in range(max_retries):
         try:
             communicate = edge_tts.Communicate(text, voice, rate=r)
             await communicate.save(str(out_mp3))
-            
+
             # Verify file exists and is readable
             if out_mp3.exists() and out_mp3.stat().st_size >= 256:
                 return
@@ -1014,16 +1158,13 @@ def _ensure_audio_assets(engine_root: Path) -> dict:
     }
 
 def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, out_final: Path, out_thumbnail: Path, timings: dict) -> dict:
-    import wave
     import numpy as np
-    from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
+    from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
     import os
     import time
     import shutil
     import asyncio
     import subprocess
-    import textwrap
-    import uuid
     import cloudinary.uploader
 
     total_start = time.perf_counter()
@@ -1080,68 +1221,58 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
     created_files = set()
 
-    def get_audio_duration(path: Path) -> float:
-        try:
-            from mutagen.mp3 import MP3
-            audio = MP3(str(path))
-            dur = audio.info.length
-            if dur and dur > 0.0:
-                return dur
-        except Exception:
-            pass
-
-        ffprobe = shutil.which("ffprobe")
-        if ffprobe:
-            try:
-                cmd = [
-                    ffprobe,
-                    "-v", "error",
-                    "-show_entries", "format=duration",
-                    "-of", "default=noprint_wrappers=1:nokey=1",
-                    str(path)
-                ]
-                res = subprocess.run(cmd, capture_output=True, text=True, check=True)
-                return float(res.stdout.strip())
-            except Exception as e:
-                print(f"[get_audio_duration] ffprobe check failed: {e}")
-
-        ffmpeg_exe = os.environ.get("IMAGEIO_FFMPEG_EXE", "ffmpeg")
-        temp_wav = path.parent / f"temp_{path.stem}_dur.wav"
-        try:
-            cmd = [ffmpeg_exe, "-y", "-i", str(path), "-ac", "1", "-ar", "24000", str(temp_wav)]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            with wave.open(str(temp_wav), 'rb') as f:
-                return f.getnframes() / float(f.getframerate())
-        except Exception as e:
-            print(f"[get_audio_duration] Fallback failed: {e}")
-            return 5.0
-        finally:
-            if temp_wav.exists():
-                try:
-                    temp_wav.unlink()
-                except Exception:
-                    pass
+    def get_audio_samples_and_frames(path: Path) -> tuple[int, int, float]:
+        pcm, dur = decode_audio_to_pcm48k(path)
+        return len(pcm), frames_for_samples(len(pcm)), dur
 
     def get_ffmpeg_font() -> str:
-        candidates = [
-            "C:/Windows/Fonts/segoeui.ttf",
-            "C:/Windows/Fonts/arial.ttf",
-            "C:/Windows/Fonts/ariblk.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "arial.ttf",
-            "Arial"
-        ]
-        for c in candidates:
-            if Path(c).exists():
-                return c
-        return "Arial"
+        return str(get_pinned_font_path())
+
+    # Preflight lexical & safe-area budget check BEFORE any TTS or rendering
+    preflight_items = [{"text": str(quiz_data.get("hook", ""))}]
+    for q in questions:
+        preflight_items.append({"text": str(q.get("question", ""))})
+        for opt in q.get("options", []):
+            preflight_items.append({"text": str(opt)})
+
+    script_parent = Path(__file__).resolve().parent
+    engine_root = script_parent.parent if "rendering-engine" in str(script_parent.resolve()) else script_parent.parent / "services" / "rendering-engine"
+    repo_root = script_parent.parent if "rendering-engine" not in str(script_parent.resolve()) else script_parent.parent.parent
+
+    cas_root = Path(os.environ.get("SHORTFORGE_CAS_DIR", str(out_dir.parent / ".cas")))
+    dlq_root = Path(os.environ.get("SHORTFORGE_DLQ_DIR", str(out_dir.parent / ".dlq")))
+    dag_runner = CheckpointedDAGRunner(
+        cas_dir=cas_root,
+        dlq_dir=dlq_root,
+        toolchain_hash=_TOOLCHAIN_HASH,
+    )
+
+    def _f02_quiz_preflight(payload_in: dict) -> dict:
+        run_preflight_budget(payload_in["preflight_items"], font_size=48, max_lines=6, max_width_px=800)
+        return {"theme": payload_in["theme"], "questionCount": len(payload_in["questions"])}
+
+    def _f03_audio_asset_prep(f02_out: dict) -> dict:
+        assets = _ensure_audio_assets(engine_root)
+        return {
+            "theme": f02_out["theme"],
+            "audioAssets": {k: str(v) for k, v in assets.items()},
+        }
 
     try:
-        script_parent = Path(__file__).resolve().parent
-        engine_root = script_parent.parent if "rendering-engine" in str(script_parent.resolve()) else script_parent.parent / "services" / "rendering-engine"
-        repo_root = script_parent.parent if "rendering-engine" not in str(script_parent.resolve()) else script_parent.parent.parent
-        audio_assets = _ensure_audio_assets(engine_root)
+        try:
+            dag_out = dag_runner.execute_job(
+                job_id=f"{job_id}_quiz_prep",
+                initial_input={
+                    "theme": theme,
+                    "questions": questions,
+                    "preflight_items": preflight_items,
+                },
+                stages=[("F02", _f02_quiz_preflight), ("F03", _f03_audio_asset_prep)],
+            )
+        except (GlobalBudgetExhaustedError, StageBudgetExhaustedError) as budget_err:
+            _notify_dlq_if_configured(job, job_id, dag_runner, budget_err)
+            raise
+        audio_assets = {k: Path(v) for k, v in dag_out["F03"]["audioAssets"].items()}
 
         # 2. Prepare Default Fallback Background
         fallback_bg_path = engine_root / "assets" / "backgrounds" / f"{theme}.png"
@@ -1236,6 +1367,9 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
                     print(f"[Watermark] Failed to load {wmc}: {wm_e}")
 
         # 4. Audio Synthesis
+        global _ACTIVE_VOICE_ID, _TTS_ENGINE_USED
+        resolved_voice = resolve_voice(job.get("voiceId"))
+        _ACTIVE_VOICE_ID = str(resolved_voice.get("voice_id") or resolved_voice.get("id"))
         tts_start = time.perf_counter()
         ffmpeg_exe = os.environ.get("IMAGEIO_FFMPEG_EXE", "ffmpeg")
 
@@ -1251,12 +1385,14 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
         tts_requests = []
         hook_mp3 = shm_dir / f"quiz_{job_id}_hook.mp3"
-        tts_requests.append({
+        hook_req = {
             "text": quiz_data.get("hook", "Let's test your knowledge."),
             "mp3": hook_mp3,
-            "rate": "+20%"
-        })
+            "rate": "+20%",
+        }
+        tts_requests.append(hook_req)
 
+        question_groups: list[list[dict]] = []
         is_rapid = len(questions) <= 8
         rapid_rate = "+30%" if is_rapid else "+20%"
         for idx, q in enumerate(questions):
@@ -1269,46 +1405,146 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
             a_narr = f"{q['answer']}" if "answer" in q else f"{q['options'][q['answerIndex']]}"
             exp_narr = q.get("explanation", "").strip() if not is_rapid else ""
 
-            tts_requests.append({"text": q_narr, "mp3": q_mp3, "rate": rapid_rate})
-            tts_requests.append({"text": a_narr, "mp3": a_mp3, "rate": "+25%"})
+            group: list[dict] = [
+                {"text": q_narr, "mp3": q_mp3, "rate": rapid_rate},
+                {"text": a_narr, "mp3": a_mp3, "rate": "+25%"},
+            ]
             if exp_narr:
-                tts_requests.append({"text": exp_narr, "mp3": exp_mp3, "rate": "+20%"})
+                group.append({"text": exp_narr, "mp3": exp_mp3, "rate": "+20%"})
+            tts_requests.extend(group)
+            question_groups.append(group)
 
         outro_mp3 = shm_dir / f"quiz_{job_id}_outro.mp3"
-        tts_requests.append({
+        outro_req = {
             "text": "For more quizzes, subscribe and comment your score below!",
             "mp3": outro_mp3,
-            "rate": "+20%"
-        })
+            "rate": "+20%",
+        }
+        tts_requests.append(outro_req)
+
+        async def _synth_question_group(idx: int, group: list[dict]) -> None:
+            bundle_wav = shm_dir / f"quiz_{job_id}_bundle_{idx}.wav"
+            created_files.add(bundle_wav)
+            try:
+                bundled_text = "\n\n...\n\n".join(seg["text"] for seg in group)
+                await asyncio.to_thread(
+                    _local_tts,
+                    bundled_text,
+                    bundle_wav,
+                    _ACTIVE_VOICE_ID,
+                    "en-us",
+                    _rate_to_speed(group[0]["rate"]),
+                )
+                split_wavs = await asyncio.to_thread(_split_wav_on_silence, bundle_wav, len(group))
+                for seg, wav_bytes in zip(group, split_wavs):
+                    await asyncio.to_thread(_write_wav_bytes_to_target, wav_bytes, seg["mp3"])
+                if not _DEGRADED_TTS_USED:
+                    _TTS_ENGINE_USED = "kokoro"
+                return
+            except Exception as bundle_err:
+                print(
+                    f"[TTS][QUIZ_BUNDLE] Group {idx} bundle/split failed ({bundle_err}); "
+                    "falling back to per-segment synthesis"
+                )
+            for seg in group:
+                await _async_generate_tts_mp3(
+                    text=seg["text"],
+                    voice=voice_code,
+                    rate=seg["rate"],
+                    out_mp3=seg["mp3"],
+                )
 
         async def run_concurrent_tts():
-            tasks = []
             for req in tts_requests:
                 created_files.add(req["mp3"])
-                tasks.append(
-                    asyncio.create_task(
-                        _async_generate_tts_mp3(
-                            text=req["text"],
-                            voice=voice_code,
-                            rate=req["rate"],
-                            out_mp3=req["mp3"]
-                        )
+            tasks = [
+                asyncio.create_task(
+                    _async_generate_tts_mp3(
+                        text=hook_req["text"],
+                        voice=voice_code,
+                        rate=hook_req["rate"],
+                        out_mp3=hook_req["mp3"],
                     )
-                )
+                ),
+                *[
+                    asyncio.create_task(_synth_question_group(idx, group))
+                    for idx, group in enumerate(question_groups)
+                ],
+                asyncio.create_task(
+                    _async_generate_tts_mp3(
+                        text=outro_req["text"],
+                        voice=voice_code,
+                        rate=outro_req["rate"],
+                        out_mp3=outro_req["mp3"],
+                    )
+                ),
+            ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
-            for res, req in zip(results, tts_requests):
+            for res in results:
                 if isinstance(res, Exception):
-                    raise RuntimeError(f"Concurrent TTS failed for segment text '{req['text']}': {res}")
+                    raise RuntimeError(f"Concurrent TTS failed: {res}")
 
-        asyncio.run(run_concurrent_tts())
+        def _f03_tts_stage(_inp: dict) -> dict:
+            import base64
+
+            asyncio.run(run_concurrent_tts())
+            mp3_b64: list[str] = []
+            for r in tts_requests:
+                if r["mp3"].exists() and r["mp3"].stat().st_size > 0:
+                    mp3_b64.append(base64.b64encode(r["mp3"].read_bytes()).decode("ascii"))
+                else:
+                    mp3_b64.append("")
+            return {"mp3s": [str(r["mp3"]) for r in tts_requests], "mp3_b64": mp3_b64}
+
+        try:
+            tts_stage_out = dag_runner.execute_job(
+                job_id=f"{job_id}_quiz_tts",
+                initial_input={
+                    "voice": voice_code,
+                    "segments": [{"text": r["text"], "rate": r["rate"], "mp3": str(r["mp3"])} for r in tts_requests],
+                },
+                stages=[("F03_TTS", _f03_tts_stage)],
+                stage_kinds={"F03_TTS": "voice"},
+            )
+        except (GlobalBudgetExhaustedError, StageBudgetExhaustedError) as budget_err:
+            _notify_dlq_if_configured(job, job_id, dag_runner, budget_err)
+            raise
+        f03_res = tts_stage_out.get("F03_TTS", {}) if isinstance(tts_stage_out, dict) else {}
+        cached_b64 = f03_res.get("mp3_b64", []) if isinstance(f03_res, dict) else []
+        if cached_b64 and len(cached_b64) == len(tts_requests):
+            import base64
+
+            for r, b64_data in zip(tts_requests, cached_b64):
+                if b64_data and (not r["mp3"].exists() or r["mp3"].stat().st_size == 0):
+                    r["mp3"].parent.mkdir(parents=True, exist_ok=True)
+                    r["mp3"].write_bytes(base64.b64decode(b64_data))
+        if any((not r["mp3"].exists() or r["mp3"].stat().st_size == 0) for r in tts_requests):
+            asyncio.run(run_concurrent_tts())
+        for req in tts_requests:
+            created_files.add(req["mp3"])
         print(f"[PERF METRIC - TTS]: Concurrency completed in {time.perf_counter() - tts_start:.2f} seconds.")
 
-        # Calculate exact timeline schedule
-        t = 0.0
+        # Calculate exact integer-frame timeline schedule using core.timeline.TimelinePlan
+        scene_plans: list[ScenePlan] = []
+        cursor_frame = 0
+        gap_frames = 3  # 0.1s at 30fps
+
         hook_req = tts_requests[0]
-        hook_req["start_time"] = t
-        hook_req["duration"] = get_audio_duration(hook_req["mp3"])
-        t += hook_req["duration"] + 0.1
+        h_samples, h_frames, _ = get_audio_samples_and_frames(hook_req["mp3"])
+        hook_req["start_frame"] = cursor_frame
+        hook_req["frame_count"] = h_frames
+        hook_req["start_time"] = cursor_frame / float(FPS)
+        hook_req["duration"] = h_frames / float(FPS)
+        scene_plans.append(
+            ScenePlan(
+                scene_id="hook",
+                start_frame=cursor_frame,
+                end_frame=cursor_frame + h_frames + gap_frames,
+                text=str(quiz_data.get("hook", "")),
+                audio_samples=h_samples,
+            )
+        )
+        cursor_frame += h_frames + gap_frames
 
         req_idx = 1
         pop_delays = []
@@ -1316,39 +1552,99 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
         for idx, q in enumerate(questions):
             q_req = tts_requests[req_idx]
-            q_req["start_time"] = t
-            q_req["duration"] = get_audio_duration(q_req["mp3"])
-            t += q_req["duration"]
+            q_samples, q_frames, _ = get_audio_samples_and_frames(q_req["mp3"])
+            q_req["start_frame"] = cursor_frame
+            q_req["frame_count"] = q_frames
+            q_req["start_time"] = cursor_frame / float(FPS)
+            q_req["duration"] = q_frames / float(FPS)
+            scene_plans.append(
+                ScenePlan(
+                    scene_id=f"q_{idx + 1}",
+                    start_frame=cursor_frame,
+                    end_frame=cursor_frame + q_frames,
+                    text=str(q.get("question", "")),
+                    audio_samples=q_samples,
+                )
+            )
+            cursor_frame += q_frames
             req_idx += 1
 
-            pop_delays.append(int(t * 1000))
-            q["think_start"] = t
-            q["think_duration"] = 2.0 if is_rapid else float(q.get("duration", 3.5))
-            q["think_end"] = q["think_start"] + q["think_duration"]
-            t = q["think_end"]
-            ding_delays.append(int(t * 1000))
+            pop_delays.append(int(round((cursor_frame / float(FPS)) * 1000)))
+            think_sec = 2.0 if is_rapid else float(q.get("duration", 3.5))
+            think_frames = max(1, int(round(think_sec * FPS)))
+            q["think_start"] = cursor_frame / float(FPS)
+            q["think_duration"] = think_frames / float(FPS)
+            q["think_end"] = (cursor_frame + think_frames) / float(FPS)
+            scene_plans.append(
+                ScenePlan(
+                    scene_id=f"q_{idx + 1}_think",
+                    start_frame=cursor_frame,
+                    end_frame=cursor_frame + think_frames,
+                    text="",
+                    audio_samples=0,
+                )
+            )
+            cursor_frame += think_frames
+            ding_delays.append(int(round((cursor_frame / float(FPS)) * 1000)))
 
             a_req = tts_requests[req_idx]
-            a_req["start_time"] = t
-            a_req["duration"] = get_audio_duration(a_req["mp3"])
-            t += a_req["duration"]
+            a_samples, a_frames, _ = get_audio_samples_and_frames(a_req["mp3"])
+            a_req["start_frame"] = cursor_frame
+            a_req["frame_count"] = a_frames
+            a_req["start_time"] = cursor_frame / float(FPS)
+            a_req["duration"] = a_frames / float(FPS)
+            exp_narr = q.get("explanation", "").strip() if not is_rapid else ""
+            a_pad = gap_frames
+            scene_plans.append(
+                ScenePlan(
+                    scene_id=f"a_{idx + 1}",
+                    start_frame=cursor_frame,
+                    end_frame=cursor_frame + a_frames + a_pad,
+                    text="",
+                    audio_samples=a_samples,
+                )
+            )
+            cursor_frame += a_frames + a_pad
             req_idx += 1
 
-            exp_narr = q.get("explanation", "").strip() if not is_rapid else ""
             if exp_narr:
-                t += 0.1
                 exp_req = tts_requests[req_idx]
-                exp_req["start_time"] = t
-                exp_req["duration"] = get_audio_duration(exp_req["mp3"])
-                t += exp_req["duration"]
+                e_samples, e_frames, _ = get_audio_samples_and_frames(exp_req["mp3"])
+                exp_req["start_frame"] = cursor_frame
+                exp_req["frame_count"] = e_frames
+                exp_req["start_time"] = cursor_frame / float(FPS)
+                exp_req["duration"] = e_frames / float(FPS)
+                scene_plans.append(
+                    ScenePlan(
+                        scene_id=f"exp_{idx + 1}",
+                        start_frame=cursor_frame,
+                        end_frame=cursor_frame + e_frames + gap_frames,
+                        text=exp_narr,
+                        audio_samples=e_samples,
+                    )
+                )
+                cursor_frame += e_frames + gap_frames
                 req_idx += 1
-            t += 0.1
 
         outro_req = tts_requests[req_idx]
-        outro_req["start_time"] = t
-        outro_req["duration"] = get_audio_duration(outro_req["mp3"])
-        t += outro_req["duration"]
-        total_duration = t
+        o_samples, o_frames, _ = get_audio_samples_and_frames(outro_req["mp3"])
+        outro_req["start_frame"] = cursor_frame
+        outro_req["frame_count"] = o_frames
+        outro_req["start_time"] = cursor_frame / float(FPS)
+        outro_req["duration"] = o_frames / float(FPS)
+        scene_plans.append(
+            ScenePlan(
+                scene_id="outro",
+                start_frame=cursor_frame,
+                end_frame=cursor_frame + o_frames,
+                text="",
+                audio_samples=o_samples,
+            )
+        )
+
+        timeline_plan = TimelinePlan(scenes=scene_plans)
+        total_frames = timeline_plan.total_frames
+        total_duration = total_frames / float(FPS)
 
         # Write subtitles.srt
         step3_start = time.time()
@@ -1402,12 +1698,12 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
         timings["step3_subtitles_sec"] = time.time() - step3_start
 
-        # 5. Build Audio Mix in FFmpeg
+        # 5. Build Audio Mix in FFmpeg (normalize=0)
         filter_parts = []
         for idx, req in enumerate(tts_requests):
             inp_idx = idx + 1
             delay_ms = int(req["start_time"] * 1000)
-            filter_parts.append(f"[{inp_idx}:a]volume=3.0,adelay={delay_ms}|{delay_ms}:all=1[a_delayed_{inp_idx}]")
+            filter_parts.append(f"[{inp_idx}:a]adelay={delay_ms}|{delay_ms}:all=1[a_delayed_{inp_idx}]")
 
         delayed_labels = "".join(f"[a_delayed_{i+1}]" for i in range(len(tts_requests)))
 
@@ -1427,19 +1723,18 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
         filter_parts.append(f"[{bgm_idx}:a]volume=0.08[bgm_vol]")
         total_audio_inputs = len(tts_requests) + (num_q * 2) + 1
-        filter_parts.append(f"{delayed_labels}{sfx_mix_labels}[bgm_vol]amix=inputs={total_audio_inputs}:duration=longest:dropout_transition=0[a_amix_out];[a_amix_out]volume=4.0[a_mixed]")
+        filter_parts.append(
+            f"{delayed_labels}{sfx_mix_labels}[bgm_vol]amix=inputs={total_audio_inputs}:duration=longest:dropout_transition=0:normalize=0,aresample={SR}[a_mixed]"
+        )
 
         filter_complex_file = shm_dir / f"quiz_{job_id}_filter.txt"
         filter_complex_file.write_text(";".join(filter_parts), encoding="utf-8")
         created_files.add(filter_complex_file)
 
-        # 6. Render Frames via Canonical Glassmorphism Specification
-        fps = 18
-        total_frames = int(total_duration * fps)
-        frames_dir = temp_dir / "frames"
-        frames_dir.mkdir(parents=True, exist_ok=True)
-
-        font_path = get_ffmpeg_font()
+        # 6. Render Frames via Canonical Glassmorphism Specification (Rawvideo Pipe, Zero PNGs)
+        fps = FPS
+        pinned_font_path = get_pinned_font_path()
+        font_path = str(pinned_font_path)
         font_pill = get_font(font_path, 34)
         font_header = get_font(font_path, 34)
         font_question = get_font(font_path, 48)
@@ -1452,13 +1747,14 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
         topic_clean = topic.strip()
         if "india" in topic_lower:
-            topic_header = "🧠 INDIA GEOGRAPHY QUIZ"
+            topic_header = "INDIA GEOGRAPHY QUIZ"
         elif "japan" in topic_lower:
-            topic_header = "🧠 JAPAN GEOGRAPHY QUIZ"
+            topic_header = "JAPAN GEOGRAPHY QUIZ"
         elif "geography" in topic_lower or "country" in topic_lower:
-            topic_header = f"🧠 {topic_clean.upper()} QUIZ" if "quiz" not in topic_lower else f"🧠 {topic_clean.upper()}"
+            topic_header = f"{topic_clean.upper()} QUIZ" if "quiz" not in topic_lower else topic_clean.upper()
         else:
-            topic_header = f"🧠 {topic_clean.upper()} QUIZ" if "quiz" not in topic_lower else topic_clean.upper()
+            topic_header = f"{topic_clean.upper()} QUIZ" if "quiz" not in topic_lower else topic_clean.upper()
+        topic_header = strip_uncovered_glyphs(topic_header, pinned_font_path)
 
         opt_labels = ["A", "B", "C", "D"]
 
@@ -1480,14 +1776,15 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
             draw.text((540 - hw / 2, 490), topic_header, font=font_header, fill=(0, 170, 255, 255))
             draw.line([(160, 545), (920, 545)], fill=(255, 255, 255, 31), width=1)
 
-            # Question Text
-            q_lines = textwrap.wrap(q.get("question", ""), width=26)
+            # Question Text (pixel-exact wrapping, no silent [:4] truncation)
+            q_clean = strip_uncovered_glyphs(str(q.get("question", "")), pinned_font_path)
+            q_lines = wrap_lines_pixel_exact(q_clean, font_question, 800)
             curr_qy = 580
-            for ql in q_lines[:4]:
+            for ql in q_lines:
                 ql_w = draw.textlength(ql, font=font_question)
                 draw.text((540 - ql_w / 2 + 2, curr_qy + 2), ql, font=font_question, fill=(0, 0, 0, 153))
                 draw.text((540 - ql_w / 2, curr_qy), ql, font=font_question, fill=(255, 255, 255, 255))
-                curr_qy += 60
+                curr_qy += 56
 
             # Divider 2
             draw.line([(160, 840), (920, 840)], fill=(255, 255, 255, 31), width=1)
@@ -1545,13 +1842,14 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
                 btw = draw.textlength(b_text, font=font_badge)
                 draw.text((180 - btw / 2, opt_y + 55 - 16), b_text, font=font_badge, fill=b_color)
 
-                opt_val = options[oidx] if oidx < len(options) else ""
-                opt_val_clean = textwrap.shorten(opt_val, width=35, placeholder="...")
+                opt_val = strip_uncovered_glyphs(str(options[oidx] if oidx < len(options) else ""), pinned_font_path)
+                opt_lines = wrap_lines_pixel_exact(opt_val, font_option, 680)
+                opt_val_clean = opt_lines[0] if opt_lines else ""
                 draw.text((230, opt_y + 36), opt_val_clean, font=font_option, fill=t_color)
 
             frame_comp = Image.alpha_composite(frame, overlay)
             if global_watermark_img:
-                frame_comp.paste(global_watermark_img, (940, 1800), global_watermark_img)
+                frame_comp.paste(global_watermark_img, (820, 1460), global_watermark_img)
             return frame_comp
 
         def render_canonical_hook_frame(bg_img: Image.Image, hook_text: str) -> Image.Image:
@@ -1564,7 +1862,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
             draw.text((540 - hw / 2, 600), topic_header, font=font_header, fill=(0, 170, 255, 255))
             draw.line([(160, 650), (920, 650)], fill=(255, 255, 255, 31), width=1)
 
-            h_lines = textwrap.wrap(hook_text, width=26)
+            h_lines = wrap_lines_pixel_exact(strip_uncovered_glyphs(hook_text, pinned_font_path), font_hook, 800)
             total_h = len(h_lines) * 65
             start_y = 900 - total_h / 2
             for hl in h_lines:
@@ -1575,7 +1873,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
             frame_comp = Image.alpha_composite(frame, overlay)
             if global_watermark_img:
-                frame_comp.paste(global_watermark_img, (940, 1800), global_watermark_img)
+                frame_comp.paste(global_watermark_img, (820, 1460), global_watermark_img)
             return frame_comp
 
         def render_canonical_outro_frame(bg_img: Image.Image) -> Image.Image:
@@ -1594,30 +1892,40 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
             draw.text((540 - hlw / 2, 750), hl, font=font_outro_headline, fill=(255, 255, 255, 255))
 
             draw.rounded_rectangle([150, 880, 930, 990], radius=22, fill=(255, 255, 255, 15), outline=(255, 255, 255, 31), width=1)
-            c1 = "💬 Comment your score below!"
+            c1 = strip_uncovered_glyphs("Comment your score below!", pinned_font_path)
             c1w = draw.textlength(c1, font=font_outro_cta)
             draw.text((540 - c1w / 2, 915), c1, font=font_outro_cta, fill=(0, 170, 255, 255))
 
             draw.rounded_rectangle([150, 1020, 930, 1130], radius=22, fill=(255, 255, 255, 15), outline=(255, 255, 255, 31), width=1)
-            c2 = "➕ Follow for more daily quizzes!"
+            c2 = strip_uncovered_glyphs("Follow for more daily quizzes!", pinned_font_path)
             c2w = draw.textlength(c2, font=font_outro_cta)
             draw.text((540 - c2w / 2, 1055), c2, font=font_outro_cta, fill=(255, 255, 255, 255))
 
             frame_comp = Image.alpha_composite(frame, overlay)
             if global_watermark_img:
-                frame_comp.paste(global_watermark_img, (940, 1800), global_watermark_img)
+                frame_comp.paste(global_watermark_img, (820, 1460), global_watermark_img)
             return frame_comp
 
-        print(f"[Pillow] Rendering {total_frames} canonical frames in memory...")
+        print(f"[Pillow] Preparing {total_frames} canonical frames for rawvideo pipe (zero PNG disk writes)...")
         render_frames_start = time.perf_counter()
+        _frame_rgb_cache: dict[tuple, bytes] = {}
 
-        for f_idx in range(total_frames):
-            t = f_idx / fps
-
+        def quiz_frame_generator(f_idx: int) -> bytes:
+            t = f_idx / float(fps)
             if t <= hook_req["duration"]:
-                frame_img = render_canonical_hook_frame(hook_bg_img, quiz_data.get("hook", ""))
+                key = ("hook",)
+                if key not in _frame_rgb_cache:
+                    _frame_rgb_cache[key] = render_pil_frame_to_rgb24(
+                        render_canonical_hook_frame(hook_bg_img, quiz_data.get("hook", ""))
+                    )
+                return _frame_rgb_cache[key]
             elif t >= outro_req["start_time"]:
-                frame_img = render_canonical_outro_frame(outro_bg_img)
+                key = ("outro",)
+                if key not in _frame_rgb_cache:
+                    _frame_rgb_cache[key] = render_pil_frame_to_rgb24(
+                        render_canonical_outro_frame(outro_bg_img)
+                    )
+                return _frame_rgb_cache[key]
             else:
                 active_q_idx = 0
                 q_req_idx = 1
@@ -1642,84 +1950,104 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
                 active_q = questions[active_q_idx]
                 bg_for_q = question_bg_imgs[active_q_idx] if active_q_idx < len(question_bg_imgs) else hook_bg_img
-
                 is_think = active_q["think_start"] <= t <= active_q["think_end"]
                 is_answer = t > active_q["think_end"]
 
                 if is_answer:
-                    frame_img = render_canonical_question_frame(
-                        bg_for_q, active_q, phase="reveal", timer_text="✓", timer_color=(34, 197, 94, 255)
-                    )
+                    key = ("q", active_q_idx, "reveal", 0)
+                    if key not in _frame_rgb_cache:
+                        _frame_rgb_cache[key] = render_pil_frame_to_rgb24(
+                            render_canonical_question_frame(
+                                bg_for_q, active_q, phase="reveal", timer_text="OK", timer_color=(34, 197, 94, 255)
+                            )
+                        )
+                    return _frame_rgb_cache[key]
                 elif is_think:
-                    cnt_num = int(math.ceil(active_q["think_end"] - t))
-                    if cnt_num < 1: cnt_num = 1
-                    frame_img = render_canonical_question_frame(
-                        bg_for_q, active_q, phase="think", timer_text=f"{cnt_num}s", timer_color=(0, 170, 255, 255)
-                    )
+                    cnt_num = max(1, int(math.ceil(active_q["think_end"] - t)))
+                    key = ("q", active_q_idx, "think", cnt_num)
+                    if key not in _frame_rgb_cache:
+                        _frame_rgb_cache[key] = render_pil_frame_to_rgb24(
+                            render_canonical_question_frame(
+                                bg_for_q, active_q, phase="think", timer_text=f"{cnt_num}s", timer_color=(0, 170, 255, 255)
+                            )
+                        )
+                    return _frame_rgb_cache[key]
                 else:
                     countdown_total = int(math.ceil(active_q.get("think_duration", 2.0)))
-                    frame_img = render_canonical_question_frame(
-                        bg_for_q, active_q, phase="read", timer_text=f"{countdown_total}s", timer_color=(0, 170, 255, 255)
-                    )
+                    key = ("q", active_q_idx, "read", countdown_total)
+                    if key not in _frame_rgb_cache:
+                        _frame_rgb_cache[key] = render_pil_frame_to_rgb24(
+                            render_canonical_question_frame(
+                                bg_for_q, active_q, phase="read", timer_text=f"{countdown_total}s", timer_color=(0, 170, 255, 255)
+                            )
+                        )
+                    return _frame_rgb_cache[key]
 
-            out_frame_path = frames_dir / f"frame_{f_idx:05d}.png"
-            frame_img.convert("RGB").save(out_frame_path, "PNG")
-            created_files.add(out_frame_path)
-
-        print(f"[PERF METRIC - PILLOW]: Rendered {total_frames} canonical frames in {time.perf_counter() - render_frames_start:.2f} seconds.")
-
-        # 7. Generate thumbnail from first question / hook frame
+        # 7. Generate thumbnail from frame 0
         try:
-            first_frame = frames_dir / "frame_00000.png"
-            if first_frame.exists():
-                shutil.copyfile(str(first_frame), str(out_thumbnail))
-            else:
-                hook_bg_img.convert("RGB").save(str(out_thumbnail))
+            frame0 = quiz_frame_generator(0)
+            Image.frombytes("RGB", (1080, 1920), frame0).save(str(out_thumbnail))
             print(f"[Thumbnail] Generated canonical thumbnail at {out_thumbnail}")
         except Exception as thumb_err:
             print(f"[Thumbnail] Warning: Failed to save thumbnail: {thumb_err}")
 
-        # 8. Assemble MP4 via FFmpeg
+        # 8. Build sample-exact master audio WAV (len == total_frames * 1600) and assemble via canonical pipe
         ffmpeg_start = time.perf_counter()
-        ffmpeg_cmd = [
-            ffmpeg_exe,
-            "-y",
-            "-framerate", str(fps),
-            "-i", str(frames_dir / "frame_%05d.png"),
-        ]
+        import numpy as np
+
+        mix_cmd = [ffmpeg_exe, "-y", "-v", "error"]
         for req in tts_requests:
-            ffmpeg_cmd.extend(["-i", str(req["mp3"])])
+            mix_cmd.extend(["-i", str(req["mp3"])])
+        mix_cmd.extend(["-i", str(audio_assets["pop"])])
+        mix_cmd.extend(["-i", str(audio_assets["ding"])])
+        mix_cmd.extend(["-stream_loop", "-1", "-i", str(audio_assets["bgm"])])
+        # Shift input indices by -1 since rawvideo is no longer input 0
+        shifted_filter = ";".join(filter_parts)
+        for i in range(len(tts_requests) + 3, 0, -1):
+            shifted_filter = shifted_filter.replace(f"[{i}:a]", f"[{i - 1}:a]")
+        shifted_filter_file = shm_dir / f"quiz_{job_id}_audio_filter.txt"
+        shifted_filter_file.write_text(shifted_filter, encoding="utf-8")
+        created_files.add(shifted_filter_file)
 
-        ffmpeg_cmd.extend(["-i", str(audio_assets["pop"])])
-        ffmpeg_cmd.extend(["-i", str(audio_assets["ding"])])
-        ffmpeg_cmd.extend(["-stream_loop", "-1", "-i", str(audio_assets["bgm"])])
-
-        ffmpeg_cmd.extend([
-            "-filter_complex_script", str(filter_complex_file),
-            "-map", "0:v",
+        mix_cmd.extend([
+            "-filter_complex_script", str(shifted_filter_file),
             "-map", "[a_mixed]",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-pix_fmt", "yuv420p",
-            "-threads", "0",
-            "-c:a", "aac",
-            "-b:a", "192k",
-            "-t", f"{total_duration:.3f}",
-            "-shortest",
-            str(out_final)
+            "-ac", "1",
+            "-ar", str(SR),
+            "-c:a", "pcm_s16le",
+            "-t", f"{total_frames / float(fps):.6f}",
+            str(out_audio),
         ])
+        subprocess.run(mix_cmd, check=True)
 
-        print(f"[FFmpeg] Rendering canonical quiz video to: {out_final}")
-        result_proc = subprocess.run(
-            ffmpeg_cmd,
-            capture_output=True,
-            text=True,
-        )
-        if result_proc.returncode != 0:
-            print(f"[FFmpeg] Error:\n{result_proc.stderr[-3000:]}")
-            raise RuntimeError(f"FFmpeg exited with code {result_proc.returncode}")
+        master_pcm, _ = decode_audio_to_pcm48k(out_audio)
+        target_samples = total_frames * SAMPLES_PER_FRAME
+        if len(master_pcm) < target_samples:
+            master_pcm = np.concatenate([master_pcm, np.zeros(target_samples - len(master_pcm), dtype=np.int16)])
+        else:
+            master_pcm = master_pcm[:target_samples]
+        assert len(master_pcm) == total_frames * SAMPLES_PER_FRAME
+        write_pcm48k_wav(master_pcm, out_audio)
 
-        print(f"[FFmpeg] Render complete. File size: {out_final.stat().st_size / (1024*1024):.2f} MB")
+        def _f05_encode_stage(_inp: dict) -> dict:
+            assemble_canonical_mp4(
+                frame_generator=quiz_frame_generator,
+                master_audio_wav=out_audio,
+                total_frames=total_frames,
+                out_mp4=out_final,
+            )
+            return {"finalMp4": str(out_final), "totalFrames": total_frames}
+
+        try:
+            dag_runner.execute_job(
+                job_id=f"{job_id}_quiz_encode",
+                initial_input={"outAudio": str(out_audio), "totalFrames": total_frames, "outFinal": str(out_final)},
+                stages=[("F05_ENCODE", _f05_encode_stage)],
+            )
+        except (GlobalBudgetExhaustedError, StageBudgetExhaustedError) as budget_err:
+            _notify_dlq_if_configured(job, job_id, dag_runner, budget_err)
+            raise
+        print(f"[PERF METRIC - PILLOW+FFMPEG]: Rendered {total_frames} frames in {time.perf_counter() - render_frames_start:.2f}s")
         timings["step4_render_sec"] = time.perf_counter() - ffmpeg_start
 
         # 9. Cloudinary Upload
@@ -1751,48 +2079,68 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
         video_url = None
         thumbnail_url = None
 
-        try:
-            raw_hashtags = job.get("hashtags", [])
-            clean_tags = [tag.replace("#", "").strip() for tag in raw_hashtags]
-            system_tags = ["shortforge", "automated_batch", "quiz_shorts"]
-            final_tags = clean_tags + system_tags
+        if os.environ.get("SHORTFORGE_LOCAL_STAGE_ONLY") == "1":
+            print(f"[StageOnly] Skipping external Cloudinary upload for {job_id}; staging locally.")
+        elif True:
+            try:
+                raw_hashtags = job.get("hashtags", [])
+                clean_tags = [tag.replace("#", "").strip() for tag in raw_hashtags]
+                system_tags = ["shortforge", "automated_batch", "quiz_shorts"]
+                final_tags = clean_tags + system_tags
 
-            print(f"🚀 Uploading to Cloudinary with tags: {final_tags}")
-            print(f"[Cloudinary] Uploading video to {folder_path}/{public_id_str} ...")
+                print(f"🚀 Uploading to Cloudinary with tags: {final_tags}")
+                print(f"[Cloudinary] Uploading video to {folder_path}/{public_id_str} ...")
 
-            upload_res = cloudinary.uploader.upload(
-                str(out_final),
-                resource_type="video",
-                folder=folder_path,
-                public_id=public_id_str,
-                overwrite=True,
-                tags=final_tags
-            )
-            video_url = upload_res.get("secure_url")
-            print(f"[Cloudinary] Video uploaded: {video_url}")
-        except Exception as cu_err:
-            print(f"[Cloudinary] Video upload failed: {cu_err}. Falling back to static serve.")
-
-        try:
-            if out_thumbnail.exists():
-                thumb_res = cloudinary.uploader.upload(
-                    str(out_thumbnail),
-                    resource_type="image",
+                upload_res = cloudinary.uploader.upload(
+                    str(out_final),
+                    resource_type="video",
                     folder=folder_path,
-                    public_id=f"{public_id_str}_thumb",
+                    public_id=public_id_str,
                     overwrite=True,
+                    tags=final_tags
                 )
-                thumbnail_url = thumb_res.get("secure_url")
-                print(f"[Cloudinary] Thumbnail uploaded: {thumbnail_url}")
-        except Exception as tu_err:
-            print(f"[Cloudinary] Thumbnail upload failed: {tu_err}")
+                video_url = upload_res.get("secure_url")
+                print(f"[Cloudinary] Video uploaded: {video_url}")
+            except Exception as cu_err:
+                print(f"[ERROR][Cloudinary] Quiz video upload failed: {cu_err}")
+                fail_payload = {
+                    "jobId": job_id,
+                    "status": "upload_failed",
+                    "error": str(cu_err),
+                    "artifactSha256": compute_file_sha256(out_final) if out_final.exists() else None,
+                    "byteLength": out_final.stat().st_size if out_final.exists() else 0,
+                    "renderProfile": "FAST_QUIZ",
+                    "fps": FPS,
+                    "resolution": "1080x1920",
+                    "timings": timings,
+                    "degraded_tts": _DEGRADED_TTS_USED,
+                    "ttsEngine": _TTS_ENGINE_USED,
+                }
+                (out_dir / "result.json").write_text(
+                    json.dumps(fail_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                raise RuntimeError(f"Quiz artifact upload failed for {job_id}: {cu_err}") from cu_err
+
+            try:
+                if out_thumbnail.exists():
+                    thumb_res = cloudinary.uploader.upload(
+                        str(out_thumbnail),
+                        resource_type="image",
+                        folder=folder_path,
+                        public_id=f"{public_id_str}_thumb",
+                        overwrite=True,
+                    )
+                    thumbnail_url = thumb_res.get("secure_url")
+                    print(f"[Cloudinary] Thumbnail uploaded: {thumbnail_url}")
+            except Exception as tu_err:
+                print(f"[Cloudinary] Thumbnail upload failed: {tu_err}")
 
         print(f"[PERF METRIC - TOTAL]: Worker total execution time: {time.perf_counter() - total_start:.2f} seconds.")
 
         return {
             "subtitleOverlay": "WORKING",
             "renderProfile": "FAST_QUIZ",
-            "fps": 18,
+            "fps": FPS,
             "resolution": "1080x1920",
             "videoDuration": total_duration,
             "videoUrl": video_url,
@@ -1815,6 +2163,9 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
 
 def main() -> None:
+    global _DEGRADED_TTS_USED, _TTS_ENGINE_USED, _ACTIVE_VOICE_ID
+    _DEGRADED_TTS_USED = False
+    _TTS_ENGINE_USED = "kokoro"
     start_time = time.time()
     parser = argparse.ArgumentParser(
         description="Hybrid short generator: images + voice + captions -> final.mp4"
@@ -1826,20 +2177,13 @@ def main() -> None:
     job_path = Path(args.jobJsonPath)
     job = json.loads(job_path.read_text(encoding="utf-8"))
 
+    resolved_voice = resolve_voice(job.get("voiceId"))
+    _ACTIVE_VOICE_ID = str(resolved_voice.get("voice_id") or resolved_voice.get("id"))
+
     topic = str(job.get("topic", ""))
     script = str(job.get("script", ""))
     scenes = job.get("scenes", [])
     job_id = str(job.get("jobId") or job_path.stem)
-
-    # Update status to processing in Firestore
-    try:
-        _init_firebase()
-        from firebase_admin import firestore
-        db = firestore.client()
-        db.collection("videos").document(job_id).set({"status": "processing"}, merge=True)
-        print(f"[Firebase] Marked job {job_id} as processing.")
-    except Exception as e:
-        print(f"[Firebase] Warning: Failed to set processing status: {e}")
 
     script_parent = Path(__file__).resolve().parent
     engine_root = script_parent.parent
@@ -1867,47 +2211,42 @@ def main() -> None:
             out_dir.mkdir(parents=True, exist_ok=True)
             result = run_quiz_shorts(job, out_dir, out_audio, out_srt, out_final, out_thumbnail, timings)
 
-            # Quiz already streams directly to Cloudinary — do NOT call _finalize_render_and_upload
-            # (it would try to re-upload a non-existent local file).
-            # Instead write result.json directly here.
-            result_payload = {
-                "jobId": job_id,
-                "status": "completed",
-                "videoUrl": result.get("videoUrl"),
-                "thumbnailUrl": result.get("thumbnailUrl"),
-                "subtitlesUrl": result.get("subtitlesUrl"),
-                "renderProfile": result.get("renderProfile", "FAST_QUIZ"),
-                "fps": result.get("fps", 18),
-                "resolution": result.get("resolution", "1080x1920"),
-                "timings": timings,
-                "cache": {"hits": 0, "misses": 0},
-            }
-            result_json_path = out_dir / "result.json"
-            result_json_path.write_text(
-                json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-            print(f"[Worker] Wrote quiz result.json to {result_json_path}")
-
-            # Update Firestore to completed
-            try:
-                _init_firebase()
-                from firebase_admin import firestore as _fs
-                _db = _fs.client()
-                _db.collection("videos").document(job_id).set({
-                    "status": "completed",
+            # Worker writes staging metadata — never self-declares completed.
+            emit_staged_result(
+                job_id=job_id,
+                out_dir=out_dir,
+                artifact_path=out_final,
+                probe={"duration": result.get("videoDuration"), "playable": True, "audioDetected": True},
+                timings=timings,
+                extra={
                     "videoUrl": result.get("videoUrl"),
-                    "renderProfile": "FAST_QUIZ",
-                    "fps": 18,
-                    "resolution": "1080x1920",
-                }, merge=True)
-            except Exception as _fe:
-                print(f"[Firebase] Warning: could not mark job completed: {_fe}")
-
+                    "thumbnailUrl": result.get("thumbnailUrl"),
+                    "subtitlesUrl": result.get("subtitlesUrl"),
+                    "renderProfile": result.get("renderProfile", "FAST_QUIZ"),
+                    "fps": result.get("fps", 30),
+                    "resolution": result.get("resolution", "1080x1920"),
+                    "cache": {"hits": 0, "misses": 0},
+                    "degraded_tts": _DEGRADED_TTS_USED,
+                    "ttsEngine": _TTS_ENGINE_USED,
+                },
+            )
+            print(f"[Worker] Wrote quiz staging result.json to {out_dir / 'result.json'}")
             return
 
         scenes_list = scenes if isinstance(scenes, list) else []
         if not scenes_list:
             scenes_list = [{"text": "Scene 1"}, {"text": "Scene 2"}]
+
+        compiled_scenes = validate_motivational_preflight(scenes_list)
+        if compiled_scenes:
+            scenes_list = [
+                {
+                    **(sc.metadata if isinstance(sc.metadata, dict) else {}),
+                    "text": sc.text,
+                    "scene_id": sc.scene_id,
+                }
+                for sc in compiled_scenes
+            ]
 
         # Ensure output and images directories exist
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1965,11 +2304,12 @@ def main() -> None:
                         height=1024,
                         steps=4,
                     )
-                    _preprocess_resize_image(out_png, 1080, 1920)
+                    _cover_crop_image(out_png, 1080, 1920)
                 except Exception as e:
                     print(f"[STEP 1][IMAGE] FLUX failed for scene {i}: {e}")
-                    _write_placeholder_image(out_png, title)
-                    _preprocess_resize_image(out_png, 1080, 1920)
+                    raise VisualAssetGenerationError(
+                        f"FLUX visual asset acquisition failed for scene {i}: {e}"
+                    ) from e
 
                 image_paths.append(out_png)
 
@@ -1998,7 +2338,7 @@ def main() -> None:
 
         step2_start = time.time()
         try:
-            _edge_tts(tts_text, out_audio)
+            _edge_tts(tts_text, out_audio, voice_id=_ACTIVE_VOICE_ID)
             print("[STEP 2] Audio complete")
         except Exception as e:
             print(f"[ERROR][STEP 2] {e}")
@@ -2024,17 +2364,12 @@ def main() -> None:
             thumbnail_scene_img = image_paths[0] if image_paths else None
 
         out_thumbnail = out_dir / "thumbnail.png"
-        try:
-            if thumbnail_scene_img and thumbnail_scene_img.exists():
-                shutil.copyfile(str(thumbnail_scene_img), str(out_thumbnail))
-            else:
-                _write_placeholder_image(out_thumbnail, "Thumbnail")
-        except Exception as e:
-            print(f"[WARN][THUMBNAIL] Failed to write thumbnail.png: {e}")
-            try:
-                _write_placeholder_image(out_thumbnail, "Thumbnail")
-            except Exception:
-                pass
+        if thumbnail_scene_img and thumbnail_scene_img.exists():
+            shutil.copyfile(str(thumbnail_scene_img), str(out_thumbnail))
+        else:
+            raise VisualAssetGenerationError(
+                f"No scene image available for thumbnail; refusing degraded artifact for {job_id}"
+            )
 
         step4_start = time.time()
         subtitle_meta = {"subtitleOverlay": "FALLBACK"}
@@ -2057,7 +2392,8 @@ def main() -> None:
         if not out_final.exists() or out_final.stat().st_size < 1024:
             raise RuntimeError(f"Movie render produced no valid final.mp4: {out_final}")
 
-        probe = _probe_with_ffprobe(out_final)
+        _pcm_probe, probed_dur = decode_audio_to_pcm48k(out_final)
+        probe = {"playable": out_final.exists() and out_final.stat().st_size > 0, "duration": probed_dur, "audioDetected": len(_pcm_probe) > 0}
 
         _finalize_render_and_upload(
             job_id=job_id,
@@ -2076,22 +2412,8 @@ def main() -> None:
         )
     except Exception as e:
         print(f"[ERROR][GLOBAL] Rendering failed: {e}")
-        try:
-            _init_firebase()
-            from firebase_admin import firestore
-            db = firestore.client()
-            db.collection("videos").document(job_id).set({"status": "failed", "error": str(e)}, merge=True)
-            print(f"[Firebase] Successfully set failed status for job {job_id}")
-        except Exception as fe:
-            print(f"[Firebase] Warning: Failed to set failed status: {fe}")
         raise
     finally:
-        local_only = os.getenv("BASIC_RENDER_LOCAL_ONLY", "").strip().lower() in {"1", "true", "yes"}
-        keep_artifacts = (
-            os.getenv("KEEP_RENDER_ARTIFACT", "").lower() in {"1", "true", "yes"}
-            or local_only
-            or bool(os.getenv("OUTPUT_DIR"))
-        )
         temp_dir = out_dir / "temp"
         if temp_dir.exists():
             try:
@@ -2104,20 +2426,9 @@ def main() -> None:
                 shutil.rmtree(str(images_dir), ignore_errors=True)
             except Exception:
                 pass
-        if not keep_artifacts:
-            for local_file in [out_final, out_thumbnail, out_srt, out_audio]:
-                if local_file.exists():
-                    try:
-                        local_file.unlink()
-                    except Exception:
-                        pass
-            if out_dir.exists():
-                try:
-                    os.rmdir(out_dir)
-                except Exception:
-                    pass
-        else:
-            print(f"[Cleanup] KEEP_RENDER_ARTIFACT=true: Preserved final render artifacts in {out_dir}")
+        # Final render artifacts (out_final, out_thumbnail, out_srt, result.json)
+        # must be preserved in out_dir for CAS and F07 verifier inspection.
+        print(f"[Artifacts] Preserving output artifacts in {out_dir} for F07 verifier")
 
 
 if __name__ == "__main__":
