@@ -8,10 +8,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python3 -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 
-# cloudinary is a hard top-level import in create_short.py, so it cannot be omitted.
+# cloudinary is a hard top-level import in create_short.py and fonttools in core/preflight.py.
 RUN pip install --no-cache-dir \
     numpy pillow soundfile requests python-dotenv \
-    kokoro-onnx==0.6.1 onnxruntime==1.32.0 fastapi uvicorn cloudinary
+    kokoro-onnx==0.6.1 onnxruntime==1.32.0 fastapi uvicorn cloudinary fonttools
 
 WORKDIR /app
 COPY . /app
