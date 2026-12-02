@@ -234,6 +234,9 @@ artifacts/quizshow-*/
 instabox-inventory.txt
 repomix-output.md
 
+# Local audit working docs — contains machine-local paths and internal fleet detail
+TECH_DEBT_AUDIT.md
+
 # Heavy vendored skill bodies — re-fetchable via skills-lock.json provenance
 .agents/skills/design/
 .agents/skills/ui-styling/
