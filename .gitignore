@@ -202,3 +202,7 @@ services/rendering-engine/assets/tts/*.bin
 !training/ascalon/data/raw/**
 !training/ascalon/data/teacher/qwen4_teacher_output.jsonl
 
+# WIP: actively developed, intentionally unversioned until refined.
+# Do NOT archive or delete. Owner: Gokul. Revisit for versioning.
+video-skills/
+
