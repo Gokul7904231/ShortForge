@@ -133,6 +133,7 @@ def _start_worker(repo_root: Path, port: int, node_id: str, staging_root: Path, 
     env["STRICT_CREATE_SHORT"] = "1"
     env["SHORTFORGE_LOCAL_STAGE_ONLY"] = "1"
     env["INSTABOX_STAGING_ROOT"] = str(staging_root)
+    env["SHORTFORGE_TTS_URL"] = os.environ.get("SHORTFORGE_TTS_URL", "http://127.0.0.1:8200")
     env["SHORTFORGE_SCRATCH_ROOT"] = str(scratch_root)
     env["SHORTFORGE_SCRATCH_QUOTA_BYTES"] = str(4 * 1024 * 1024 * 1024)
     env["IDLE_POLL_INTERVAL_SECONDS"] = "0.5"
@@ -596,11 +597,16 @@ def main() -> None:
                 rec["f06Status"] = body["verifierResult"]["status"]
                 rec["f07Status"] = body["f07Audit"]["overallStatus"]
                 rec.update(_read_staged_tts_metadata(staging_root, payload["jobId"]))
+                if rec.get("degraded_tts"):
+                    ok = False
+                    rec["passed"] = False
+                    rec["error"] = "degraded_tts: Kokoro unavailable ΓÇö refusing degraded artifact"
                 rec.update(_measure_media_every_job(cas_path))
             else:
                 rec["error"] = body.get("error")
-                if attempt >= 3:
-                    rec["final"] = "DLQ"
+                rec["errorCode"] = body.get("code")
+            if not ok and attempt >= 3:
+                rec["final"] = "DLQ"
             with jsonl_lock, open(results_jsonl, "a", encoding="utf-8") as jf:
                 jf.write(json.dumps(rec) + "\n")
             return rec
