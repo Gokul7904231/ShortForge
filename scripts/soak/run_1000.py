@@ -110,6 +110,7 @@ def _wait_for_workers(base_url: str, nodes: list[str], timeout: float = 120.0) -
     """Block until every node is HEALTHY, not draining and eligible in the compute pool."""
     deadline = time.time() + timeout
     missing: set[str] = set(nodes)
+    seen: dict[str, Any] = {}
     while time.time() < deadline:
         code, body = _http_json(
             f"{base_url}/api/rendering/instabox/dispatch",
@@ -117,18 +118,22 @@ def _wait_for_workers(base_url: str, nodes: list[str], timeout: float = 120.0) -
             timeout=15,
         )
         if code == 200:
-            ready = {
-                n["nodeId"]
-                for n in body.get("nodes", [])
-                if n.get("health") == "HEALTHY"
-                and not n.get("isDraining")
-                and n.get("eligibleInPool")
-            }
+            ready: set[str] = set()
+            for n in body.get("nodes", []):
+                health = n.get("health")
+                state = health.get("state") if isinstance(health, dict) else health
+                seen[n.get("nodeId")] = {
+                    "state": state,
+                    "draining": n.get("isDraining"),
+                    "eligibleInPool": n.get("eligibleInPool"),
+                }
+                if state == "HEALTHY" and not n.get("isDraining") and n.get("eligibleInPool"):
+                    ready.add(n.get("nodeId"))
             missing = set(nodes) - ready
             if not missing:
                 return
         time.sleep(1)
-    raise RuntimeError(f"workers not eligible after {timeout}s: {sorted(missing)}")
+    raise RuntimeError(f"workers not eligible after {timeout}s: {sorted(missing)} last={seen}")
 
 
 def _tts_base_url() -> str:
