@@ -90,6 +90,51 @@ def _wait_for_server(base_url: str, timeout_sec: float = 150.0) -> None:
     raise RuntimeError(f"Next.js server at {base_url} did not become ready within {timeout_sec}s (last={last_err})")
 
 
+def _wait_for_workers(base_url: str, nodes: list[str], timeout: float = 120.0) -> None:
+    """Block until every node is HEALTHY, not draining and eligible in the compute pool."""
+    deadline = time.time() + timeout
+    missing: set[str] = set(nodes)
+    while time.time() < deadline:
+        code, body = _http_json(
+            f"{base_url}/api/rendering/instabox/dispatch",
+            headers={"Authorization": f"Bearer {ADMIN_SECRET}"},
+            timeout=15,
+        )
+        if code == 200:
+            ready = {
+                n["nodeId"]
+                for n in body.get("nodes", [])
+                if n.get("health") == "HEALTHY"
+                and not n.get("isDraining")
+                and n.get("eligibleInPool")
+            }
+            missing = set(nodes) - ready
+            if not missing:
+                return
+        time.sleep(1)
+    raise RuntimeError(f"workers not eligible after {timeout}s: {sorted(missing)}")
+
+
+def _tts_base_url() -> str:
+    return os.environ.get("SHORTFORGE_TTS_URL", "http://127.0.0.1:8200").rstrip("/")
+
+
+def _ensure_tts(timeout_sec: float = 120.0) -> float:
+    """Wait for Kokoro /health; returns seconds waited. Raises rather than dispatch into a dead TTS."""
+    t0 = time.time()
+    last = ""
+    while time.time() - t0 < timeout_sec:
+        try:
+            code, body = _http_json(f"{_tts_base_url()}/health", timeout=10)
+            if code == 200 and body.get("status") == "ok":
+                return round(time.time() - t0, 1)
+            last = f"HTTP {code}: {body}"
+        except Exception as exc:
+            last = repr(exc)
+        time.sleep(2)
+    raise RuntimeError(f"TTS not healthy after {timeout_sec}s: {last}")
+
+
 def _kill_proc_tree(proc: subprocess.Popen) -> None:
     try:
         if os.name == "nt":
@@ -560,7 +605,7 @@ def main() -> None:
 
         for w in WORKERS:
             worker_procs[w] = _start_worker(repo_root, args.port, w, staging_root, scratch_root, state_dir)
-        time.sleep(2.0)
+        _wait_for_workers(base_url, WORKERS, timeout=120.0)
 
         # 2. Real chaos: 429 throttling proxy & bounded scratch fill
         chaos_events.append(_run_429_throttling_proxy_drill())
@@ -600,7 +645,7 @@ def main() -> None:
                 if rec.get("degraded_tts"):
                     ok = False
                     rec["passed"] = False
-                    rec["error"] = "degraded_tts: Kokoro unavailable ΓÇö refusing degraded artifact"
+                    rec["error"] = "degraded_tts: Kokoro unavailable — refusing degraded artifact"
                 rec.update(_measure_media_every_job(cas_path))
             else:
                 rec["error"] = body.get("error")
@@ -620,6 +665,7 @@ def main() -> None:
                     worker_procs["box2"].kill()
                     worker_procs["box2"].wait(timeout=5)
                     worker_procs["box2"] = _start_worker(repo_root, args.port, "box2", staging_root, scratch_root, state_dir)
+                    _wait_for_workers(base_url, ["box2"], timeout=120.0)
                     chaos_events.append({"scenario": "subprocess_kill_worker", "worker": "instabox-box2", "killedPid": killed_pid})
                 if batch_start == 100:
                     # Actual Next.js server restart
@@ -627,7 +673,12 @@ def main() -> None:
                     _kill_proc_tree(next_proc)
                     next_proc = _start_next_server(repo_root, args.port, state_dir)
                     _wait_for_server(base_url)
+                    _wait_for_workers(base_url, WORKERS, timeout=120.0)
                     chaos_events.append({"scenario": "nextjs_server_restart", "oldPid": old_pid, "newPid": next_proc.pid})
+
+                tts_wait = _ensure_tts(120.0)
+                if tts_wait:
+                    chaos_events.append({"scenario": "tts_outage", "waitedSec": tts_wait})
 
                 batch_end = min(args.jobs, batch_start + 25)
                 pending_jobs: list[tuple[int, int]] = []
