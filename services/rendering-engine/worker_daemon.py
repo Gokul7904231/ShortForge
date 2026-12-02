@@ -494,6 +494,60 @@ def claim_job() -> dict | None:
         log("Worker", f"Claim network error: {e}")
         return None
 
+def upload_artifact_instabox(job_id: str, execution_token: str, artifact: Path, sha256_hash: str) -> dict:
+    """Stream the rendered artifact into the control-plane CAS.
+
+    A remote node's local path means nothing to the control plane, so the bytes
+    must travel. The control plane re-hashes them and returns its own CAS path,
+    which is what the completion callback must carry.
+    """
+    if not RENDER_WORKER_SECRET:
+        raise RuntimeError("RENDER_WORKER_SECRET is required for InstaBox artifact upload.")
+    size = artifact.stat().st_size
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": str(size),
+        "Authorization": f"Bearer {RENDER_WORKER_SECRET}",
+        "x-instabox-worker-id": WORKER_ID,
+        "x-execution-token": execution_token,
+        "x-artifact-sha256": sha256_hash,
+        "x-artifact-byte-length": str(size),
+    }
+    url = f"{CONTROL_PLANE_URL}/api/rendering/instabox/upload"
+    log("Upload", f"Streaming {size} bytes for job={job_id} to {url}")
+    with open(artifact, "rb") as fh:
+        req = urllib.request.Request(url, data=fh, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=900) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    if not data.get("success") or not data.get("casUri"):
+        raise RuntimeError(f"InstaBox upload rejected for job={job_id}: {data}")
+    return {
+        "provider": "instabox_upload",
+        "casUri": data["casUri"],
+        "sizeBytes": int(data.get("byteLength") or size),
+        "sha256": data.get("sha256") or sha256_hash,
+    }
+
+
+def read_result_metrics(result_path: Optional[Path], job_id: str) -> dict:
+    """Carry the TTS audit fields off the node; without them a degraded job is indistinguishable from a clean one."""
+    if result_path is None:
+        return {}
+    try:
+        rj = json.loads(result_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        log("Delivery", f"result.json unreadable for job={job_id}: {e}")
+        return {}
+    return {
+        "degraded_tts": rj.get("degraded_tts"),
+        "tts_engine": rj.get("ttsEngine"),
+        "render_profile": rj.get("renderProfile"),
+        "fps": rj.get("fps"),
+        "resolution": rj.get("resolution"),
+        "probe": rj.get("probe"),
+    }
+
+
 def send_callback(job_id: str, execution_token: str, status: str, payload: dict) -> bool:
     if not RENDER_WORKER_SECRET:
         log("Callback", "Fatal: RENDER_WORKER_SECRET is not configured in worker environment.")
@@ -687,38 +741,25 @@ def process_single_job(job: dict):
         sha256_hash = compute_sha256(output_mp4)
         log("Artifact", f"SHA-256 digest: {sha256_hash[:16]}... for job={job_id}")
 
-        # 4. Strict Delivery (or local InstaBox staging for fenced callback -> CAS)
+        # 4. Delivery: stream the artifact into the control-plane CAS over HTTP.
         if INSTABOX_API_MODE:
-            staging_root = Path(
-                os.environ.get(
-                    "INSTABOX_STAGING_ROOT",
-                    str(BASE_DIR.parent.parent / "apps" / "web" / "data" / "soak-staged"),
-                )
-            )
-            staged_dir = staging_root / job_id
-            staged_dir.mkdir(parents=True, exist_ok=True)
-            staged_mp4 = staged_dir / "final.mp4"
-            shutil.copy2(output_mp4, staged_mp4)
-            result_candidates = [
+            delivery_info = upload_artifact_instabox(job_id, execution_token, output_mp4, sha256_hash)
+            log("Delivery", f"job={job_id} staged in control-plane CAS at {delivery_info['casUri']}")
+            src_result = next((p for p in [
                 output_mp4.parent / job_id / "result.json",
                 output_mp4.parent / "result.json",
                 workspace_dir / job_id / "result.json",
                 workspace_dir / "result.json",
-            ]
-            src_result = next((p for p in result_candidates if p.exists()), None)
-            if src_result is None:
-                raise FileNotFoundError(
-                    f"Missing result.json for job={job_id} in {[str(p) for p in result_candidates]}"
-                )
-            shutil.copy2(src_result, staged_dir / "result.json")
-            delivery_info = {
-                "provider": "instabox_local_staging",
-                "casUri": str(staged_mp4),
-                "sizeBytes": staged_mp4.stat().st_size,
-            }
+            ] if p.exists()), None)
         else:
             delivery_info = handle_delivery(job, output_mp4, meta, sha256_hash)
+            src_result = None
             log("Delivery", f"completed job={job_id} (provider={delivery_info.get('provider')})")
+
+        # 4b. Refuse to deliver degraded narration: it is a failed job, not a cheaper pass.
+        metrics = read_result_metrics(src_result, job_id)
+        if metrics.get("degraded_tts") is True:
+            raise RuntimeError(f"degraded_tts=true for job={job_id}: refusing to deliver a non-Kokoro narration")
 
         # 5. Success Callback
         callback_ok = send_callback(
@@ -728,6 +769,7 @@ def process_single_job(job: dict):
             {
                 "executionId": job.get("executionId"),
                 "attemptId": job.get("attemptId", 1),
+                "metrics": metrics,
                 "casUri": delivery_info.get("casUri"),
                 "driveFileId": delivery_info.get("driveFileId"),
                 "driveUrl": delivery_info.get("driveUrl"),

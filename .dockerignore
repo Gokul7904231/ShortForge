@@ -1,0 +1,14 @@
+# Build context is the repo root; keep the image to source + assets.
+.git
+**/node_modules
+**/.next
+**/__pycache__
+**/.venv
+.tmp
+apps/web/data
+artifacts
+knowledge
+backlog
+**/*.mp4
+**/*.wav
+**/*.mkv

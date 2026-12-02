@@ -1,0 +1,22 @@
+FROM debian:13-slim
+
+# ffmpeg 7.1.5-0+deb13u1 is what the fleet already runs; a different build breaks bit-exactness.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg python3 python3-venv python3-pip ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+
+# cloudinary is a hard top-level import in create_short.py, so it cannot be omitted.
+RUN pip install --no-cache-dir \
+    numpy pillow soundfile requests python-dotenv \
+    kokoro-onnx==0.6.1 onnxruntime==1.32.0 fastapi uvicorn cloudinary
+
+WORKDIR /app
+COPY . /app
+ENV PYTHONUNBUFFERED=1 ORT_INTRA_OP_THREADS=4
+
+# worker_daemon.py imports core.* relative to its own directory.
+WORKDIR /app/services/rendering-engine
+CMD ["python", "-u", "worker_daemon.py"]
