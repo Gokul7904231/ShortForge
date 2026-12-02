@@ -14,7 +14,8 @@
 
 ShortForge is an enterprise-grade, autonomous short-form video generation factory. It turns a creative brief into a 9:16 vertical video (YouTube Shorts / Instagram Reels / TikTok) through a mathematically governed, seven-floor assembly line — with deterministic control planes, a multi-agent cognitive hierarchy, heterogeneous distributed GPU compute, and cryptographic release verification.
 
-- **Status**: Production-active and improving daily. Deployed and running at [**https://shortforge.gokul.software/**](https://shortforge.gokul.software/).
+- **Status**: Control plane deployed at [**https://shortforge.gokul.software/**](https://shortforge.gokul.software/). Fleet verified 2026-11-21; currently offline. Cross-node determinism: UNPROVEN.
+- **Soak reliability**: Single-host soak (`n=200`): pending — see [SF-FLAGSHIP-soak-1000.md](docs/acceptance/SF-FLAGSHIP-soak-1000.md). `99.9%` is NOT established.
 - **Engineered**: by AI Architects, LLM Engineers, and Distributed Systems Researchers.
 - **Operating standard**: `CLAIM <= EVIDENCE` — no stage asserts success without tangible, verifiable proof.
 
@@ -64,7 +65,7 @@ ShortForge was built as a **strictly stratified monorepo**, with an explicit sep
 The project maintains an executable knowledge system, `.okf/`, which any non-trivial engineering decision must pass through end-to-end: architecture and principles, absolute hierarchy, security and worker permissions, cognition, memory, rendering contracts, workflows, forensic audits, external repo mappings, production-helper evidence, then the actual implementation and tests. This discipline keeps the codebase from drifting into undocumented abstractions — the system's rule is "zero tolerance for undocumented abstractions."
 
 Key assimilated patterns were re-implemented as native contracts rather than pasted in:
-- **Remotion** as the primary programmatic video composition engine (React/Canvas/WebGL-backed), with a compiler-neutral `TimelineIR` (EDL) as the canonical semantic model so no external engine owns the composition graph.
+- **Pillow + FFmpeg** as the primary programmatic video composition and rendering engine (`services/rendering-engine/scripts/create_short.py`), with a compiler-neutral `TimelineIR` (EDL) as the canonical semantic model so no external engine owns the composition graph. *(Roadmap / not implemented: Remotion composition adapter.)*
 - **AgentTube** as the scene-lifecycle pattern source — local-first rendering, durable per-stage checkpoints, durable scene manifests, audio-first timing, content-addressed caching, and selective scene repair (repair only the affected subtree, reuse unchanged scenes from CAS).
 
 ---
@@ -160,7 +161,7 @@ MEMORY / LEARNING
     [F06: Video GPU Rendering Engine]
         │ • Dispatch through ComputeRouter to a qualified provider (Local/AMD/Kaggle/
         │   Kaggle-Notebook/RunPod/Vast.ai/PersistentWorker/GitHub-Actions)
-        │ • Render with Remotion composition layer → FFmpeg mux
+        │ • Render frames with Pillow + FFmpeg composition → FFmpeg mux
         │ • Physical probe (ffprobe) → SHA-256 into CAS
         ▼
     [F07: QA Gate & Social Compliance]
@@ -207,9 +208,9 @@ Failing gates route through the ReMaker remediation planner and an `ArtifactLine
 | **Validation** | Zod | Runtime schema validation at all trust boundaries |
 | **AI Router** | `IntelligentRouter` + `AIRuntime` | Multi-provider routing scored on quality / latency / cost / availability, with circuit breaking at `errorRate > 0.85` |
 | **Model routing** | Gemini, Groq, OpenRouter, NVIDIA NIM, local (Ollama/vLLM), Pollinations | Capability-declared `ModelCapability` dispatch (TEXT_REASONING, STRUCTURED_JSON, AUDIO_TTS, …) |
-| **Composition** | Remotion (React/Canvas/WebGL) | Programmatic composition via a compiler-neutral `TimelineIR` |
-| **Media engine** | FFmpeg / FFprobe, Pillow | Encoding, audio normalization, canvas layering, physical probing |
-| **Voice** | edge-tts, ElevenLabs | Neural TTS with granular prosody |
+| **Composition** | Pillow + FFmpeg (`TimelineIR` EDL) | Programmatic frame composition & muxing via `create_short.py` *(Remotion: roadmap / not implemented)* |
+| **Media engine** | FFmpeg / FFprobe, Pillow | Encoding, audio normalization, frame layering, physical probing |
+| **Voice** | Kokoro-82M (54 voices, 9 languages: `en-US`, `en-GB`, `es`, `fr`, `hi`, `it`, `ja`, `zh`, `pt-BR`; **German is not supported** per official `VOICES.md`), edge-tts, ElevenLabs | Neural TTS with granular prosody |
 | **Alignment** | faster-whisper (CTranslate2) | Word-level forced alignment |
 | **Execution Plane** | FastAPI workers (:8080 main, :8100 warm pool) | Async rendering service and persistent-worker pool |
 | **Heterogeneous GPU** | Kaggle (T4), Kaggle Notebook, RunPod (4090), Vast.ai, AMD ROCm, Local, GitHub Actions, Hosted Sandboxes | ComputeRouter dispatches jobs to the most utility-optimal qualified provider |
