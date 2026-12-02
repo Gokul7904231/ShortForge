@@ -33,6 +33,18 @@ const getMockCollectionMap = (name: string) => {
 class MockDocRef {
   constructor(private collName: string, private id: string) {}
 
+  // Mirrors real Firestore DocumentReference.create(): atomic, rejects if the
+  // document already exists (ALREADY_EXISTS) instead of overwriting it.
+  async create(data: any) {
+    const map = getMockCollectionMap(this.collName);
+    if (map.has(this.id)) {
+      throw new Error(
+        `ALREADY_EXISTS: document ${this.collName}/${this.id} already exists.`
+      );
+    }
+    map.set(this.id, { ...data, createdAt: new Date().toISOString() });
+  }
+
   async set(data: any, options?: { merge?: boolean }) {
     const map = getMockCollectionMap(this.collName);
     const existing = map.get(this.id) || {};
@@ -147,6 +159,10 @@ const mockCollection = (name: string) => {
     get: () => new MockQuery(name).get(),
   };
 };
+
+// True only when real Firebase credentials initialized admin; distinguishes
+// distributed Firestore durability from the in-process mock fallback.
+export const isDistributedFirestore = admin.apps.length > 0;
 
 let mockTransactionQueue: Promise<any> = Promise.resolve();
 

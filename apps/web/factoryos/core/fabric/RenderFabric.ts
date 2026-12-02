@@ -319,7 +319,7 @@ export class RenderFabric {
     try {
       const result = await this.computeGateway.submitJob(
         computeJob,
-        (message) => console.debug(`[RenderFabric] ${message}`),
+        (message) => console.log(`[RenderFabric] ${message}`),
         options.preferredProviderType,
         treasuryPermit,
       );

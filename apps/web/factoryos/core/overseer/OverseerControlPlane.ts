@@ -549,9 +549,11 @@ export class OverseerControlPlane {
     const executors = this.getTaskExecutorsForFloors(missionId, run.runId);
 
     // Execute Task DAG asynchronously across target floor executors
+    const envDagNodeTimeoutMs = Number(process.env.FACTORYOS_DAG_NODE_TIMEOUT_MS || 0);
     const completedDag = await this.dagExecutor.executeDAG(dag, executors, {
       maxParallelTasks,
       missionId,
+      ...(envDagNodeTimeoutMs > 0 ? { executionTimeoutMs: envDagNodeTimeoutMs } : {}),
     });
 
     if (run.command.toLowerCase().includes("operate the factory")) {
@@ -1387,7 +1389,9 @@ export class OverseerControlPlane {
             })),
           },
           preferredCompiler: scope.preferredCompiler || "FFMPEG",
-          constraints: { hardwareAccel: true },
+          // The env-pinned F06 provider is an explicit operator override for
+          // CPU-only hosted qualification; GPU acceleration is not required.
+          constraints: { hardwareAccel: !process.env.FACTORYOS_F06_PREFERRED_PROVIDER },
           overseerCommandId,
           createdAt: new Date().toISOString(),
         };
@@ -1520,7 +1524,7 @@ export class OverseerControlPlane {
             captions: [],
           },
           preferredCompiler: "FFMPEG",
-          constraints: { hardwareAccel: true },
+          constraints: { hardwareAccel: !process.env.FACTORYOS_F06_PREFERRED_PROVIDER },
           createdAt: new Date().toISOString(),
         };
 
@@ -1543,6 +1547,11 @@ export class OverseerControlPlane {
 
         const renderRes = await renderFabric.executeRender(renderIntent, {
           localRenderIntent: (scope.localRenderIntent || sharedScope.localRenderIntent) as LocalRenderIntent | undefined,
+          // Env-gated pinning for discrete remote render jobs (e.g. InstaVM
+          // qualification). Unset in every normal deployment: router chooses.
+          ...(process.env.FACTORYOS_F06_PREFERRED_PROVIDER
+            ? { preferredProviderType: process.env.FACTORYOS_F06_PREFERRED_PROVIDER as never }
+            : {}),
           treasury: treasuryEnabled
             ? {
                 service: this.treasuryService!,

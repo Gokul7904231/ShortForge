@@ -97,11 +97,19 @@ export class TaskDAGExecutor {
     dag.status = "RUNNING";
     await this.repository.saveDAG(dag);
 
+    // Remote qualification renders (e.g. free-tier hosted microVMs) take
+    // minutes per node; the env override raises the ceiling explicitly and is
+    // unset in every normal deployment, which keeps the 60s default and 300s
+    // clamp untouched.
+    const envNodeTimeoutMs = Number(process.env.FACTORYOS_DAG_NODE_TIMEOUT_MS || 0);
+    const maxNodeTimeoutMs = envNodeTimeoutMs > 0 ? Math.max(envNodeTimeoutMs, 300_000) : 300_000;
     const maxParallel = options?.maxParallelTasks && options.maxParallelTasks > 0 ? options.maxParallelTasks : Infinity;
     const executionTimeoutMs =
       options?.executionTimeoutMs && options.executionTimeoutMs > 0
-        ? Math.min(Math.max(options.executionTimeoutMs, 5_000), 300_000)
-        : 60_000;
+        ? Math.min(Math.max(options.executionTimeoutMs, 5_000), maxNodeTimeoutMs)
+        : envNodeTimeoutMs > 0
+          ? envNodeTimeoutMs
+          : 60_000;
 
     while (dag.status === "RUNNING") {
       const readyNodes = this.findReadyNodes(dag);

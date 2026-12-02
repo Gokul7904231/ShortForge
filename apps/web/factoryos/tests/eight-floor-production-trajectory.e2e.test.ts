@@ -86,10 +86,20 @@ describe("True eight-floor single-mission production trajectory", () => {
   let controller: AutonomousFactoryController | null = null;
   let searchFixture: Server | null = null;
   let workDir = "";
+  let savedF03StoreMode: string | undefined;
+  let savedF03StorePath: string | undefined;
 
   beforeEach(() => {
     workDir = join(tmpdir(), `shortforge-eight-floor-${randomUUID()}`);
     mkdirSync(workDir, { recursive: true });
+    // Deterministic persistence backend: the explicit disk-backed durable F03
+    // handoff adapter, independent of ambient credentials or shell config.
+    // The store file lives inside this test's own workDir and is removed by
+    // the existing afterEach cleanup.
+    savedF03StoreMode = process.env.FACTORYOS_F03_HANDOFF_STORE;
+    savedF03StorePath = process.env.FLOOR03_HANDOFF_STORE_PATH;
+    process.env.FACTORYOS_F03_HANDOFF_STORE = "LOCAL";
+    process.env.FLOOR03_HANDOFF_STORE_PATH = join(workDir, "f03-handoffs.json");
   });
 
   afterEach(async () => {
@@ -99,6 +109,18 @@ describe("True eight-floor single-mission production trajectory", () => {
     }
     delete process.env.SEARCH_API_URL;
     delete process.env.SEARXNG_BASE_URL;
+    if (savedF03StoreMode === undefined) {
+      delete process.env.FACTORYOS_F03_HANDOFF_STORE;
+    } else {
+      process.env.FACTORYOS_F03_HANDOFF_STORE = savedF03StoreMode;
+    }
+    if (savedF03StorePath === undefined) {
+      delete process.env.FLOOR03_HANDOFF_STORE_PATH;
+    } else {
+      process.env.FLOOR03_HANDOFF_STORE_PATH = savedF03StorePath;
+    }
+    savedF03StoreMode = undefined;
+    savedF03StorePath = undefined;
     if (searchFixture) {
       await new Promise<void>((resolve) => searchFixture!.close(() => resolve()));
       searchFixture = null;
@@ -117,6 +139,9 @@ describe("True eight-floor single-mission production trajectory", () => {
       process.env.SEARXNG_BASE_URL = fixture.url.replace(/\/search$/, "");
 
       console.log("[E2E] phase=construct-controller");
+      console.log(
+        "[E2E] backend=LOCAL (disk-backed durable F03 handoff store; NOT distributed Firestore durability)"
+      );
       controller = new AutonomousFactoryController({
         storageType: "disk",
         storagePath: workDir,
@@ -152,7 +177,8 @@ describe("True eight-floor single-mission production trajectory", () => {
         }
         if (payload?.missionId === mission?.missionId && event.topic?.startsWith("TASK_")) {
           console.log(
-            `[E2E] event=${event.topic} floor=${payload.floorId || "n/a"} runId=${payload.runId || "n/a"}`,
+            `[E2E] event=${event.topic} floor=${payload.floorId || "n/a"} runId=${payload.runId || "n/a"}` +
+              (payload.error ? ` error=${String(payload.error).slice(0, 1600)}` : ""),
           );
         }
       });
@@ -177,7 +203,7 @@ describe("True eight-floor single-mission production trajectory", () => {
         scope: {
           topic: "Python decorators",
           jobId: `job_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
-          durationSeconds: 5,
+          durationSeconds: Number(process.env.E2E_MISSION_DURATION_SECONDS || 5),
           productionSpec: {
             configuration: {
               creative: { platform: "youtube_shorts" },
@@ -375,6 +401,7 @@ describe("True eight-floor single-mission production trajectory", () => {
     },
     // Rendering is physical work; allow the proof lane enough wall-clock budget
     // without changing the workflow's independent 10-minute job ceiling.
-    300_000,
+    // Remote-provider runs may take longer on free-tier microVMs; env-gated.
+    Number(process.env.E2E_TEST_TIMEOUT_MS) || 300_000,
   );
 });

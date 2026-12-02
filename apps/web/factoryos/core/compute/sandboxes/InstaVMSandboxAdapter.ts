@@ -92,44 +92,67 @@ async function postInstaVMJson(
   body: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<any> {
-  const response = await fetch(normalizedBaseUrl() + route, {
-    method: "POST",
-    headers: {
-      "X-API-Key": apiKey,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-
-  const raw = await response.text();
-  let payload: any = {};
-  if (raw) {
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      if (response.ok) throw new Error("INSTAVM_API_INVALID_JSON");
-      payload = { raw: raw.slice(0, 500) };
+  // The provider enforces 60 requests/minute; large chunked file transfers
+  // legitimately cross that in a single second. Honor the documented limit
+  // with bounded backoff instead of failing the whole job.
+  let lastRateLimitError: Error | null = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 5_000 * attempt));
     }
-  }
+    let response: Response;
+    try {
+      response = await fetch(normalizedBaseUrl() + route, {
+        method: "POST",
+        headers: {
+          "X-API-Key": apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      if (attempt === 3) throw error;
+      lastRateLimitError = null;
+      continue; // network-level transient; retry within the same budget
+    }
 
-  if (!response.ok) {
-    const detail =
-      payload?.detail ?? payload?.error ?? payload?.message ?? payload?.raw ?? raw.slice(0, 500);
-    const safeDetail =
-      typeof detail === "string" ? detail : JSON.stringify(detail);
-    throw new Error(
-      "INSTAVM_HTTP_" +
-        response.status +
-        ":" +
-        redactProviderMessage(safeDetail, apiKey),
-    );
-  }
+    if (response.status === 429 && attempt < 3) {
+      lastRateLimitError = new Error("INSTAVM_HTTP_429:Rate limit exceeded (backed off).");
+      await response.arrayBuffer().catch(() => undefined);
+      continue;
+    }
 
-  if (!payload || typeof payload !== "object") {
-    throw new Error("INSTAVM_API_RESPONSE_INVALID");
+    const raw = await response.text();
+    let payload: any = {};
+    if (raw) {
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        if (response.ok) throw new Error("INSTAVM_API_INVALID_JSON");
+        payload = { raw: raw.slice(0, 500) };
+      }
+    }
+
+    if (!response.ok) {
+      const detail =
+        payload?.detail ?? payload?.error ?? payload?.message ?? payload?.raw ?? raw.slice(0, 500);
+      const safeDetail =
+        typeof detail === "string" ? detail : JSON.stringify(detail);
+      throw new Error(
+        "INSTAVM_HTTP_" +
+          response.status +
+          ":" +
+          redactProviderMessage(safeDetail, apiKey),
+      );
+    }
+
+    if (!payload || typeof payload !== "object") {
+      throw new Error("INSTAVM_API_RESPONSE_INVALID");
+    }
+    return payload;
   }
-  return payload;
+  throw lastRateLimitError ?? new Error("INSTAVM_RATE_LIMIT_EXHAUSTED");
 }
 
 async function createInstaVMVm(
@@ -459,7 +482,9 @@ export class InstaVMSandboxAdapter implements SandboxProviderAdapter {
       throw new Error("INSTAVM_UPLOAD_INITIALIZE_FAILED");
     }
 
-    const chunkBytes = 48 * 1024;
+    // Env override keeps the default contract; free-tier rate limits make
+    // larger chunks fewer requests for multi-MB narration staging.
+    const chunkBytes = Number(process.env.SHORTFORGE_SANDBOX_UPLOAD_CHUNK_BYTES) || 48 * 1024;
     for (let offset = 0; offset < data.length; offset += chunkBytes) {
       const encoded = data.subarray(offset, offset + chunkBytes).toString("base64");
       const response = await executeInstaVMCommand(

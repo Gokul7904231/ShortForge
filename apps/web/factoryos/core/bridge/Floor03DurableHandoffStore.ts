@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { db } from "../../../lib/firebase-admin";
+import { db, isDistributedFirestore } from "../../../lib/firebase-admin";
 
 export interface Floor03DurableRecord {
   requestId: string;
@@ -53,6 +53,18 @@ function writeLocalStore(store: Record<string, Floor03DurableRecord>): void {
   fs.renameSync(tempPath, filePath);
 }
 
+let warnedMockFirestore = false;
+function warnIfMockFirestore(): void {
+  if (!isDistributedFirestore && !warnedMockFirestore) {
+    warnedMockFirestore = true;
+    console.warn(
+      "[Floor03DurableHandoffStore] Firebase credentials are missing: the in-process mock Firestore is active. " +
+      "This is NOT distributed durability. Configure FIREBASE_* credentials for production, or set " +
+      "FACTORYOS_F03_HANDOFF_STORE=LOCAL for an explicit disk-backed local mode."
+    );
+  }
+}
+
 /**
  * Control-plane durability boundary for canonical F03 handoffs.
  *
@@ -68,6 +80,7 @@ export class Floor03DurableHandoffStore {
       return readLocalStore()[documentId(requestId)] || null;
     }
 
+    warnIfMockFirestore();
     const snapshot = await db.collection("factoryos_floor03_handoffs").doc(documentId(requestId)).get();
     if (!snapshot.exists) return null;
     return snapshot.data() as Floor03DurableRecord;
@@ -108,6 +121,7 @@ export class Floor03DurableHandoffStore {
       return;
     }
 
+    warnIfMockFirestore();
     const ref = db.collection("factoryos_floor03_handoffs").doc(key);
     const existing = await ref.get();
 
