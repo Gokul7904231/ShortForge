@@ -29,7 +29,7 @@ npx vitest run apps/web/factoryos/tests/three-format-qualification.test.ts
 
 **Output Log:**
 ```text
- RUN  v5.0.5 C:/Users/ASUS/OneDrive/Desktop/123/aishorts
+ RUN  v5.0.5 <repo-root>
 
  ✓ apps/web/factoryos/tests/three-format-qualification.test.ts (22 tests) 6348ms
    ✓ ShortForge Three-Format Production Qualification & Pipeline Integrity (22)
@@ -78,7 +78,7 @@ npx vitest run apps/web/factoryos/tests/voice-provider-failure-matrix.test.ts
 
 **Output Log:**
 ```text
- RUN  v5.0.5 C:/Users/ASUS/OneDrive/Desktop/123/aishorts
+ RUN  v5.0.5 <repo-root>
 
  ✓ apps/web/factoryos/tests/voice-provider-failure-matrix.test.ts (39 tests) 3786ms
    ✓ FactoryOS Voice Provider Failure Matrix (Exhaustive 29-Defect Physical Hardening) (39)
@@ -135,7 +135,7 @@ pytest packages/factoryos-render/tests
 ```text
 ============================= test session starts =============================
 platform win32 -- Python 3.13.3, pytest-9.0.3, pluggy-1.6.0
-rootdir: C:\Users\ASUS\OneDrive\Desktop\123\aishorts\packages\factoryos-render
+rootdir: <repo-root>/packages/factoryos-render
 configfile: pyproject.toml
 plugins: anyio-4.15.1, langsmith-0.4.28, asyncio-1.4.0, mock-3.14.0
 asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function

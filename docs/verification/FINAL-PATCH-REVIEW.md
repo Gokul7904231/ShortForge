@@ -127,7 +127,7 @@
 
 ### 2.1 Complete Final `VoiceFabric.synthesize()` Implementation
 
-Located in [VoiceFabric.ts](file:///c:/Users/ASUS/OneDrive/Desktop/123/aishorts/apps/web/factoryos/core/voice/VoiceFabric.ts#L430-L510):
+Located in [VoiceFabric.ts](apps/web/factoryos/core/voice/VoiceFabric.ts#L430-L510):
 
 ```typescript
   async synthesize(
@@ -226,7 +226,7 @@ Located in `VoiceFabric.validateAudibleAudio(filePath: string)`:
 
 ### 3.1 Topic Evidence Schemas
 
-Located in [TemplateProductionPipeline.ts](file:///c:/Users/ASUS/OneDrive/Desktop/123/aishorts/apps/web/factoryos/core/templates/TemplateProductionPipeline.ts#L42-L115):
+Located in [TemplateProductionPipeline.ts](apps/web/factoryos/core/templates/TemplateProductionPipeline.ts#L42-L115):
 
 ```typescript
 export interface ProvenanceRecord {
@@ -318,7 +318,7 @@ Independent tests in `three-format-qualification.test.ts` pass non-oceanic/non-s
 
 ### 4.1 Relevant Compositor Diff
 
-In [image.py](file:///c:/Users/ASUS/OneDrive/Desktop/123/aishorts/packages/factoryos-render/src/factoryos_render/backends/image.py#L365-L580):
+In [image.py](packages/factoryos-render/src/factoryos_render/backends/image.py#L365-L580):
 
 ```python
 # 1. Removal of Unconditional Purple Orb
