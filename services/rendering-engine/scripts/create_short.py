@@ -1096,7 +1096,6 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
     """Generates a single TTS audio clip: local Kokoro TTS primary, edge-tts secondary fallback."""
     global _DEGRADED_TTS_USED, _TTS_ENGINE_USED
     import asyncio
-    import edge_tts
 
     try:
         await asyncio.to_thread(
@@ -1114,6 +1113,8 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
         print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed for {out_mp3.name} ({local_err}); falling back to edge-tts")
         _DEGRADED_TTS_USED = True
         _TTS_ENGINE_USED = "edge-tts"
+
+    import edge_tts
 
     r = rate if rate else "+0%"
     max_retries = 3
