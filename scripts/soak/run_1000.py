@@ -59,6 +59,22 @@ WORKER_SECRETS = {
 }
 RUN_ID = os.environ.get("SOAK_RUN_ID") or uuid.uuid4().hex[:8]
 
+# Locked media invariants (SF-SOAK-200). Measured on the artifact; a 200 alone proves nothing.
+LUFS_TARGET, LUFS_TOLERANCE = -14.0, 1.0
+DBTP_MAX, MAX_DRIFT_MS = -1.0, 40.0
+
+
+def _invariant_violations(rec: dict[str, Any]) -> list[str]:
+    bad: list[str] = []
+    lufs, dbtp, drift = rec.get("lufs"), rec.get("dbtp"), rec.get("driftMs")
+    if isinstance(lufs, (int, float)) and abs(lufs - LUFS_TARGET) > LUFS_TOLERANCE:
+        bad.append(f"lufs={lufs}")
+    if isinstance(dbtp, (int, float)) and dbtp > DBTP_MAX:
+        bad.append(f"dbtp={dbtp}")
+    if isinstance(drift, (int, float)) and drift > MAX_DRIFT_MS:
+        bad.append(f"driftMs={drift}")
+    return bad
+
 
 def _http_json(url: str, method: str = "GET", payload: dict | None = None, headers: dict | None = None, timeout: int = 300) -> tuple[int, dict]:
     hdrs = {"Content-Type": "application/json", **(headers or {})}
@@ -658,6 +674,11 @@ def main() -> None:
                     rec["passed"] = False
                     rec["error"] = "degraded_tts: Kokoro unavailable — refusing degraded artifact"
                 rec.update(_measure_media_every_job(cas_path))
+                violations = _invariant_violations(rec)
+                if violations:
+                    ok = False
+                    rec["passed"] = False
+                    rec["error"] = "invariant violation: " + ", ".join(violations)
             else:
                 rec["error"] = body.get("error")
                 rec["errorCode"] = body.get("code")
@@ -737,6 +758,10 @@ def main() -> None:
     dbtp_vals = [r["dbtp"] for r in latest_records if "dbtp" in r]
     avg_lufs = round(sum(lufs_vals) / len(lufs_vals), 2) if lufs_vals else 0.0
     avg_dbtp = round(sum(dbtp_vals) / len(dbtp_vals), 2) if dbtp_vals else 0.0
+    lufs_min = min(lufs_vals) if lufs_vals else None
+    lufs_max = max(lufs_vals) if lufs_vals else None
+    dbtp_max = max(dbtp_vals) if dbtp_vals else None
+    invariant_failures = sum(1 for r in latest_records if _invariant_violations(r))
     faststart_ok = sum(1 for r in latest_records if r.get("faststart"))
     drifts = [r["driftMs"] for r in latest_records if "driftMs" in r]
     max_drift = max(drifts) if drifts else None
@@ -784,8 +809,9 @@ def main() -> None:
 - **MTBF-host:** {mtbf:.1f} jobs
 - **Wall Time:** {wall_sec}s (expected={expected_wall_sec}s, reconciled={wall_reconciled}, drift={wall_drift_ratio:.2%})
 - **Latency (ms):** p50={p50}ms | p95={p95}ms | p99={p99}ms
-- **Measured Media (every passed job):** avg_lufs={avg_lufs} LUFS | avg_dbtp={avg_dbtp} dBTP | faststart={faststart_ok}/{passed}
+- **Measured Media (every passed job):** avg_lufs={avg_lufs} LUFS (range {lufs_min}..{lufs_max}) | avg_dbtp={avg_dbtp} dBTP (max {dbtp_max}) | faststart={faststart_ok}/{passed}
 - **A/V Drift (ms):** max={max_drift} | **Frame-count mismatches:** {frame_mismatch}
+- **Locked Invariant Failures (LUFS -14±1, dBTP <= -1.0, drift <= 40ms):** {invariant_failures}/{total}
 - **Content Types:** {dict(Counter(r['contentType'] for r in latest_records))}
 - **Telemetry Log:** `{results_jsonl}`
 
