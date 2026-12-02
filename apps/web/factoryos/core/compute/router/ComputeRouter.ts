@@ -177,7 +177,14 @@ export class ComputeRouter {
       // The unified pool is the authoritative worker eligibility boundary.
       const poolPreflight = poolPreflights?.get(provider.id);
       if (poolPreflights && !poolPreflight) {
-        rejectionReasons[provider.id] = "Worker pool preflight rejected provider.";
+        const detail = (
+          (await this.workerPool
+            ?.getWorker(provider.id)
+            ?.canAccept(job)
+            .then((p) => p.reasons.join("; "))) ?? "no preflight reasons"
+        ).trim();
+        rejectionReasons[provider.id] =
+          "Worker pool preflight rejected provider." + (detail ? " Reasons: " + detail : "");
         continue;
       }
 

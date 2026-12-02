@@ -20,6 +20,45 @@ import type {
 
 const HEALTH_CACHE_MS = 15_000;
 
+// Walks the python-shaped localRenderIntent inside the compute-job manifest
+// and returns the unique file paths it references that actually exist on the
+// orchestrator disk (narration WAVs, materialized images). Data URLs and
+// non-existent paths are honestly skipped — no fabrication.
+async function collectReferencedAssetPathsLocal(manifest: unknown): Promise<string[]> {
+  const localIntent = (manifest as { localRenderIntent?: Record<string, any> })?.localRenderIntent;
+  if (!localIntent || typeof localIntent !== "object") return [];
+
+  const candidates: unknown[] = [];
+  for (const scene of localIntent.scenes ?? []) {
+    if (scene?.audio_track?.audio_path) candidates.push(scene.audio_track.audio_path);
+    for (const track of scene?.audio_tracks ?? []) candidates.push(track?.audio_path);
+    for (const shot of scene?.shots ?? []) {
+      candidates.push(shot?.props?.image_path);
+      candidates.push(shot?.props?.imageRef);
+      for (const asset of shot?.assets ?? []) candidates.push(asset?.path, asset?.src);
+    }
+  }
+  if (localIntent.background_music?.audio_path) {
+    candidates.push(localIntent.background_music.audio_path);
+  }
+
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    if (typeof raw !== "string" || raw.startsWith("data:") || raw.startsWith("http")) continue;
+    try {
+      const resolved = path.resolve(raw);
+      if (seen.has(resolved)) continue;
+      const stat = await fs.stat(resolved);
+      if (stat.isFile()) seen.add(resolved);
+    } catch {
+      // Referenced but absent: the remote render falls back exactly like the
+      // canonical local renderer does — recorded, never fabricated.
+    }
+  }
+  return [...seen].slice(0, 64);
+}
+
+
 export interface HostedSandboxComputeProviderOptions {
   adapter: SandboxProviderAdapter;
   credentials?: SandboxCredentialBundle;
@@ -182,6 +221,19 @@ export class HostedSandboxComputeProvider extends BaseComputeProvider {
     const executionId =
       "exec_" + this.type.toLowerCase() + "_" + job.jobId + "_" + Date.now().toString(36);
 
+    // Free-tier hosted VMs need longer ceilings than duration*5s for frame-by-
+    // frame renders; env overrides keep the default contract untouched.
+    const effectiveTimeoutMs = Math.max(
+      job.timeoutMs,
+      Number(process.env.SHORTFORGE_SANDBOX_JOB_TIMEOUT_MS || 0) || job.timeoutMs,
+    );
+    const effectiveTtlSeconds = Number.isFinite(
+      Number(process.env.SHORTFORGE_SANDBOX_VM_TTL_SECONDS || ""),
+    )
+      ? Number(process.env.SHORTFORGE_SANDBOX_VM_TTL_SECONDS)
+      : Math.max(60, Math.ceil(effectiveTimeoutMs / 1000) + 120);
+
+
     if (job.workloadType !== "RENDER") {
       return this.failedReceipt(job, executionId, 64, "Hosted sandbox worker only supports RENDER.");
     }
@@ -228,7 +280,7 @@ export class HostedSandboxComputeProvider extends BaseComputeProvider {
               : this.type === "MODAL"
                 ? process.env.MODAL_SANDBOX_IMAGE
                 : process.env.INSTAVM_SNAPSHOT_ID,
-          ttlSeconds: Math.max(60, Math.ceil(job.timeoutMs / 1000) + 120),
+          ttlSeconds: effectiveTtlSeconds,
           metadata: {
             shortforge_name: "shortforge-" + executionId,
             gpuType: this.gpuType || "",
@@ -262,6 +314,43 @@ export class HostedSandboxComputeProvider extends BaseComputeProvider {
         );
       }
 
+      const rendererBundle = process.env.SHORTFORGE_SANDBOX_RENDERER_BUNDLE;
+      if (rendererBundle && this.adapter.uploadFile) {
+        onProgress?.("Uploading canonical renderer bundle to InstaVM sandbox.");
+        await this.adapter.uploadFile(
+          {
+            runtime,
+            localPath: rendererBundle,
+            remotePath: "/tmp/shortforge/renderer.tar.gz",
+            timeoutMs: Math.min(300_000, job.timeoutMs),
+          },
+          this.credentials,
+        );
+      }
+
+      // Stage REAL referenced input assets (narration WAV, F03-materialized
+      // images) so the remote render consumes the same bytes as the local
+      // render. Env-gated: absent env keeps behavior byte-identical.
+      if (process.env.SHORTFORGE_SANDBOX_STAGE_REFERENCED_ASSETS === "1" && this.adapter.uploadFile) {
+        const referenced = await collectReferencedAssetPathsLocal(job.manifest);
+        for (const localFile of referenced) {
+          const base = path.posix.basename(localFile.replace(/\\/g, "/"));
+          onProgress?.("Staging referenced asset: " + base);
+          await this.adapter.uploadFile(
+            {
+              runtime,
+              localPath: localFile,
+              remotePath: "/tmp/shortforge/assets/" + base,
+              timeoutMs: Math.min(300_000, job.timeoutMs),
+            },
+            this.credentials,
+          );
+        }
+        if (referenced.length > 0) {
+          onProgress?.("Staged " + referenced.length + " referenced asset(s) into /tmp/shortforge/assets.");
+        }
+      }
+
       const outputPath =
         String(process.env[this.renderOutputPathEnv]) ||
         "/tmp/shortforge/output.mp4";
@@ -277,7 +366,7 @@ export class HostedSandboxComputeProvider extends BaseComputeProvider {
         {
           runtime,
           command,
-          timeoutMs: job.timeoutMs,
+          timeoutMs: effectiveTimeoutMs,
           env: {
             SHORTFORGE_JOB_ID: job.jobId,
             SHORTFORGE_EXECUTION_ID: executionId,
