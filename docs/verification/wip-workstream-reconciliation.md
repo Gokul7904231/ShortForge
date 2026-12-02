@@ -133,10 +133,10 @@ All deleted paths are under `apps/web/scratch/`. No tracked production code impo
 
 | Path | Notes |
 | :--- | :--- |
-| `FINAL-ARCHITECTURE-DIFF.md` | Root-level agent report |
-| `FINAL-FILE-MANIFEST.md` | Root-level agent report |
-| `FINAL-PATCH-REVIEW.md` | Root-level agent report |
-| `FINAL-TEST-RESULTS.md` | Root-level agent report |
+| `FINAL-ARCHITECTURE-DIFF.md` | Agent report — moved to `docs/verification/` |
+| `FINAL-FILE-MANIFEST.md` | Agent report — moved to `docs/verification/` |
+| `FINAL-PATCH-REVIEW.md` | Agent report — moved to `docs/verification/` |
+| `FINAL-TEST-RESULTS.md` | Agent report — moved to `docs/verification/` |
 | `.agents/teamwork/` | Untracked teamwork prompts/briefings |
 
 **Risk:** archival, not production code. Keep out of feature commits unless the project intentionally versions agent communication.
