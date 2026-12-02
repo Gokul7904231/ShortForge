@@ -738,6 +738,16 @@ def main() -> None:
     avg_lufs = round(sum(lufs_vals) / len(lufs_vals), 2) if lufs_vals else 0.0
     avg_dbtp = round(sum(dbtp_vals) / len(dbtp_vals), 2) if dbtp_vals else 0.0
     faststart_ok = sum(1 for r in latest_records if r.get("faststart"))
+    drifts = [r["driftMs"] for r in latest_records if "driftMs" in r]
+    max_drift = max(drifts) if drifts else None
+    frame_mismatch = sum(
+        1
+        for r in latest_records
+        if "frameCount" in r and abs(r["frameCount"] - round(r["durationSec"] * 30)) > 0
+    )
+    passed_engine = Counter(r.get("tts_engine") for r in latest_records if r.get("passed"))
+    passed_f06 = Counter(r.get("f06Status") for r in latest_records if r.get("passed"))
+    passed_f07 = Counter(r.get("f07Status") for r in latest_records if r.get("passed"))
     sample_hashes = [{"jobId": r["jobId"], "sha256": r.get("casSha256", "")} for r in latest_records[:10]]
     wall_reconciled, expected_wall_sec, wall_drift_ratio = _reconcile_wall_time(
         wall_sec, [r["latencyMs"] for r in results], args.concurrency
@@ -758,8 +768,9 @@ def main() -> None:
 
     report_path = repo_root / "docs" / "acceptance" / "SF-FLAGSHIP-soak-1000.md"
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    report = f"""# SF-FLAGSHIP-SOAK-1000 — PHASE P6-REAL (SINGLE-HOST OPTION B)
+    report = f"""# SF-FLAGSHIP-SOAK-1000 — PHASE P6-REAL (SINGLE-HOST OPTION B) — EXECUTED {total}/{args.jobs} JOBS
 
+- **Run ID:** {RUN_ID}
 - **Execution Topology:** Single host, loopback HTTP (`127.0.0.1:{args.port}`), 2 worker processes (`instabox-box2`, `instabox-box3`)
 - **Physical InstaBox Fleet Status:** OFFLINE since 2026-11-21/23 (cross-node determinism: **UNPROVEN**)
 - **Unique Jobs Dispatched:** {total} (total attempt records: {len(results)})
@@ -768,10 +779,13 @@ def main() -> None:
 - **DLQ (Exhausted 3 Attempts):** {dlq_count}
 - **S2-host (Escape Rate from 12 bad fixtures):** {bad_gate['escaped']}/{bad_gate['total']} ({s2_host:.4f})
 - **Degraded TTS Count (edge-tts fallback):** {degraded_tts_count}/{total}
+- **TTS Engine (passed jobs):** {dict(passed_engine)}
+- **F06 / F07 (passed jobs):** f06={dict(passed_f06)} | f07={dict(passed_f07)}
 - **MTBF-host:** {mtbf:.1f} jobs
 - **Wall Time:** {wall_sec}s (expected={expected_wall_sec}s, reconciled={wall_reconciled}, drift={wall_drift_ratio:.2%})
 - **Latency (ms):** p50={p50}ms | p95={p95}ms | p99={p99}ms
 - **Measured Media (every passed job):** avg_lufs={avg_lufs} LUFS | avg_dbtp={avg_dbtp} dBTP | faststart={faststart_ok}/{passed}
+- **A/V Drift (ms):** max={max_drift} | **Frame-count mismatches:** {frame_mismatch}
 - **Content Types:** {dict(Counter(r['contentType'] for r in latest_records))}
 - **Telemetry Log:** `{results_jsonl}`
 
