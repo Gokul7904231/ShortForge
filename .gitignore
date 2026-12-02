@@ -206,3 +206,38 @@ services/rendering-engine/assets/tts/*.bin
 # Do NOT archive or delete. Owner: Gokul. Revisit for versioning.
 video-skills/
 
+# --- Repo hygiene audit 2026-12-02 ---
+
+# Runtime artifact stores (regenerable, hundreds of MB)
+services/rendering-engine/.cas/
+data/factoryos_state/
+data/visual-assets-store/
+
+# Rendered output (regenerable via pipeline)
+artifacts/quizshow-*/
+
+# One-shot migration working area (reports preserved in docs/migration)
+/migration/
+
+# Personal documents — never commit
+.agents/skills/*.pdf
+
+# Vendored third-party plugin repo (kept locally, unversioned)
+.agents/ponytail/
+
+# Other agent-CLI config dirs (same pattern as .claude/)
+.opencode/
+.inferencesh/
+.mcpjam/
+
+# Scratch transcripts and AI-pack snapshots
+instabox-inventory.txt
+repomix-output.md
+
+# Heavy vendored skill bodies — re-fetchable via skills-lock.json provenance
+.agents/skills/design/
+.agents/skills/ui-styling/
+.agents/skills/ui-ux-pro-max/
+.agents/skills/figma-designer/
+.agents/skills/landing-page-design/
+

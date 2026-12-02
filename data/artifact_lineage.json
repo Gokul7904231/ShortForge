@@ -1,0 +1,57 @@
+{
+  "updatedAt": "2026-11-13T10:56:10.410Z",
+  "nodes": [
+    {
+      "artifactId": "art_f01_7f06a7b8-f4fb-4e89-9d01-ff810e46f19d",
+      "revision": 1,
+      "stage": "F01",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "parentArtifactIds": [],
+      "status": "VALID",
+      "createdAt": "2026-11-13T10:56:10.404Z",
+      "associatedEvidenceRefs": []
+    },
+    {
+      "artifactId": "art_f02_c57b565a-1f02-4db3-8fc0-5b3355afd3e4",
+      "revision": 1,
+      "stage": "F02",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "parentArtifactIds": [
+        "art_f01_7f06a7b8-f4fb-4e89-9d01-ff810e46f19d"
+      ],
+      "status": "INVALID",
+      "createdAt": "2026-11-13T10:56:10.405Z",
+      "associatedEvidenceRefs": [],
+      "invalidatedAt": "2026-11-13T10:56:10.410Z",
+      "invalidationReason": "F02 hook restructure repair"
+    },
+    {
+      "artifactId": "art_f05_708eed50-98b1-45d7-9997-2f1afbf67738",
+      "revision": 1,
+      "stage": "F05",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "parentArtifactIds": [
+        "art_f02_c57b565a-1f02-4db3-8fc0-5b3355afd3e4"
+      ],
+      "status": "INVALID",
+      "createdAt": "2026-11-13T10:56:10.406Z",
+      "associatedEvidenceRefs": [],
+      "invalidatedAt": "2026-11-13T10:56:10.410Z",
+      "invalidationReason": "F02 hook restructure repair"
+    },
+    {
+      "artifactId": "art_f07_0de2432d-b246-4d49-899d-a87782e45611",
+      "revision": 1,
+      "stage": "F07",
+      "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+      "parentArtifactIds": [
+        "art_f05_708eed50-98b1-45d7-9997-2f1afbf67738"
+      ],
+      "status": "INVALID",
+      "createdAt": "2026-11-13T10:56:10.408Z",
+      "associatedEvidenceRefs": [],
+      "invalidatedAt": "2026-11-13T10:56:10.410Z",
+      "invalidationReason": "F02 hook restructure repair"
+    }
+  ]
+}

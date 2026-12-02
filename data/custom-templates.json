@@ -1,0 +1,228 @@
+[
+  {
+    "identity": {
+      "id": "quiz.canva.v1",
+      "version": "1.0.0",
+      "name": "6-Question Canva Flagship Quiz",
+      "slug": "quiz-canva-v1",
+      "author": "Canva Pro Lite Creator",
+      "isSystem": false
+    },
+    "category": "QUIZ",
+    "formatFamily": "Canva Hybrid Quiz",
+    "description": "Production 6-question Canva design pack with 6 distinct question background cards, 3s countdown think gates, and emerald answer reveals.",
+    "tags": [
+      "quiz",
+      "canva",
+      "design-pack",
+      "license-canva_pro"
+    ],
+    "storyStructure": [
+      {
+        "stepName": "Hook",
+        "purpose": "High-energy 6-question challenge hook",
+        "shotRecipeId": "KINETIC_HOOK",
+        "recommendedDurationSeconds": 2.5
+      },
+      {
+        "stepName": "Question 1",
+        "purpose": "Question 1 challenge card with 4 choices",
+        "shotRecipeId": "QUESTION_CARD",
+        "recommendedDurationSeconds": 4
+      },
+      {
+        "stepName": "Countdown 1",
+        "purpose": "3-second thinking gate with digital silence",
+        "shotRecipeId": "COUNTDOWN",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Answer 1 Reveal",
+        "purpose": "Highlight correct answer 1",
+        "shotRecipeId": "ANSWER_REVEAL",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Question 2",
+        "purpose": "Question 2 challenge card with 4 choices",
+        "shotRecipeId": "QUESTION_CARD",
+        "recommendedDurationSeconds": 4
+      },
+      {
+        "stepName": "Countdown 2",
+        "purpose": "3-second thinking gate with digital silence",
+        "shotRecipeId": "COUNTDOWN",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Answer 2 Reveal",
+        "purpose": "Highlight correct answer 2",
+        "shotRecipeId": "ANSWER_REVEAL",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Question 3",
+        "purpose": "Question 3 challenge card with 4 choices",
+        "shotRecipeId": "QUESTION_CARD",
+        "recommendedDurationSeconds": 4
+      },
+      {
+        "stepName": "Countdown 3",
+        "purpose": "3-second thinking gate with digital silence",
+        "shotRecipeId": "COUNTDOWN",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Answer 3 Reveal",
+        "purpose": "Highlight correct answer 3",
+        "shotRecipeId": "ANSWER_REVEAL",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Question 4",
+        "purpose": "Question 4 challenge card with 4 choices",
+        "shotRecipeId": "QUESTION_CARD",
+        "recommendedDurationSeconds": 4
+      },
+      {
+        "stepName": "Countdown 4",
+        "purpose": "3-second thinking gate with digital silence",
+        "shotRecipeId": "COUNTDOWN",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Answer 4 Reveal",
+        "purpose": "Highlight correct answer 4",
+        "shotRecipeId": "ANSWER_REVEAL",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Question 5",
+        "purpose": "Question 5 challenge card with 4 choices",
+        "shotRecipeId": "QUESTION_CARD",
+        "recommendedDurationSeconds": 4
+      },
+      {
+        "stepName": "Countdown 5",
+        "purpose": "3-second thinking gate with digital silence",
+        "shotRecipeId": "COUNTDOWN",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Answer 5 Reveal",
+        "purpose": "Highlight correct answer 5",
+        "shotRecipeId": "ANSWER_REVEAL",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Question 6",
+        "purpose": "Question 6 challenge card with 4 choices",
+        "shotRecipeId": "QUESTION_CARD",
+        "recommendedDurationSeconds": 4
+      },
+      {
+        "stepName": "Countdown 6",
+        "purpose": "3-second thinking gate with digital silence",
+        "shotRecipeId": "COUNTDOWN",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Answer 6 Reveal",
+        "purpose": "Highlight correct answer 6",
+        "shotRecipeId": "ANSWER_REVEAL",
+        "recommendedDurationSeconds": 3
+      },
+      {
+        "stepName": "Outro",
+        "purpose": "Score comment CTA",
+        "shotRecipeId": "OUTRO_CTA",
+        "recommendedDurationSeconds": 2.5
+      }
+    ],
+    "inputContract": {
+      "variables": [
+        {
+          "name": "subject",
+          "type": "select",
+          "label": "Quiz Subject",
+          "required": true,
+          "default": "Geography",
+          "options": [
+            "Geography",
+            "Science",
+            "History",
+            "AI"
+          ],
+          "description": "Target topic area for the 6 questions"
+        },
+        {
+          "name": "difficulty",
+          "type": "select",
+          "label": "Difficulty",
+          "required": true,
+          "default": "Medium",
+          "options": [
+            "Easy",
+            "Medium",
+            "Hard"
+          ],
+          "description": "Trivia difficulty"
+        }
+      ],
+      "promptSeed": "Generate engaging quiz content following the design pack structure."
+    },
+    "visualPolicy": {
+      "colorPalette": [
+        "#0F172A",
+        "#1E293B",
+        "#F59E0B",
+        "#10B981",
+        "#FFFFFF"
+      ],
+      "typography": {
+        "headerFont": "Inter-Black",
+        "bodyFont": "Inter-Bold",
+        "accentColor": "#F59E0B"
+      },
+      "motionIntensity": "MEDIUM"
+    },
+    "captionPolicy": {
+      "style": "QuizBouncy",
+      "defaultPosition": "TOP",
+      "maxWordsPerLine": 4,
+      "highlightColor": "#10B981"
+    },
+    "voicePolicy": {
+      "paceMultiplier": 1.05,
+      "tone": "friendly, conversational, informative",
+      "suggestedVoices": [
+        "en-US-Neural2-F",
+        "en-US-Journey-F"
+      ]
+    },
+    "outputPolicy": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30,
+      "targetDurationRange": [
+        60,
+        120
+      ]
+    },
+    "capabilityStatus": "READY",
+    "statusReason": "Imported Canva Design Pack qualified for native FactoryOS rendering.",
+    "designPack": {
+      "packId": "quiz.canva.v1",
+      "sourceProvenance": "CANVA",
+      "assetBindings": {
+        "bg_question_01": "C:\\dev\\ShortForge\\data\\cas_storage\\b2\\b2c4b06b95bd66a609ddbc4cd2e49c8977d65fa835dbc17ef3ffa75c2c07751b.png",
+        "bg_question_02": "C:\\dev\\ShortForge\\data\\cas_storage\\66\\66f094cd8abfe7d8c27896862363497d58acb460aea4f8955fb594e50336833a.png",
+        "bg_question_03": "C:\\dev\\ShortForge\\data\\cas_storage\\66\\662bd04a8ec12b2f8086bbcc46fe8c4d6aab3ab287c47aa163eae7cf375cca50.png",
+        "bg_question_04": "C:\\dev\\ShortForge\\data\\cas_storage\\b6\\b688a4da5cc4b25fe797a16717331b68dcf11807ef1b2cc055fc009d5199c13d.png",
+        "bg_question_05": "C:\\dev\\ShortForge\\data\\cas_storage\\e8\\e849efe1707b406db893f401c58a350419bb49560c060ed5cc5dc5367fdff85b.png",
+        "bg_question_06": "C:\\dev\\ShortForge\\data\\cas_storage\\ba\\bab23d7febb0323cadb7f6f9d330566bb0f6242142751a45a138590c8d9c0b8f.png",
+        "shortforge_watermark": "C:\\dev\\ShortForge\\data\\cas_storage\\78\\788ccb1a91b8d86070498c835bbfab31c0daeb3e3c93ee1580567b8d22e1c6f0.png"
+      }
+    }
+  }
+]
