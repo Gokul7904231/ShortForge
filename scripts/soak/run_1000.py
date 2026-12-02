@@ -615,16 +615,27 @@ def main() -> None:
             payload = _build_job_payload(idx)
             payload["attemptId"] = attempt
             t0 = time.perf_counter()
-            try:
-                code, body = _http_json(
-                    f"{base_url}/api/rendering/instabox/dispatch",
-                    method="POST",
-                    payload=payload,
-                    headers={"Authorization": f"Bearer {ADMIN_SECRET}"},
-                    timeout=300,
-                )
-            except Exception as exc:
-                code, body = 599, {"success": False, "error": f"HTTP client exception: {exc}"}
+            code, body = 599, {"success": False, "error": "dispatch not attempted"}
+            for _try in range(5):
+                try:
+                    code, body = _http_json(
+                        f"{base_url}/api/rendering/instabox/dispatch",
+                        method="POST",
+                        payload=payload,
+                        headers={"Authorization": f"Bearer {ADMIN_SECRET}"},
+                        timeout=900,
+                    )
+                except Exception as exc:
+                    code, body = 599, {"success": False, "error": f"HTTP client exception: {exc}"}
+                # NO_PROVIDER means no worker ever took the job: wait for eligibility, same attempt.
+                if code == 503 and body.get("code") == "NO_PROVIDER":
+                    try:
+                        _wait_for_workers(base_url, WORKERS, timeout=120.0)
+                    except RuntimeError as exc:
+                        body = {"success": False, "code": "NO_PROVIDER", "error": str(exc)}
+                        break
+                    continue
+                break
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             ok = code == 200 and bool(body.get("success"))
             rec: dict[str, Any] = {

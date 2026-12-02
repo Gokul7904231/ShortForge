@@ -376,6 +376,12 @@ export async function POST(request: NextRequest) {
       progressLog,
     });
   } catch (err: any) {
+    if (/No suitable compute provider/i.test(err?.message || "")) {
+      return NextResponse.json(
+        { success: false, code: "NO_PROVIDER", error: err.message },
+        { status: 503 },
+      );
+    }
     return NextResponse.json(
       { success: false, error: err.message || "Internal server error during dispatch" },
       { status: 500 },
