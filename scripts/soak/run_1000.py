@@ -832,6 +832,10 @@ def main() -> None:
 """
     report_path.write_text(report, encoding="utf-8")
     print(f"[SOAK-REAL COMPLETE] S1-host={s1_host:.2f}% S2-host={s2_host:.4f} -> {report_path}")
+    if total != args.jobs:
+        # A short record set means evidence went missing, not that the fleet healed.
+        print(f"[SOAK-REAL] EVIDENCE INCOMPLETE: {total}/{args.jobs} unique job records", flush=True)
+        sys.exit(2)
     if s1_host < 99.9 or bad_gate["escaped"] > 0:
         sys.exit(1)
 
