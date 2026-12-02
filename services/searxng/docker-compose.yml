@@ -1,0 +1,18 @@
+services:
+  searxng:
+    # Tag must be pinned to a real upstream release. Set SEARXNG_VERSION in .env
+    # (confirmed against current docs) — never leave unset. Do not use :latest.
+    image: searxng/searxng:${SEARXNG_VERSION:?set SEARXNG_VERSION to a real released tag}
+    container_name: searxng
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./core-config:/etc/searxng:ro
+    ports:
+      - "8080:8080"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
