@@ -47,6 +47,9 @@ export interface InstaBoxNodeRecord {
   failedExecutions: number;
   isDraining: boolean;
   adminDraining?: boolean;
+  isSuspect?: boolean;
+  suspectReason?: string;
+  suspectAt?: string;
   activeLease?: InstaBoxActiveJobLease;
   pendingJobs: Array<{
     job: ComputeJob;
@@ -619,6 +622,18 @@ export class InstaBoxFleetRegistry {
     return true;
   }
 
+
+  public markNodeSuspect(workerId: string, reason: string): void {
+    const nodeId = parseInstaBoxNodeId(workerId);
+    if (!nodeId) return;
+    const record = this.nodes.get(nodeId);
+    if (!record) return;
+    record.isSuspect = true;
+    record.suspectReason = reason;
+    record.suspectAt = new Date().toISOString();
+    this.persistState();
+  }
+
   public completeActiveJob(
     workerId: string,
     executionToken: string,
@@ -633,6 +648,7 @@ export class InstaBoxFleetRegistry {
         transferTimeMs?: number;
         totalTimeMs?: number;
       };
+      edgeAudit?: Record<string, unknown>;
       stdoutSnippet?: string;
       stderrSnippet?: string;
     },
@@ -686,7 +702,8 @@ export class InstaBoxFleetRegistry {
       stderrSnippet: receiptData.stderrSnippet,
       sha256Proof: receiptData.sha256Proof,
       verifiedAt: new Date().toISOString(),
-    };
+      ...(receiptData.edgeAudit ? { edgeAudit: receiptData.edgeAudit } : {}),
+    } as ExecutionReceipt;
 
     record.activeLease = undefined;
     record.successfulExecutions++;

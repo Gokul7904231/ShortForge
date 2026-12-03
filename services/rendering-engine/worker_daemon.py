@@ -538,13 +538,20 @@ def read_result_metrics(result_path: Optional[Path], job_id: str) -> dict:
     except Exception as e:
         log("Delivery", f"result.json unreadable for job={job_id}: {e}")
         return {}
+    probe = rj.get("probe") or {}
     return {
         "degraded_tts": rj.get("degraded_tts"),
         "tts_engine": rj.get("ttsEngine"),
         "render_profile": rj.get("renderProfile"),
         "fps": rj.get("fps"),
         "resolution": rj.get("resolution"),
-        "probe": rj.get("probe"),
+        "lufs": probe.get("lufs"),
+        "dbtp": probe.get("dbtp"),
+        "driftMs": probe.get("driftMs"),
+        "frameCount": probe.get("frameCount"),
+        "durationSec": probe.get("durationSec"),
+        "faststart": probe.get("faststart"),
+        "probe": probe,
     }
 
 

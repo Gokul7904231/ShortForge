@@ -305,54 +305,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Run RenderArtifactVerifier (F06)
-    const verifier = new RenderArtifactVerifier();
-    const verifierResult = await verifier.verify({
-      artifact: artifactRef,
-      approvedRoots: [cas.getStorageDir(), process.cwd()],
-      expected: {
-        width: 1080,
-        height: 1920,
-        fps: 30,
-        videoCodec: "h264",
-        audioCodec: "aac",
-        requireAudio: true,
-      },
-    });
-
-    if (verifierResult.status !== "PASS") {
-      return NextResponse.json(
-        {
-          success: false,
-          receipt,
-          verifierResult,
-          error: `F06 physical container verification rejected: ${verifierResult.failureReason || "Container check failed"}`,
-        },
-        { status: 422 },
-      );
-    }
-
-    // Run F07 VerificationEngine Media Audit
-    const sceneCount = Array.isArray(localRenderIntent.scenes) ? localRenderIntent.scenes.length : 1;
-    const f07Audit = await VerificationEngine.auditMediaArtifact({
-      jobId,
-      videoUrl: artifactRef.uri,
-      scriptText: topic,
-      sceneCount,
-    });
-
-    if (!f07Audit.passed || f07Audit.overallStatus !== "PASSED") {
-      return NextResponse.json(
-        {
-          success: false,
-          receipt,
-          f07Audit,
-          error: `F07 media verification gate failed: ${f07Audit.failures?.join("; ") || "Hard gate check failed"}`,
-        },
-        { status: 422 },
-      );
-    }
-
+    const edgeAudit = ((receipt as any).edgeAudit || null) as Record<string, any> | null;
     breaker.recordSuccess();
 
     return NextResponse.json({
@@ -365,13 +318,7 @@ export async function POST(request: NextRequest) {
         computedSha256,
         sha256Match: true,
       },
-      verifierResult,
-      f07Audit: {
-        passed: f07Audit.passed,
-        overallStatus: f07Audit.overallStatus,
-        hardGates: f07Audit.hardGates,
-        overallScore: f07Audit.overallScore,
-      },
+      edgeAudit,
       failovers: dispatchResult.failovers,
       progressLog,
     });

@@ -1,10 +1,68 @@
 import { NextRequest, NextResponse } from "next/server";
+import * as crypto from "node:crypto";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBoxFleetRegistry";
 import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/ControlPlaneCircuitBreaker";
 import { RenderArtifactVerifier } from "@/factoryos/core/fabric/verification/RenderArtifactVerifier";
 import { VerificationEngine } from "@/factoryos/core/verification/VerificationEngine";
+
+const execFileAsync = promisify(execFile);
+
+async function measureControlMedia(mp4Path: string): Promise<{
+  lufs: number;
+  dbtp: number;
+  driftMs: number;
+  frameCount: number;
+  durationSec: number;
+  faststart: boolean;
+}> {
+  const { stdout: probeOut } = await execFileAsync("ffprobe", [
+    "-v", "error", "-count_frames",
+    "-show_entries", "stream=codec_type,nb_read_frames,duration",
+    "-show_entries", "format=duration",
+    "-of", "json", mp4Path,
+  ]);
+  const data = JSON.parse(probeOut);
+  const streams: any[] = data.streams || [];
+  const v = streams.find((s) => s.codec_type === "video") || {};
+  const a = streams.find((s) => s.codec_type === "audio") || {};
+  const vDur = Number(v.duration || 0);
+  const aDur = Number(a.duration || 0);
+  const fDur = Number(data.format?.duration || vDur);
+  const frameCount = Number(v.nb_read_frames || 0);
+  const driftMs = Math.round(Math.abs(vDur - aDur) * 1000 * 100) / 100;
+
+  const fh = await fs.promises.open(mp4Path, "r");
+  const buf = Buffer.alloc(4096);
+  try {
+    await fh.read(buf, 0, 4096, 0);
+  } finally {
+    await fh.close();
+  }
+  const moovPos = buf.indexOf("moov");
+  const mdatPos = buf.indexOf("mdat");
+  const faststart = moovPos !== -1 && (mdatPos === -1 || moovPos < mdatPos);
+
+  const { stderr: ebErr } = await execFileAsync("ffmpeg", [
+    "-nostats", "-i", mp4Path, "-af", "ebur128=peak=true", "-f", "null", "-",
+  ]);
+  const lufsMatches = [...ebErr.matchAll(/I:\s*(-?\d+\.\d+)\s*LUFS/g)];
+  const peakMatches = [...ebErr.matchAll(/Peak:\s*(-?\d+\.\d+)\s*dBFS/g)];
+  if (!lufsMatches.length || !peakMatches.length) {
+    throw new Error("ebur128 measurement failed during 10% control audit");
+  }
+  return {
+    lufs: Number(lufsMatches[lufsMatches.length - 1][1]),
+    dbtp: Number(peakMatches[peakMatches.length - 1][1]),
+    driftMs,
+    frameCount,
+    durationSec: Math.round(fDur * 1000) / 1000,
+    faststart,
+  };
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -87,7 +145,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Verify execution identity if provided
     const executionId = body.executionId || request.headers.get("x-execution-id");
     if (executionId && lease.executionId && executionId !== lease.executionId) {
       return NextResponse.json(
@@ -99,7 +156,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check lease expiration
     if (lease.leaseExpiresAt) {
       const expiresAt = new Date(lease.leaseExpiresAt).getTime();
       if (Date.now() > expiresAt) {
@@ -113,7 +169,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Require exact attempt ID equality (rejects stale, superseded, or mismatched attempts)
     if (attemptId !== lease.attemptId) {
       const relation = attemptId < lease.attemptId ? "stale" : "superseded/invalid";
       return NextResponse.json(
@@ -159,95 +214,141 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 4. Handle COMPLETED status: Authoritative Physical Verification
+    // 4. Trust boundary: CAS URI, SHA-256 proof, and byte length
     if (!casUri || !sha256Proof) {
       const reason = "Completion callback missing physical CAS URI or SHA-256 proof.";
       registry.failActiveJob(workerId, executionToken, reason);
-      return NextResponse.json(
-        { success: false, status: "FAILED", error: reason },
-        { status: 422 },
-      );
+      return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
     }
 
     if (!fs.existsSync(casUri)) {
       const reason = `Physical artifact not found at staged CAS path: ${casUri}`;
       registry.failActiveJob(workerId, executionToken, reason);
-      return NextResponse.json(
-        { success: false, status: "FAILED", error: reason },
-        { status: 422 },
-      );
+      return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
     }
 
-    // A. Verify with RenderArtifactVerifier
-    const verifier = new RenderArtifactVerifier();
-    const manifest = lease.job.manifest || {};
-    const localIntent = (manifest.localRenderIntent || manifest) as Record<string, any>;
-    const output = (localIntent.output || {}) as Record<string, any>;
-
-    const verificationEvidence = await verifier.verify({
-      artifact: {
-        artifactId: `cas_${sha256Proof.substring(0, 16)}`,
-        role: "output_mp4",
-        sha256: sha256Proof,
-        byteLength: byteLength || fs.statSync(casUri).size,
-        mimeType: "video/mp4",
-        uri: casUri,
-      },
-      approvedRoots: [
-        process.cwd(),
-        path.join(process.cwd(), "data"),
-        path.join(process.cwd(), "apps", "web", "data"),
-      ],
-      expected: {
-        width: 1080,
-        height: 1920,
-        fps: 30,
-        videoCodec: "h264",
-        audioCodec: "aac",
-        requireAudio: true,
-      },
-    });
-
-    if (verificationEvidence.status !== "PASS") {
-      const reason = `F06 physical artifact rejected: ${verificationEvidence.failureReason || "Container check failed"}`;
+    // 5. Accept & validate worker-reported edge measurements
+    const wm = (metrics && typeof metrics === "object" ? metrics : {}) as Record<string, any>;
+    if (wm.degraded_tts === true) {
+      const reason = "Worker reported degraded_tts=true; rejecting.";
       registry.failActiveJob(workerId, executionToken, reason);
-      return NextResponse.json(
-        {
-          success: false,
-          status: "FAILED",
-          error: reason,
-          verificationEvidence,
-        },
-        { status: 422 },
-      );
+      return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
     }
+    const wLufs = Number(wm.lufs);
+    const wDbtp = Number(wm.dbtp);
+    const wDrift = Number(wm.driftMs);
+    const wFrames = Number(wm.frameCount);
+    const wDur = Number(wm.durationSec);
+    const wFaststart = wm.faststart;
 
-    // B. Audit with VerificationEngine (F07 Gate)
-    const f07Audit = await VerificationEngine.auditMediaArtifact({
-      jobId,
-      videoUrl: casUri,
-      scriptText: manifest.topic || "InstaBox Video Render",
-      sceneCount: Array.isArray(manifest.scenes) ? manifest.scenes.length : 1,
-    });
-
-    if (!f07Audit.passed || f07Audit.overallStatus !== "PASSED") {
-      const failureList = f07Audit.failures?.length
-        ? f07Audit.failures.join("; ")
-        : "F07 media verification gate failed";
-      const reason = `F07 media verification failed: ${failureList}`;
+    if (
+      !Number.isFinite(wLufs) ||
+      !Number.isFinite(wDbtp) ||
+      !Number.isFinite(wDrift) ||
+      !Number.isFinite(wFrames) ||
+      !Number.isFinite(wDur) ||
+      typeof wFaststart !== "boolean"
+    ) {
+      const reason = `Missing edge media metrics from worker ${workerId}: ${JSON.stringify(wm)}`;
       registry.failActiveJob(workerId, executionToken, reason);
-      return NextResponse.json(
-        {
-          success: false,
-          status: "FAILED",
-          error: reason,
-          f07Audit,
-        },
-        { status: 422 },
-      );
+      return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
     }
 
-    // 5. Verification Succeeded: Authoritatively Mark COMPLETED
+    if (
+      Math.abs(wLufs - (-14.0)) > 1.0 ||
+      wDbtp > -1.0 ||
+      wDrift > 40.0 ||
+      wFrames <= 0 ||
+      wDur <= 0 ||
+      !wFaststart
+    ) {
+      const reason = `Worker edge metrics violated locked bounds: lufs=${wLufs}, dbtp=${wDbtp}, driftMs=${wDrift}, frames=${wFrames}, faststart=${wFaststart}`;
+      registry.failActiveJob(workerId, executionToken, reason);
+      return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
+    }
+
+    // 6. Seeded 10% control-side audit
+    const sampleHash = crypto.createHash("sha256").update(String(jobId)).digest().readUInt32BE(0);
+    const isSampled = sampleHash % 10 === 0;
+    let sampleMatch: boolean | null = null;
+
+    if (isSampled) {
+      console.log(`[Audit10%] Sampled jobId=${jobId} workerId=${workerId}`);
+      const manifest = lease.job.manifest || {};
+      const verifier = new RenderArtifactVerifier();
+      const verificationEvidence = await verifier.verify({
+        artifact: {
+          artifactId: `cas_${sha256Proof.substring(0, 16)}`,
+          role: "output_mp4",
+          sha256: sha256Proof,
+          byteLength: byteLength || fs.statSync(casUri).size,
+          mimeType: "video/mp4",
+          uri: casUri,
+        },
+        approvedRoots: [
+          process.cwd(),
+          path.join(process.cwd(), "data"),
+          path.join(process.cwd(), "apps", "web", "data"),
+        ],
+        expected: {
+          width: 1080,
+          height: 1920,
+          fps: 30,
+          videoCodec: "h264",
+          audioCodec: "aac",
+          requireAudio: true,
+        },
+      });
+
+      if (verificationEvidence.status !== "PASS") {
+        const reason = `Audit10% F06 rejected (${workerId}): ${verificationEvidence.failureReason || "Container check failed"}`;
+        registry.markNodeSuspect(workerId, reason);
+        registry.failActiveJob(workerId, executionToken, reason);
+        return NextResponse.json(
+          { success: false, status: "FAILED", error: reason, sampled: true, sampleMatch: false },
+          { status: 422 },
+        );
+      }
+
+      const f07Audit = await VerificationEngine.auditMediaArtifact({
+        jobId,
+        videoUrl: casUri,
+        scriptText: manifest.topic || "InstaBox Video Render",
+        sceneCount: Array.isArray(manifest.scenes) ? manifest.scenes.length : 1,
+      });
+
+      if (!f07Audit.passed || f07Audit.overallStatus !== "PASSED") {
+        const failureList = f07Audit.failures?.length ? f07Audit.failures.join("; ") : "F07 failed";
+        const reason = `Audit10% F07 rejected (${workerId}): ${failureList}`;
+        registry.markNodeSuspect(workerId, reason);
+        registry.failActiveJob(workerId, executionToken, reason);
+        return NextResponse.json(
+          { success: false, status: "FAILED", error: reason, sampled: true, sampleMatch: false },
+          { status: 422 },
+        );
+      }
+
+      const ctrl = await measureControlMedia(casUri);
+      const mismatch =
+        Math.abs(ctrl.lufs - wLufs) > 0.25 ||
+        Math.abs(ctrl.dbtp - wDbtp) > 0.25 ||
+        Math.abs(ctrl.driftMs - wDrift) > 5.0 ||
+        ctrl.frameCount !== wFrames ||
+        ctrl.faststart !== wFaststart;
+
+      if (mismatch) {
+        const reason = `Audit10% MISMATCH (${workerId}): worker=${JSON.stringify({ lufs: wLufs, dbtp: wDbtp, driftMs: wDrift, frameCount: wFrames, faststart: wFaststart })} vs control=${JSON.stringify(ctrl)}`;
+        registry.markNodeSuspect(workerId, reason);
+        registry.failActiveJob(workerId, executionToken, reason);
+        return NextResponse.json(
+          { success: false, status: "FAILED", error: reason, sampled: true, sampleMatch: false },
+          { status: 422 },
+        );
+      }
+      sampleMatch = true;
+    }
+
+    // 7. Verification Succeeded: Mark COMPLETED
     breaker.recordSuccess();
     const receipt = registry.completeActiveJob(workerId, executionToken, {
       exitCode: exitCode ?? 0,
@@ -255,6 +356,20 @@ export async function POST(request: NextRequest) {
       byteLength: byteLength || fs.statSync(casUri).size,
       casUri,
       metrics,
+      edgeAudit: {
+        sampled: isSampled,
+        sampleMatch,
+        workerMetrics: {
+          lufs: wLufs,
+          dbtp: wDbtp,
+          driftMs: wDrift,
+          frameCount: wFrames,
+          durationSec: wDur,
+          faststart: wFaststart,
+          degraded_tts: Boolean(wm.degraded_tts),
+          tts_engine: wm.tts_engine || "kokoro",
+        },
+      },
       stdoutSnippet,
       stderrSnippet,
     });
@@ -266,6 +381,8 @@ export async function POST(request: NextRequest) {
       receiptId: receipt.receiptId,
       casUri,
       sha256: sha256Proof,
+      sampled: isSampled,
+      sampleMatch,
     });
   } catch (err: any) {
     console.error("[Callback Error]", err);
