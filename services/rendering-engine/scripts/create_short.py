@@ -1158,6 +1158,46 @@ def _ensure_audio_assets(engine_root: Path) -> dict:
         "bgm": bgm_wav
     }
 
+
+def _measure_edge_media_metrics(mp4_path: Path, fallback_frames: int = 0) -> dict:
+    """Measure canonical media invariants once on the worker so worker_daemon can report them."""
+    import re as _re
+    probe_cmd = [
+        "ffprobe", "-v", "error", "-count_frames",
+        "-show_entries", "stream=codec_type,nb_read_frames,duration",
+        "-show_entries", "format=duration",
+        "-of", "json", str(mp4_path),
+    ]
+    res = subprocess.run(probe_cmd, capture_output=True, text=True, check=True)
+    data = json.loads(res.stdout)
+    streams = data.get("streams", [])
+    v = next((s for s in streams if s.get("codec_type") == "video"), {})
+    a = next((s for s in streams if s.get("codec_type") == "audio"), {})
+    v_dur = float(v.get("duration") or 0.0)
+    a_dur = float(a.get("duration") or 0.0)
+    f_dur = float((data.get("format") or {}).get("duration") or v_dur)
+    frame_count = int(v.get("nb_read_frames") or fallback_frames or 0)
+    drift_ms = round(abs(v_dur - a_dur) * 1000.0, 2)
+    head = mp4_path.read_bytes()[:4096]
+    moov_pos = head.find(b"moov")
+    mdat_pos = head.find(b"mdat")
+    faststart = moov_pos != -1 and (mdat_pos == -1 or moov_pos < mdat_pos)
+    eb = subprocess.run(
+        ["ffmpeg", "-nostats", "-i", str(mp4_path), "-af", "ebur128=peak=true", "-f", "null", "-"],
+        capture_output=True, text=True, check=True,
+    )
+    lufs = float(_re.findall(r"I:\s*(-?\d+\.\d+)\s*LUFS", eb.stderr)[-1])
+    dbtp = float(_re.findall(r"Peak:\s*(-?\d+\.\d+)\s*dBFS", eb.stderr)[-1])
+    return {
+        "lufs": lufs,
+        "dbtp": dbtp,
+        "driftMs": drift_ms,
+        "frameCount": frame_count,
+        "durationSec": round(f_dur, 3),
+        "faststart": faststart,
+    }
+
+
 def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, out_final: Path, out_thumbnail: Path, timings: dict) -> dict:
     import numpy as np
     from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
@@ -2142,7 +2182,9 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
         print(f"[PERF METRIC - TOTAL]: Worker total execution time: {time.perf_counter() - total_start:.2f} seconds.")
 
+        edge_metrics = _measure_edge_media_metrics(out_final, fallback_frames=total_frames)
         return {
+            "edgeMetrics": edge_metrics,
             "subtitleOverlay": "WORKING",
             "renderProfile": "FAST_QUIZ",
             "fps": FPS,
@@ -2221,7 +2263,7 @@ def main() -> None:
                 job_id=job_id,
                 out_dir=out_dir,
                 artifact_path=out_final,
-                probe={"duration": result.get("videoDuration"), "playable": True, "audioDetected": True},
+                probe={"duration": result.get("videoDuration"), "playable": True, "audioDetected": True, **(result.get("edgeMetrics") or {})},
                 timings=timings,
                 extra={
                     "videoUrl": result.get("videoUrl"),
