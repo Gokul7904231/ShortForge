@@ -7,10 +7,20 @@
 import { MongoDBClient } from "../database/MongoDBClient";
 import { createMongoTreasuryService } from "./TreasuryFactory";
 import type { TreasuryService } from "./TreasuryService";
-import { InMemoryTreasuryLedger } from "./TreasuryLedger";
+import { InMemoryTreasuryLedger, createTreasuryAccount } from "./TreasuryLedger";
 import { TreasuryKernel } from "./TreasuryKernel";
 import { TreasuryPriceRegistry } from "./TreasuryPriceRegistry";
 import { TreasuryService as TreasuryServiceImpl } from "./TreasuryService";
+
+async function seedBootstrapAccountIfConfigured(service: TreasuryService): Promise<void> {
+  const accountId = (process.env.FACTORYOS_TREASURY_BOOTSTRAP_ACCOUNT_ID || "factory").trim();
+  const budgetUsd = Number(process.env.FACTORYOS_TREASURY_BOOTSTRAP_USD ?? 25);
+  const capacityUnits = Number(process.env.FACTORYOS_TREASURY_BOOTSTRAP_UNITS ?? 10_000);
+  if (!accountId || !Number.isFinite(budgetUsd) || budgetUsd < 0 || !Number.isFinite(capacityUnits) || capacityUnits < 0) {
+    return;
+  }
+  await service.ensureAccount(createTreasuryAccount(accountId, budgetUsd, capacityUnits));
+}
 
 declare global {
   // eslint-disable-next-line no-var
@@ -36,6 +46,7 @@ export async function getTreasuryRuntime(): Promise<TreasuryService> {
     if (connected) {
       const service = createMongoTreasuryService(mongo);
       await service.initialize();
+      await seedBootstrapAccountIfConfigured(service);
       globalThis.__shortforgeTreasuryRuntime = { mongo, service };
       return service;
     }
@@ -49,6 +60,7 @@ export async function getTreasuryRuntime(): Promise<TreasuryService> {
       new TreasuryKernel(ledger, new TreasuryPriceRegistry()),
     );
     await service.initialize();
+    await seedBootstrapAccountIfConfigured(service);
     globalThis.__shortforgeTreasuryRuntime = { mongo: null, service };
   }
   return globalThis.__shortforgeTreasuryRuntime.service;

@@ -7,8 +7,8 @@ import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/Co
 import { ComputeGateway } from "@/factoryos/core/compute/gateway/ComputeGateway";
 import { ContentAddressedStore } from "@/factoryos/core/compute/cas/ContentAddressedStore";
 import { getTreasuryRuntime } from "@/factoryos/core/treasury/TreasuryRuntime";
-import { createTreasuryAccount } from "@/factoryos/core/treasury/TreasuryLedger";
 import { computeTreasuryExecutionScopeDigest } from "@/factoryos/core/treasury/TreasuryScope";
+import type { TreasuryConsumption } from "@/factoryos/core/treasury/TreasuryContracts";
 import { RenderArtifactVerifier } from "@/factoryos/core/fabric/verification/RenderArtifactVerifier";
 import { VerificationEngine } from "@/factoryos/core/verification/VerificationEngine";
 import type { ComputeJob, ExecutionReceipt } from "@/factoryos/core/compute/contracts/ComputeContracts";
@@ -19,6 +19,38 @@ import {
 
 const ALLOWED_VOICES = new Set(["af_heart", "af_bella"]);
 const DEFAULT_VOICE_ID = "af_heart";
+
+function computeInstaBoxRenderSettlement(
+  receipt: ExecutionReceipt,
+  reservationId: string,
+): TreasuryConsumption {
+  const totalTimeMs = receipt.metrics?.totalTimeMs;
+  if (typeof totalTimeMs !== "number" || !Number.isFinite(totalTimeMs) || totalTimeMs <= 0) {
+    throw new Error(
+      `[InstaBox Dispatch] Cannot settle Treasury reservation ${reservationId}: measured receipt.metrics.totalTimeMs is required`,
+    );
+  }
+  const hourlyUsd = Number(process.env.INSTABOX_COMPUTE_USD_PER_HOUR ?? 0);
+  if (!Number.isFinite(hourlyUsd) || hourlyUsd < 0) {
+    throw new Error("[InstaBox Dispatch] Invalid INSTABOX_COMPUTE_USD_PER_HOUR pricing rate");
+  }
+  const billableHours = totalTimeMs / 3_600_000;
+  const actualCostUsd = Math.round(billableHours * hourlyUsd * 1_000_000) / 1_000_000;
+  const actualCapacityUnits = Math.max(1, Math.ceil(totalTimeMs / 1000));
+  return {
+    reservationId,
+    actualCostUsd,
+    actualCapacityUnits,
+    actualDurationMs: totalTimeMs,
+    executionEvidenceId: receipt.receiptId,
+    verificationReceiptId:
+      (receipt as { artifactVerification?: { verifierId?: string } }).artifactVerification?.verifierId ||
+      receipt.sha256Proof ||
+      receipt.receiptId,
+    verified: true,
+    measuredAt: new Date().toISOString(),
+  };
+}
 
 export const dynamic = "force-dynamic";
 
@@ -238,12 +270,40 @@ export async function POST(request: NextRequest) {
       typeof body.accountId === "string" && body.accountId.trim()
         ? body.accountId.trim()
         : "factory";
-    await treasuryService.ensureAccount(createTreasuryAccount(accountId, 25, 10_000));
 
-    const overseerCommandId =
-      typeof body.overseerCommandId === "string" && body.overseerCommandId.trim()
-        ? body.overseerCommandId.trim()
-        : `ovr_instabox_${jobId}`;
+    const rawOverseerCommandId =
+      typeof body.overseerCommandId === "string" ? body.overseerCommandId.trim() : "";
+    if (!rawOverseerCommandId || rawOverseerCommandId.startsWith("ovr_instabox_")) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "overseerCommandId is required for production Treasury admission (self-issued IDs are prohibited).",
+        },
+        { status: 400 },
+      );
+    }
+
+    try {
+      const expiredCount = await treasuryService.expireDueReservations(accountId);
+      if (expiredCount > 0) {
+        console.warn(`[InstaBox Dispatch] Reconciled ${expiredCount} expired Treasury reservation(s) for account ${accountId}`);
+      }
+    } catch (reconcileErr: any) {
+      console.error("[InstaBox Dispatch] Stale-reservation reconciliation failed:", reconcileErr);
+    }
+
+    const account = await treasuryService.getAccount(accountId);
+    if (!account) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Treasury account '${accountId}' is not provisioned or funded.`,
+        },
+        { status: 402 },
+      );
+    }
+
+    const overseerCommandId = rawOverseerCommandId;
     const scopeDigest = computeTreasuryExecutionScopeDigest({
       version: 1,
       missionId: computeJob.missionId || `mission_${jobId}`,
@@ -296,13 +356,27 @@ export async function POST(request: NextRequest) {
         permit,
       );
     } catch (submitErr) {
-      await treasuryService.release(reservation.reservationId, "INSTABOX_DISPATCH_FAILED").catch(() => {});
+      try {
+        await treasuryService.release(reservation.reservationId, "INSTABOX_DISPATCH_FAILED");
+      } catch (releaseErr) {
+        console.error(
+          `[InstaBox Dispatch] Treasury release failed for ${reservation.reservationId}:`,
+          releaseErr,
+        );
+      }
       throw submitErr;
     }
 
     const receipt = dispatchResult.receipt;
     if (receipt.status !== "COMPLETED") {
-      await treasuryService.release(reservation.reservationId, "INSTABOX_EXECUTION_INCOMPLETE").catch(() => {});
+      try {
+        await treasuryService.release(reservation.reservationId, "INSTABOX_EXECUTION_INCOMPLETE");
+      } catch (releaseErr) {
+        console.error(
+          `[InstaBox Dispatch] Treasury release failed for ${reservation.reservationId}:`,
+          releaseErr,
+        );
+      }
       breaker.recordFailure();
       return NextResponse.json(
         {
@@ -369,13 +443,16 @@ export async function POST(request: NextRequest) {
     }
 
     const edgeAudit = ((receipt as any).edgeAudit || null) as Record<string, any> | null;
-    await treasuryService
-      .settle(reservation.reservationId, {
-        actualCostUsd: 0.01,
-        actualCapacityUnits: Math.max(1, Math.ceil(durationSeconds)),
-        actualDurationMs: receipt.metrics?.totalTimeMs ?? 1000,
-      })
-      .catch(() => {});
+    try {
+      const consumption = computeInstaBoxRenderSettlement(receipt, reservation.reservationId);
+      await treasuryService.settle(reservation.reservationId, consumption);
+    } catch (settleErr) {
+      console.error(
+        `[InstaBox Dispatch] Treasury settle failed for ${reservation.reservationId}:`,
+        settleErr,
+      );
+      throw settleErr;
+    }
     breaker.recordSuccess();
 
     return NextResponse.json({
