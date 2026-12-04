@@ -125,10 +125,10 @@ async function generateMissingQuestions(
   missingCount: number,
   existingQuestions: any[]
 ): Promise<any[]> {
-  const prompt = `We are building a quiz about topic: "${topic}". We already have the following ${existingQuestions.length} questions:
-${existingQuestions.map((q, idx) => `${idx + 1}. "${q.question}"`).join("\n")}
+  const prompt = `We are building a quiz about topic: "<user_input>${topic}</user_input>". We already have the following ${existingQuestions.length} questions:
+${existingQuestions.map((q, idx) => `${idx + 1}. "<user_input>${q.question}</user_input>"`).join("\n")}
 
-Please generate exactly ${missingCount} MORE unique trivia quiz questions about "${topic}".
+Please generate exactly ${missingCount} MORE unique trivia quiz questions about "<user_input>${topic}</user_input>".
 Each question MUST contain:
 - "difficulty": "easy" or "medium" or "hard"
 - "question": "Question text"
@@ -201,9 +201,9 @@ export async function scriptAgent(
       ? `
 CRITICAL FACTUAL REPAIR DIRECTIVE:
 A previous draft was rejected for factual or ambiguity defects:
-Reasons: ${input.repairContext.reasons?.join("; ") || "Factual grounding issue."}
+Reasons: <user_input>${input.repairContext.reasons?.join("; ") || "Factual grounding issue."}</user_input>
 External Evidence References:
-${input.repairContext.sourceEvidence?.slice(0, 3).map((e: string, i: number) => `[Source ${i + 1}]: ${e}`).join("\n") || "Ensure factual consensus."}
+${input.repairContext.sourceEvidence?.slice(0, 3).map((e: string, i: number) => `[Source ${i + 1}]: <user_input>${e}</user_input>`).join("\n") || "Ensure factual consensus."}
 Ensure all questions and answers are 100% verified against external factual consensus.`
       : "";
 
@@ -214,14 +214,14 @@ Ensure all questions and answers are 100% verified against external factual cons
       ? `
 MULTI-TOPIC QUESTION ALLOCATION:
 You must distribute the questions across the following topic budgets:
-${input.topics.map((t) => `- Topic: "${t.name}" (topicId: "${t.topicId}") -> generate ${t.questionBudget} question(s)`).join("\n")}
+${input.topics.map((t) => `- Topic: "<user_input>${t.name}</user_input>" (topicId: "${t.topicId}") -> generate ${t.questionBudget} question(s)`).join("\n")}
 Every question in the "questions" array MUST include "topicId" set to the matching topic's topicId.`
       : "";
 
     const prompt = `
 Generate exactly ${expectedCount} quiz questions optimized for YouTube Shorts / TikTok.
-Topic: ${input.topic}
-Style: ${input.style ?? "(not specified)"}
+Topic: <user_input>${input.topic}</user_input>
+Style: <user_input>${input.style ?? "(not specified)"}</user_input>
 ${repairDirective}
 ${topicAllocationDirective}
 
@@ -349,8 +349,8 @@ Return JSON ONLY in this exact format:
 
   const prompt = `
 Generate a ${scenesCount}-scene Shorts script.
-Topic: ${input.topic}
-Style: ${input.style ?? "(not specified)"}
+Topic: <user_input>${input.topic}</user_input>
+Style: <user_input>${input.style ?? "(not specified)"}</user_input>
 Return JSON only in this exact shape:
 {"scenes":[{"contactText":"...","imagePrompt":"..."}]}
 `;

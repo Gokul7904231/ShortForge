@@ -1,4 +1,6 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyAuthAndRole } from "@/lib/auth/auth";
+import { ArtifactResolver } from "@/factoryos/core/rendering/ArtifactResolver";
 
 export const dynamic = "force-dynamic";
 
@@ -6,17 +8,20 @@ export const dynamic = "force-dynamic";
  * POST /api/providers/local/test
  * Verifies endpoint reachability, runtime health, and model availability.
  */
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
   try {
+    await verifyAuthAndRole(req, "ADMIN");
+
     const body = await req.json();
     const { endpoint = "http://127.0.0.1:11434", type = "ollama", model } = body;
 
-    // SSRF Validation: Disallow cloud metadata endpoints
-    if (endpoint.includes("169.254.169.254") || endpoint.includes("metadata.google.internal")) {
+    try {
+      await ArtifactResolver.validateUrlAgainstSsrf(endpoint);
+    } catch (ssrfErr: any) {
       return NextResponse.json({
         success: false,
         status: "unauthorized",
-        error: "SSRF Protection: Intranet metadata endpoints forbidden",
+        error: ssrfErr.message || "SSRF Protection: Invalid or restricted endpoint",
       }, { status: 400 });
     }
 
@@ -105,6 +110,14 @@ export async function POST(req: Request) {
       error: `Unsupported local runtime type: ${type}`,
     }, { status: 400 });
   } catch (err: any) {
+    if (err.name === "UnauthorizedError" || err.name === "ForbiddenError" || err.status === 401 || err.status === 403) {
+      const status = err.status || (err.name === "UnauthorizedError" ? 401 : 403);
+      return NextResponse.json({
+        success: false,
+        status: "unauthorized",
+        error: err.message || "Unauthorized",
+      }, { status });
+    }
     const isTimeout = err.message?.includes("timeout");
     return NextResponse.json({
       success: false,

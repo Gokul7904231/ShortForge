@@ -1,4 +1,6 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { verifyAuthAndRole } from "@/lib/auth/auth";
+import { ArtifactResolver } from "@/factoryos/core/rendering/ArtifactResolver";
 
 export const dynamic = "force-dynamic";
 
@@ -6,11 +8,23 @@ export const dynamic = "force-dynamic";
  * GET /api/providers/local/discover
  * Dynamically scans local runtimes (Ollama, LM Studio) for installed models.
  */
-export async function GET(req: Request) {
+export async function GET(req: NextRequest) {
   try {
+    await verifyAuthAndRole(req, "ADMIN");
+
     const { searchParams } = new URL(req.url);
     const endpoint = searchParams.get("endpoint") || "http://127.0.0.1:11434";
     const type = searchParams.get("type") || "ollama";
+
+    try {
+      await ArtifactResolver.validateUrlAgainstSsrf(endpoint);
+    } catch (ssrfErr: any) {
+      return NextResponse.json({
+        success: false,
+        error: ssrfErr.message || "SSRF Protection: Invalid or restricted endpoint",
+        models: [],
+      }, { status: 400 });
+    }
 
     const discoveredModels: Array<{ id: string; name: string; isLocal: boolean }> = [];
 
@@ -71,10 +85,11 @@ export async function GET(req: Request) {
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
+    const status = err.status || (err.name === "UnauthorizedError" ? 401 : err.name === "ForbiddenError" ? 403 : 500);
     return NextResponse.json({
       success: false,
       error: err.message || "Failed to discover local models",
       models: [],
-    }, { status: 500 });
+    }, { status });
   }
 }

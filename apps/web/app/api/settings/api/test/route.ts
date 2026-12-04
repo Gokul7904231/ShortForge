@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyAuthAndRole } from "@/lib/auth/auth";
 import { ApiConfigManager } from "@/lib/api-config/api-config-manager";
 import { OverseerCognitivePipeline } from "@/factoryos/core/cognition/OverseerCognitivePipeline";
+import { ArtifactResolver } from "@/factoryos/core/rendering/ArtifactResolver";
 
 export async function POST(request: NextRequest) {
   const startTime = Date.now();
@@ -51,6 +52,12 @@ export async function POST(request: NextRequest) {
         : `${urlToUse.replace(/\/$/, "")}/models`;
 
       try {
+        await ArtifactResolver.validateUrlAgainstSsrf(pingUrl);
+      } catch (ssrfErr: any) {
+        return NextResponse.json({ success: false, error: ssrfErr.message }, { status: 400 });
+      }
+
+      try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 4000);
 
@@ -98,6 +105,12 @@ export async function POST(request: NextRequest) {
     } else if (providerId === "anthropic") {
       testUrl = "https://api.anthropic.com/v1/models";
       headers = { "x-api-key": keyToUse, "anthropic-version": "2023-06-01" };
+    }
+
+    try {
+      await ArtifactResolver.validateUrlAgainstSsrf(testUrl);
+    } catch (ssrfErr: any) {
+      return NextResponse.json({ success: false, error: ssrfErr.message }, { status: 400 });
     }
 
     try {
