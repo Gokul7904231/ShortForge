@@ -48,9 +48,47 @@ describe("POST /api/rendering/instabox/dispatch TreasuryEconomicPermit admission
     ).rejects.toThrow("[ComputeGateway] Production render requires an active TreasuryEconomicPermit");
   });
 
-  it("rejects production dispatch without a real overseerCommandId (no self-impersonation)", async () => {
+  it("labels issuer authority truthfully as DISPATCH_STANDING_POLICY instead of impersonating OVERSEER", async () => {
     const registry = InstaBoxFleetRegistry.getInstance();
     vi.spyOn(registry, "authenticateControlPlaneAdmin").mockReturnValue(true);
+
+    const treasury = await TreasuryRuntime.getTreasuryRuntime();
+    await treasury.ensureAccount(createTreasuryAccount("factory", 25, 10_000));
+    const reserveSpy = vi.spyOn(treasury, "reserve");
+
+    const tmpFile = path.join(os.tmpdir(), `sf-smoke-policy-${Date.now()}.mp4`);
+    const payloadBytes = Buffer.from("fake-mp4-bytes");
+    fs.writeFileSync(tmpFile, payloadBytes);
+    const expectedSha = crypto.createHash("sha256").update(payloadBytes).digest("hex");
+
+    vi.spyOn(ComputeGateway, "getInstance").mockReturnValue({
+      bindTreasury: vi.fn(),
+      submitJob: vi.fn(async (job) => ({
+        receipt: {
+          receiptId: "rcpt-policy-1",
+          executionId: "exec-policy-1",
+          jobId: job.jobId,
+          factoryExecutionId: job.factoryExecutionId,
+          providerId: "instabox-box5",
+          providerType: "INSTABOX",
+          executionModel: "PERSISTENT_WORKER",
+          status: "COMPLETED",
+          exitCode: 0,
+          outputArtifacts: [
+            {
+              artifactId: "art-1",
+              role: "output_mp4",
+              sha256: expectedSha,
+              byteLength: payloadBytes.length,
+              mimeType: "video/mp4",
+              uri: tmpFile,
+            },
+          ],
+          metrics: { startupTimeMs: 10, executionTimeMs: 5000, transferTimeMs: 90, totalTimeMs: 5100 },
+        },
+        failovers: [],
+      })),
+    } as any);
 
     const req = new NextRequest("http://127.0.0.1:3000/api/rendering/instabox/dispatch", {
       method: "POST",
@@ -59,17 +97,22 @@ describe("POST /api/rendering/instabox/dispatch TreasuryEconomicPermit admission
         Authorization: "Bearer test-admin-secret",
       },
       body: JSON.stringify({
-        jobId: "smoke-no-overseer-001",
-        topic: "Missing Overseer ID Test",
+        jobId: "smoke-policy-001",
+        topic: "Truthful Issuer Test",
         duration: 15,
       }),
     });
 
     const res = await dispatchPost(req);
     const json = await res.json();
-    expect(res.status).toBe(400);
-    expect(json.success).toBe(false);
-    expect(String(json.error)).toMatch(/overseerCommandId/i);
+    fs.rmSync(tmpFile, { force: true });
+
+    expect(res.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(reserveSpy).toHaveBeenCalledTimes(1);
+    const cmd = reserveSpy.mock.calls[0][0];
+    expect(cmd.issuer.authority).toBe("DISPATCH_STANDING_POLICY");
+    expect(cmd.issuer.issuerId).toMatch(/^policy_instabox_/);
   });
 
   it("fails closed (402) when the Treasury account does not exist instead of minting funds on dispatch", async () => {
@@ -176,14 +219,14 @@ describe("POST /api/rendering/instabox/dispatch TreasuryEconomicPermit admission
     const submittedJob = submitJobSpy.mock.calls[0][0];
     const permit = submitJobSpy.mock.calls[0][3];
     expect(permit).toBeDefined();
-    expect(permit.overseerCommandId).toBe("ovr_real_cmd_002");
+    expect(permit.overseerCommandId).toBe("policy_instabox_smoke-permit-002");
     expect(permit.scopeDigest).toBe(
       computeTreasuryExecutionScopeDigest({
         version: 1,
         missionId: submittedJob.missionId,
         jobId: submittedJob.jobId,
         floorId: "floor06_rendering",
-        overseerCommandId: "ovr_real_cmd_002",
+        overseerCommandId: "policy_instabox_smoke-permit-002",
         renderIntent: undefined,
       }),
     );

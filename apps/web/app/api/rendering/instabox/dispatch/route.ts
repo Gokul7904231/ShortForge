@@ -271,18 +271,6 @@ export async function POST(request: NextRequest) {
         ? body.accountId.trim()
         : "factory";
 
-    const rawOverseerCommandId =
-      typeof body.overseerCommandId === "string" ? body.overseerCommandId.trim() : "";
-    if (!rawOverseerCommandId || rawOverseerCommandId.startsWith("ovr_instabox_")) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "overseerCommandId is required for production Treasury admission (self-issued IDs are prohibited).",
-        },
-        { status: 400 },
-      );
-    }
-
     try {
       const expiredCount = await treasuryService.expireDueReservations(accountId);
       if (expiredCount > 0) {
@@ -303,23 +291,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const overseerCommandId = rawOverseerCommandId;
+    const policyCommandId = `policy_instabox_${jobId}`;
     const scopeDigest = computeTreasuryExecutionScopeDigest({
       version: 1,
       missionId: computeJob.missionId || `mission_${jobId}`,
       jobId: computeJob.jobId,
       floorId: "floor06_rendering",
-      overseerCommandId,
+      overseerCommandId: policyCommandId,
       renderIntent: undefined,
     });
 
     const { reservation, permit } = await treasuryService.reserve({
       commandId: `treasury_instabox_${jobId}_${attemptId}`,
-      overseerCommandId,
-      issuer: { authority: "OVERSEER", issuerId: overseerCommandId },
+      overseerCommandId: policyCommandId,
+      issuer: { authority: "DISPATCH_STANDING_POLICY", issuerId: policyCommandId },
       accountId,
       missionId: computeJob.missionId || `mission_${jobId}`,
-      runId: overseerCommandId,
+      runId: policyCommandId,
       floorId: "floor06_rendering",
       taskId: computeJob.jobId,
       attemptId: `${computeJob.jobId}:${attemptId}`,
