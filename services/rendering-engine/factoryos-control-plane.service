@@ -1,22 +1,24 @@
 [Unit]
-Description=FactoryOS Next.js Control Plane Service
-After=network.target
+Description=ShortForge FactoryOS Control Plane
+After=network.target network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
-User=factoryos
-WorkingDirectory=/opt/factoryos/apps/web
-EnvironmentFile=/opt/factoryos/apps/web/.env
-ExecStart=/usr/bin/npm start
-Restart=always
-RestartSec=5
+User=user
+Group=user
+WorkingDirectory=/data/workspace/ShortForge/apps/web
+Environment=NODE_ENV=production
+Environment=PORT=3000
+EnvironmentFile=/data/workspace/ShortForge/apps/web/.env.local
+ExecStart=/usr/local/bin/npm run start
+Restart=on-failure
+RestartSec=3s
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=factoryos-control-plane
-
-# Security hardening
-ProtectSystem=full
-PrivateTmp=false
+SyslogIdentifier=shortforge-cp
 
 [Install]
 WantedBy=multi-user.target
