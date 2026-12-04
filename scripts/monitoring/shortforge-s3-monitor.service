@@ -1,0 +1,23 @@
+[Unit]
+Description=ShortForge Durable S3 Uptime & Fleet Monitor
+After=network.target shortforge-controlplane.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user
+Group=user
+StateDirectory=shortforge
+Environment=PYTHONUNBUFFERED=1
+Environment=SHORTFORGE_MONITOR_DIR=/var/lib/shortforge
+Environment=SHORTFORGE_CONTROL_PLANE_URL=http://127.0.0.1:3000
+Environment=SHORTFORGE_ENV_FILE=/data/workspace/ShortForge/apps/web/.env.local
+ExecStart=/usr/bin/python3 /data/workspace/ShortForge/scripts/monitoring/s3_uptime_monitor.py
+Restart=always
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=shortforge-s3-monitor
+
+[Install]
+WantedBy=multi-user.target
