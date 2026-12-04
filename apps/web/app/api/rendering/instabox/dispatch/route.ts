@@ -6,6 +6,9 @@ import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBo
 import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/ControlPlaneCircuitBreaker";
 import { ComputeGateway } from "@/factoryos/core/compute/gateway/ComputeGateway";
 import { ContentAddressedStore } from "@/factoryos/core/compute/cas/ContentAddressedStore";
+import { getTreasuryRuntime } from "@/factoryos/core/treasury/TreasuryRuntime";
+import { createTreasuryAccount } from "@/factoryos/core/treasury/TreasuryLedger";
+import { computeTreasuryExecutionScopeDigest } from "@/factoryos/core/treasury/TreasuryScope";
 import { RenderArtifactVerifier } from "@/factoryos/core/fabric/verification/RenderArtifactVerifier";
 import { VerificationEngine } from "@/factoryos/core/verification/VerificationEngine";
 import type { ComputeJob, ExecutionReceipt } from "@/factoryos/core/compute/contracts/ComputeContracts";
@@ -230,16 +233,76 @@ export async function POST(request: NextRequest) {
     };
 
     const gateway = ComputeGateway.getInstance();
+    const treasuryService = await getTreasuryRuntime();
+    const accountId =
+      typeof body.accountId === "string" && body.accountId.trim()
+        ? body.accountId.trim()
+        : "factory";
+    await treasuryService.ensureAccount(createTreasuryAccount(accountId, 25, 10_000));
+
+    const overseerCommandId =
+      typeof body.overseerCommandId === "string" && body.overseerCommandId.trim()
+        ? body.overseerCommandId.trim()
+        : `ovr_instabox_${jobId}`;
+    const scopeDigest = computeTreasuryExecutionScopeDigest({
+      version: 1,
+      missionId: computeJob.missionId || `mission_${jobId}`,
+      jobId: computeJob.jobId,
+      floorId: "floor06_rendering",
+      overseerCommandId,
+      renderIntent: undefined,
+    });
+
+    const { reservation, permit } = await treasuryService.reserve({
+      commandId: `treasury_instabox_${jobId}_${attemptId}`,
+      overseerCommandId,
+      issuer: { authority: "OVERSEER", issuerId: overseerCommandId },
+      accountId,
+      missionId: computeJob.missionId || `mission_${jobId}`,
+      runId: overseerCommandId,
+      floorId: "floor06_rendering",
+      taskId: computeJob.jobId,
+      attemptId: `${computeJob.jobId}:${attemptId}`,
+      purpose: "InstaBox F06 physical render execution",
+      resourceRequest: [
+        {
+          kind: "COMPUTE",
+          workloadType: "RENDER",
+          requiresGpu: false,
+          scarcityUnits: 60,
+          verificationRequired: true,
+        },
+      ],
+      budgetEnvelope: {
+        maxCostUsd: 0.5,
+        maxCapacityUnits: 60,
+        maxDurationMs: computeJob.timeoutMs,
+      },
+      priority: "HIGH",
+      expiresAt: new Date(Date.now() + computeJob.timeoutMs).toISOString(),
+      idempotencyKey: `instabox:${computeJob.missionId || `mission_${jobId}`}:${jobId}:${attemptId}`,
+      scopeDigest,
+    });
+
+    gateway.bindTreasury(treasuryService, process.env.NODE_ENV === "production");
     const progressLog: string[] = [];
 
-    const dispatchResult = await gateway.submitJob(
-      computeJob,
-      (msg) => progressLog.push(`[${new Date().toISOString()}] ${msg}`),
-      "INSTABOX",
-    );
+    let dispatchResult: Awaited<ReturnType<typeof gateway.submitJob>>;
+    try {
+      dispatchResult = await gateway.submitJob(
+        computeJob,
+        (msg) => progressLog.push(`[${new Date().toISOString()}] ${msg}`),
+        "INSTABOX",
+        permit,
+      );
+    } catch (submitErr) {
+      await treasuryService.release(reservation.reservationId, "INSTABOX_DISPATCH_FAILED").catch(() => {});
+      throw submitErr;
+    }
 
     const receipt = dispatchResult.receipt;
     if (receipt.status !== "COMPLETED") {
+      await treasuryService.release(reservation.reservationId, "INSTABOX_EXECUTION_INCOMPLETE").catch(() => {});
       breaker.recordFailure();
       return NextResponse.json(
         {
@@ -306,11 +369,19 @@ export async function POST(request: NextRequest) {
     }
 
     const edgeAudit = ((receipt as any).edgeAudit || null) as Record<string, any> | null;
+    await treasuryService
+      .settle(reservation.reservationId, {
+        actualCostUsd: 0.01,
+        actualCapacityUnits: Math.max(1, Math.ceil(durationSeconds)),
+        actualDurationMs: receipt.metrics?.totalTimeMs ?? 1000,
+      })
+      .catch(() => {});
     breaker.recordSuccess();
 
     return NextResponse.json({
       success: true,
       jobId,
+      treasuryPermitId: permit.permitId,
       receipt,
       artifact: {
         ...artifactRef,
