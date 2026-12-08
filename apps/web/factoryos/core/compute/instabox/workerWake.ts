@@ -13,20 +13,19 @@ export function isWorkerWakeEnabled(): boolean {
 }
 
 function sshWake(nodeId: string): Promise<boolean> {
+  const key = (process.env.INSTABOX_WAKE_SSH_KEY || "").trim();
+  const config = (process.env.INSTABOX_WAKE_SSH_CONFIG || "").trim();
+  const args = [
+    "-o", "BatchMode=yes",
+    "-o", "ConnectTimeout=75",
+    "-o", "StrictHostKeyChecking=no",
+    "-o", "UserKnownHostsFile=/dev/null",
+  ];
+  if (config) args.push("-F", config);
+  if (key) args.push("-i", key);
+  args.push(nodeId, "true");
   return new Promise((resolve) => {
-    execFile(
-      "ssh",
-      [
-        "-o", "BatchMode=yes",
-        "-o", "ConnectTimeout=75",
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
-        nodeId,
-        "true",
-      ],
-      { timeout: 85_000 },
-      (err) => resolve(!err),
-    );
+    execFile("ssh", args, { timeout: 85_000 }, (err) => resolve(!err));
   });
 }
 

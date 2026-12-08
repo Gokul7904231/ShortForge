@@ -85,4 +85,20 @@ describe("keyless InstaBox worker wake", () => {
     expect(ok).toBe(false);
     expect(execFileMock).not.toHaveBeenCalled();
   });
+
+  it("uses the explicit SSH key/config when the service user has no home config", async () => {
+    process.env.INSTABOX_WAKE_SSH_KEY = "/data/home/.ssh/id_ed25519";
+    process.env.INSTABOX_WAKE_SSH_CONFIG = "/data/home/.ssh/config";
+    respondWith([null]);
+    const ok = await ensureWorkerCapacity({
+      nodeIds: ["box5"],
+      hasCapacity: () => execFileMock.mock.calls.length >= 1,
+      wakeTimeoutMs: 50,
+      pollIntervalMs: 10,
+    });
+    expect(ok).toBe(true);
+    const args = execFileMock.mock.calls[0][1] as string[];
+    expect(args).toContain("/data/home/.ssh/id_ed25519");
+    expect(args).toContain("/data/home/.ssh/config");
+  });
 });
