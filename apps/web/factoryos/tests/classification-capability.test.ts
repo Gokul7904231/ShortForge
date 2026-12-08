@@ -4,6 +4,7 @@ import "@/ai/providers/groq";
 import "@/ai/providers/openrouter";
 import "@/ai/providers/zai";
 import { AIProviderRegistry } from "@/ai/capability-registry";
+import { IntelligentRouter } from "@/ai/intelligent-router";
 
 describe("CLASSIFICATION capability registration", () => {
   it("declares CLASSIFICATION capability on core text providers and models", async () => {
@@ -16,5 +17,13 @@ describe("CLASSIFICATION capability registration", () => {
     const google = AIProviderRegistry.getPlugin("google")!;
     const models = await google.discoverModels();
     expect(models.some((m) => m.capabilities.includes("CLASSIFICATION"))).toBe(true);
+  });
+
+  it("resolves CLASSIFICATION candidates in IntelligentRouter", () => {
+    const candidates = IntelligentRouter.getCandidatesSorted({
+      capability: "CLASSIFICATION",
+      subtask: "decision_batch",
+    });
+    expect(candidates.length).toBeGreaterThan(0);
   });
 });

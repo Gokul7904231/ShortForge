@@ -48,5 +48,12 @@
     "gemini-2.5-flash",
     "llama-3.3-70b-instruct",
     "openai/gpt-oss-120b:fastest"
+  ],
+  "classification": [
+    "gemini-2.5-flash",
+    "glm-4.7-flash",
+    "llama-3.3-70b-versatile",
+    "meta-llama/llama-3.1-8b-instruct",
+    "llama-3.3-70b-instruct"
   ]
 }
