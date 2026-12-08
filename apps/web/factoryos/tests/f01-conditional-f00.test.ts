@@ -81,6 +81,7 @@ describe("FLOOR_STRATEGY with conditional Floor 0", () => {
 
       expect(result.status).toBe("OK");
       expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][0].researchContract?.engineId).toBe("quiz");
       expect(executeMock).toHaveBeenCalledTimes(1);
       expect(executeMock.mock.calls[0][0].research_context?.passport_id).toBe("pass_1");
     } finally {

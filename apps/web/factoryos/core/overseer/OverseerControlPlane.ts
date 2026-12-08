@@ -56,6 +56,7 @@ import { VoiceFabric } from "../voice/VoiceFabric";
 import { RenderFabric } from "../fabric/RenderFabric";
 import type { RenderIntent, RenderArtifact } from "../contracts/RenderIntentContracts";
 import { TemplateRegistry } from "../../../lib/templates/registry/TemplateRegistry";
+import { getCompatibilityEngineContracts } from "../../../lib/core/EngineConfigurationContracts";
 import { Floor02RuntimeAdapter } from "../adapters/Floor02RuntimeAdapter";
 import { LocalRenderAdapter, type LocalRenderIntent } from "../render/LocalRenderAdapter";
 import { DecisionEngine } from "../intelligence/decision/DecisionEngine";
@@ -896,7 +897,16 @@ export class OverseerControlPlane {
             scope.topic ?? node.payload?.topic ?? node.payload?.command ?? "Short Video",
           ).trim();
           const productionSpec = scope.productionSpec as any;
-          const researchContract = productionSpec?.engine?.contracts?.research ?? undefined;
+          const engineId = String(
+            scope.contentEngine ||
+              scope.engineSnapshot?.engineId ||
+              productionSpec?.engine?.engineId ||
+              "quiz",
+          ).trim();
+          const rawContract =
+            productionSpec?.engine?.contracts?.research ??
+            getCompatibilityEngineContracts(engineId).research;
+          const researchContract = rawContract ? { engineId, ...rawContract } : undefined;
           const researchLoop = await new ResearchRuntime().executeResearchLoop(
             {
               missionId: missionId || "direct",
