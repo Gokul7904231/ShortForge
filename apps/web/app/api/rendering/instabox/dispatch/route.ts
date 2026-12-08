@@ -391,42 +391,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Resolve local physical CAS file path
+    // Resolve CAS artifact & verify physical SHA-256 (local disk or S3/B2 streaming)
     const cas = ContentAddressedStore.getInstance();
     const localPhysicalPath = artifactRef.uri;
 
-    if (!fs.existsSync(localPhysicalPath)) {
-      return NextResponse.json(
-        {
-          success: false,
-          receipt,
-          artifactRef,
-          localPhysicalPath,
-          error: `Physical CAS file missing on disk: ${localPhysicalPath}`,
-        },
-        { status: 500 },
-      );
-    }
-
-    // Compute independent SHA-256 via streaming to avoid loading large files into RAM
-    const computedSha256 = await new Promise<string>((resolve, reject) => {
-      const hash = crypto.createHash("sha256");
-      const stream = fs.createReadStream(localPhysicalPath);
-      stream.on("data", (chunk) => hash.update(chunk));
-      stream.on("end", () => resolve(hash.digest("hex")));
-      stream.on("error", (err) => reject(err));
-    });
-    const sha256Match = computedSha256 === artifactRef.sha256;
+    const integrity = await cas.verifyArtifactIntegrity(artifactRef);
+    const computedSha256 = integrity.actualSha256 || "";
+    const sha256Match = integrity.valid;
     if (!sha256Match) {
       return NextResponse.json(
         {
           success: false,
           receipt,
-          error: `Physical CAS SHA-256 digest mismatch: expected ${artifactRef.sha256}, got ${computedSha256}`,
+          error: integrity.error || `Physical CAS SHA-256 digest mismatch: expected ${artifactRef.sha256}, got ${computedSha256}`,
           computedSha256,
           expectedSha256: artifactRef.sha256,
         },
-        { status: 422 },
+        { status: integrity.actualSha256 ? 422 : 500 },
       );
     }
 
