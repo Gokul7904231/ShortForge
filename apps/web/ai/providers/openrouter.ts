@@ -18,7 +18,7 @@ export class OpenRouterProviderPlugin extends BaseProviderPlugin {
     author: "ShortFactory Core Team",
     description: "Provider plugin routing requests dynamically via OpenRouter API models",
     dependencies: [],
-    capabilities: ["SCRIPT", "VISION"],
+    capabilities: ["SCRIPT", "CLASSIFICATION", "VISION"],
   };
 
   protected apiKey = process.env.OPENROUTER_API_KEY || "";
@@ -187,7 +187,7 @@ export class OpenRouterProviderPlugin extends BaseProviderPlugin {
 
       for (const m of models) {
         // Enforce capabilities based on context lengths and dynamic tags
-        const capabilities: AICapability[] = ["SCRIPT"];
+        const capabilities: AICapability[] = ["SCRIPT", "CLASSIFICATION"];
         const idLower = m.id.toLowerCase();
         
         if (idLower.includes("vision") || idLower.includes("gemini") || idLower.includes("gpt-4o")) {
