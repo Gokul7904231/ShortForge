@@ -886,22 +886,37 @@ export class OverseerControlPlane {
         });
 
         const analystOutput = node.dependencyOutputs?.["task_f00_analyst"]?.output || scope.analystReport || sharedScope.analystReport;
-        if (!analystOutput?.passport) {
+        const requiresUpstreamF00 =
+          Array.isArray(node.dependencies) && node.dependencies.includes("task_f00_analyst");
+        if (!analystOutput?.passport && requiresUpstreamF00) {
           throw new Error("F01_UPSTREAM_RESEARCH_MISSING: Floor 01 requires F00 AnalystReport/ResearchPassport.");
         }
 
-        const f01Request = Floor01RuntimeAdapter.fromAnalystReport(
-          `f01_${missionId || "direct"}_${node.taskId}`,
-          analystOutput,
-          {
-            targetAudience: scope.engineSnapshot?.effectiveConfig?.audience || "general_learners",
-            platform: scope.productionSpec?.configuration?.creative?.platform || "youtube_shorts",
-            contentFormat: scope.productionSpec?.configuration?.content?.format || "educational_short",
-            nicheContext: scope.productionSpec?.configuration?.content?.niche,
-            learningLevel: scope.productionSpec?.configuration?.content?.learningLevel || "beginner",
-            constraints: scope.productionSpec?.configuration?.content?.constraints || {},
-          },
-        );
+        const f01Options = {
+          targetAudience: scope.engineSnapshot?.effectiveConfig?.audience || "general_learners",
+          platform: scope.productionSpec?.configuration?.creative?.platform || "youtube_shorts",
+          contentFormat: scope.productionSpec?.configuration?.content?.format || "educational_short",
+          nicheContext: scope.productionSpec?.configuration?.content?.niche,
+          learningLevel: scope.productionSpec?.configuration?.content?.learningLevel || "beginner",
+          constraints: scope.productionSpec?.configuration?.content?.constraints || {},
+        };
+
+        const f01Request = analystOutput?.passport
+          ? Floor01RuntimeAdapter.fromAnalystReport(
+              `f01_${missionId || "direct"}_${node.taskId}`,
+              analystOutput,
+              f01Options,
+            )
+          : {
+              request_id: `f01_${missionId || "direct"}_${node.taskId}`,
+              topic_query: String(scope.topic || node.payload?.topic || node.payload?.command || "Short Video").trim(),
+              target_audience: f01Options.targetAudience,
+              platform: f01Options.platform,
+              content_format: f01Options.contentFormat,
+              niche_context: f01Options.nicheContext,
+              learning_level: f01Options.learningLevel,
+              constraints: f01Options.constraints,
+            };
 
         const canonicalF01 = await new Floor01RuntimeAdapter().execute(f01Request);
         const strategyPayload = canonicalF01;

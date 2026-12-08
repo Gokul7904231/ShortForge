@@ -245,6 +245,9 @@ export class TaskDAGExecutor {
             }
           } catch (err) {
             const errorMsg = err instanceof Error ? err.message : String(err);
+            console.error(
+              `[TaskDAGExecutor] run=${dag.goalId} task=${node.taskId} phase=execute-error attempt=${node.attemptCount}: ${errorMsg}`,
+            );
             if (node.attemptCount < node.maxAttempts) {
               node.status = "RETRYING";
               if (this.eventBus) {
