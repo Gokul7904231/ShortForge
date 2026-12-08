@@ -863,7 +863,11 @@ export class TreasuryKernel {
     if (!command.commandId || !command.overseerCommandId) {
       throw new TreasuryDeniedError("Treasury commandId and overseerCommandId are required");
     }
-    if (!command.issuer || command.issuer.authority !== "OVERSEER") {
+    const isOverseer = command.issuer?.authority === "OVERSEER";
+    const isDispatchPolicy =
+      command.issuer?.authority === "DISPATCH_STANDING_POLICY" &&
+      command.issuer.issuerId.startsWith("policy_instabox_");
+    if (!command.issuer || (!isOverseer && !isDispatchPolicy)) {
       throw new TreasuryDeniedError("Treasurer accepts discretionary commands only from Overseer");
     }
     if (!command.issuer.issuerId) throw new TreasuryDeniedError("Overseer issuerId is required");

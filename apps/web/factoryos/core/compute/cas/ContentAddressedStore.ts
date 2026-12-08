@@ -9,11 +9,23 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { ArtifactRef, ArtifactBundle } from "../contracts/ComputeContracts";
+import { S3CasDriver } from "./S3CasDriver";
 
 export class ContentAddressedStore {
   private static instance: ContentAddressedStore | null = null;
   private storageDir: string;
   private index: Map<string, ArtifactRef> = new Map();
+  private s3Driver: S3CasDriver | null = null;
+
+  private getS3Driver(): S3CasDriver | null {
+    if ((process.env.CAS_DRIVER || "").trim().toLowerCase() !== "s3") {
+      return null;
+    }
+    if (!this.s3Driver) {
+      this.s3Driver = new S3CasDriver();
+    }
+    return this.s3Driver;
+  }
 
   public constructor(customDir?: string) {
     this.storageDir = customDir || path.resolve(process.cwd(), "data", "cas_storage");
@@ -112,6 +124,28 @@ export class ContentAddressedStore {
 
     const stat = fs.statSync(filePath);
     const sha256 = await ContentAddressedStore.computeFileSha256(filePath);
+    const ext = path.extname(filePath);
+
+    const s3 = this.getS3Driver();
+    if (s3) {
+      const s3Uri = await s3.putFile(filePath, sha256, ext, mimeType);
+      const ref: ArtifactRef = {
+        artifactId: `cas_${sha256.substring(0, 16)}`,
+        role,
+        sha256,
+        byteLength: stat.size,
+        mimeType,
+        uri: s3Uri,
+        metadata: {
+          originalFilename: path.basename(filePath),
+          storedAt: new Date().toISOString(),
+          driver: "s3",
+          ...(metadata || {}),
+        },
+      };
+      this.index.set(sha256, ref);
+      return ref;
+    }
 
     // Two-level prefix sharding: e.g. data/cas_storage/ab/c123...
     const shard = sha256.substring(0, 2);
@@ -120,7 +154,6 @@ export class ContentAddressedStore {
       fs.mkdirSync(shardDir, { recursive: true });
     }
 
-    const ext = path.extname(filePath);
     const targetFile = path.join(shardDir, `${sha256}${ext}`);
 
     // Atomic write via temp file
@@ -160,6 +193,11 @@ export class ContentAddressedStore {
    * Verifies that an artifact reference matches physical truth.
    */
   public async verifyArtifactIntegrity(ref: ArtifactRef): Promise<{ valid: boolean; actualSha256?: string; error?: string }> {
+    if (ref.uri && ref.uri.startsWith("s3://")) {
+      const s3 = this.s3Driver || new S3CasDriver();
+      return s3.verifyUriIntegrity(ref.uri, ref.sha256);
+    }
+
     if (!ref.uri || !fs.existsSync(ref.uri)) {
       return { valid: false, error: `Physical file missing at ${ref.uri}` };
     }
@@ -174,6 +212,11 @@ export class ContentAddressedStore {
     }
 
     return { valid: true, actualSha256: actualSha };
+  }
+
+  public getPresignedUrl(method: "GET" | "PUT", key: string, expiresSeconds = 300): string {
+    const s3 = this.getS3Driver() || new S3CasDriver();
+    return s3.getPresignedUrl(method, key, expiresSeconds);
   }
 
   /**

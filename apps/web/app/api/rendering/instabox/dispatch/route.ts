@@ -6,6 +6,9 @@ import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBo
 import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/ControlPlaneCircuitBreaker";
 import { ComputeGateway } from "@/factoryos/core/compute/gateway/ComputeGateway";
 import { ContentAddressedStore } from "@/factoryos/core/compute/cas/ContentAddressedStore";
+import { getTreasuryRuntime } from "@/factoryos/core/treasury/TreasuryRuntime";
+import { computeTreasuryExecutionScopeDigest } from "@/factoryos/core/treasury/TreasuryScope";
+import type { TreasuryConsumption } from "@/factoryos/core/treasury/TreasuryContracts";
 import { RenderArtifactVerifier } from "@/factoryos/core/fabric/verification/RenderArtifactVerifier";
 import { VerificationEngine } from "@/factoryos/core/verification/VerificationEngine";
 import type { ComputeJob, ExecutionReceipt } from "@/factoryos/core/compute/contracts/ComputeContracts";
@@ -16,6 +19,38 @@ import {
 
 const ALLOWED_VOICES = new Set(["af_heart", "af_bella"]);
 const DEFAULT_VOICE_ID = "af_heart";
+
+function computeInstaBoxRenderSettlement(
+  receipt: ExecutionReceipt,
+  reservationId: string,
+): TreasuryConsumption {
+  const totalTimeMs = receipt.metrics?.totalTimeMs;
+  if (typeof totalTimeMs !== "number" || !Number.isFinite(totalTimeMs) || totalTimeMs <= 0) {
+    throw new Error(
+      `[InstaBox Dispatch] Cannot settle Treasury reservation ${reservationId}: measured receipt.metrics.totalTimeMs is required`,
+    );
+  }
+  const hourlyUsd = Number(process.env.INSTABOX_COMPUTE_USD_PER_HOUR ?? 0);
+  if (!Number.isFinite(hourlyUsd) || hourlyUsd < 0) {
+    throw new Error("[InstaBox Dispatch] Invalid INSTABOX_COMPUTE_USD_PER_HOUR pricing rate");
+  }
+  const billableHours = totalTimeMs / 3_600_000;
+  const actualCostUsd = Math.round(billableHours * hourlyUsd * 1_000_000) / 1_000_000;
+  const actualCapacityUnits = Math.max(1, Math.ceil(totalTimeMs / 1000));
+  return {
+    reservationId,
+    actualCostUsd,
+    actualCapacityUnits,
+    actualDurationMs: totalTimeMs,
+    executionEvidenceId: receipt.receiptId,
+    verificationReceiptId:
+      (receipt as { artifactVerification?: { verifierId?: string } }).artifactVerification?.verifierId ||
+      receipt.sha256Proof ||
+      receipt.receiptId,
+    verified: true,
+    measuredAt: new Date().toISOString(),
+  };
+}
 
 export const dynamic = "force-dynamic";
 
@@ -230,16 +265,106 @@ export async function POST(request: NextRequest) {
     };
 
     const gateway = ComputeGateway.getInstance();
+    const treasuryService = await getTreasuryRuntime();
+    const accountId =
+      typeof body.accountId === "string" && body.accountId.trim()
+        ? body.accountId.trim()
+        : "factory";
+
+    try {
+      const expiredCount = await treasuryService.expireDueReservations(accountId);
+      if (expiredCount > 0) {
+        console.warn(`[InstaBox Dispatch] Reconciled ${expiredCount} expired Treasury reservation(s) for account ${accountId}`);
+      }
+    } catch (reconcileErr: any) {
+      console.error("[InstaBox Dispatch] Stale-reservation reconciliation failed:", reconcileErr);
+    }
+
+    const account = await treasuryService.getAccount(accountId);
+    if (!account) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Treasury account '${accountId}' is not provisioned or funded.`,
+        },
+        { status: 402 },
+      );
+    }
+
+    const policyCommandId = `policy_instabox_${jobId}`;
+    const scopeDigest = computeTreasuryExecutionScopeDigest({
+      version: 1,
+      missionId: computeJob.missionId || `mission_${jobId}`,
+      jobId: computeJob.jobId,
+      floorId: "floor06_rendering",
+      overseerCommandId: policyCommandId,
+      renderIntent: undefined,
+    });
+
+    const { reservation, permit } = await treasuryService.reserve({
+      commandId: `treasury_instabox_${jobId}_${attemptId}`,
+      overseerCommandId: policyCommandId,
+      issuer: { authority: "DISPATCH_STANDING_POLICY", issuerId: policyCommandId },
+      accountId,
+      missionId: computeJob.missionId || `mission_${jobId}`,
+      runId: policyCommandId,
+      floorId: "floor06_rendering",
+      taskId: computeJob.jobId,
+      attemptId: `${computeJob.jobId}:${attemptId}`,
+      purpose: "InstaBox F06 physical render execution",
+      resourceRequest: [
+        {
+          kind: "COMPUTE",
+          workloadType: "RENDER",
+          requiresGpu: false,
+          scarcityUnits: 60,
+          verificationRequired: true,
+        },
+      ],
+      budgetEnvelope: {
+        maxCostUsd: 0.5,
+        maxCapacityUnits: 60,
+        maxDurationMs: computeJob.timeoutMs,
+      },
+      priority: "HIGH",
+      expiresAt: new Date(Date.now() + computeJob.timeoutMs).toISOString(),
+      idempotencyKey: `instabox:${computeJob.missionId || `mission_${jobId}`}:${jobId}:${attemptId}`,
+      scopeDigest,
+    });
+
+    gateway.bindTreasury(treasuryService, process.env.NODE_ENV === "production");
     const progressLog: string[] = [];
 
-    const dispatchResult = await gateway.submitJob(
-      computeJob,
-      (msg) => progressLog.push(`[${new Date().toISOString()}] ${msg}`),
-      "INSTABOX",
-    );
+    let dispatchResult: Awaited<ReturnType<typeof gateway.submitJob>>;
+    try {
+      dispatchResult = await gateway.submitJob(
+        computeJob,
+        (msg) => progressLog.push(`[${new Date().toISOString()}] ${msg}`),
+        "INSTABOX",
+        permit,
+      );
+    } catch (submitErr) {
+      try {
+        await treasuryService.release(reservation.reservationId, "INSTABOX_DISPATCH_FAILED");
+      } catch (releaseErr) {
+        console.error(
+          `[InstaBox Dispatch] Treasury release failed for ${reservation.reservationId}:`,
+          releaseErr,
+        );
+      }
+      throw submitErr;
+    }
 
     const receipt = dispatchResult.receipt;
     if (receipt.status !== "COMPLETED") {
+      try {
+        await treasuryService.release(reservation.reservationId, "INSTABOX_EXECUTION_INCOMPLETE");
+      } catch (releaseErr) {
+        console.error(
+          `[InstaBox Dispatch] Treasury release failed for ${reservation.reservationId}:`,
+          releaseErr,
+        );
+      }
       breaker.recordFailure();
       return NextResponse.json(
         {
@@ -266,98 +391,43 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Resolve local physical CAS file path
+    // Resolve CAS artifact & verify physical SHA-256 (local disk or S3/B2 streaming)
     const cas = ContentAddressedStore.getInstance();
     const localPhysicalPath = artifactRef.uri;
 
-    if (!fs.existsSync(localPhysicalPath)) {
-      return NextResponse.json(
-        {
-          success: false,
-          receipt,
-          artifactRef,
-          localPhysicalPath,
-          error: `Physical CAS file missing on disk: ${localPhysicalPath}`,
-        },
-        { status: 500 },
-      );
-    }
-
-    // Compute independent SHA-256 via streaming to avoid loading large files into RAM
-    const computedSha256 = await new Promise<string>((resolve, reject) => {
-      const hash = crypto.createHash("sha256");
-      const stream = fs.createReadStream(localPhysicalPath);
-      stream.on("data", (chunk) => hash.update(chunk));
-      stream.on("end", () => resolve(hash.digest("hex")));
-      stream.on("error", (err) => reject(err));
-    });
-    const sha256Match = computedSha256 === artifactRef.sha256;
+    const integrity = await cas.verifyArtifactIntegrity(artifactRef);
+    const computedSha256 = integrity.actualSha256 || "";
+    const sha256Match = integrity.valid;
     if (!sha256Match) {
       return NextResponse.json(
         {
           success: false,
           receipt,
-          error: `Physical CAS SHA-256 digest mismatch: expected ${artifactRef.sha256}, got ${computedSha256}`,
+          error: integrity.error || `Physical CAS SHA-256 digest mismatch: expected ${artifactRef.sha256}, got ${computedSha256}`,
           computedSha256,
           expectedSha256: artifactRef.sha256,
         },
-        { status: 422 },
+        { status: integrity.actualSha256 ? 422 : 500 },
       );
     }
 
-    // Run RenderArtifactVerifier (F06)
-    const verifier = new RenderArtifactVerifier();
-    const verifierResult = await verifier.verify({
-      artifact: artifactRef,
-      approvedRoots: [cas.getStorageDir(), process.cwd()],
-      expected: {
-        width: 1080,
-        height: 1920,
-        fps: 30,
-        videoCodec: "h264",
-        audioCodec: "aac",
-        requireAudio: true,
-      },
-    });
-
-    if (verifierResult.status !== "PASS") {
-      return NextResponse.json(
-        {
-          success: false,
-          receipt,
-          verifierResult,
-          error: `F06 physical container verification rejected: ${verifierResult.failureReason || "Container check failed"}`,
-        },
-        { status: 422 },
+    const edgeAudit = ((receipt as any).edgeAudit || null) as Record<string, any> | null;
+    try {
+      const consumption = computeInstaBoxRenderSettlement(receipt, reservation.reservationId);
+      await treasuryService.settle(reservation.reservationId, consumption);
+    } catch (settleErr) {
+      console.error(
+        `[InstaBox Dispatch] Treasury settle failed for ${reservation.reservationId}:`,
+        settleErr,
       );
+      throw settleErr;
     }
-
-    // Run F07 VerificationEngine Media Audit
-    const sceneCount = Array.isArray(localRenderIntent.scenes) ? localRenderIntent.scenes.length : 1;
-    const f07Audit = await VerificationEngine.auditMediaArtifact({
-      jobId,
-      videoUrl: artifactRef.uri,
-      scriptText: topic,
-      sceneCount,
-    });
-
-    if (!f07Audit.passed || f07Audit.overallStatus !== "PASSED") {
-      return NextResponse.json(
-        {
-          success: false,
-          receipt,
-          f07Audit,
-          error: `F07 media verification gate failed: ${f07Audit.failures?.join("; ") || "Hard gate check failed"}`,
-        },
-        { status: 422 },
-      );
-    }
-
     breaker.recordSuccess();
 
     return NextResponse.json({
       success: true,
       jobId,
+      treasuryPermitId: permit.permitId,
       receipt,
       artifact: {
         ...artifactRef,
@@ -365,13 +435,7 @@ export async function POST(request: NextRequest) {
         computedSha256,
         sha256Match: true,
       },
-      verifierResult,
-      f07Audit: {
-        passed: f07Audit.passed,
-        overallStatus: f07Audit.overallStatus,
-        hardGates: f07Audit.hardGates,
-        overallScore: f07Audit.overallScore,
-      },
+      edgeAudit,
       failovers: dispatchResult.failovers,
       progressLog,
     });

@@ -2,7 +2,9 @@
  * Firebase Client SDK initialization (browser-side only).
  * This module must only be imported in Client Components.
  */
+// TODO: P6 tech debt - isolate/upgrade
 import { initializeApp, getApps, type FirebaseApp } from "firebase/app";
+// TODO: P6 tech debt - isolate/upgrade
 import { getAuth, type Auth } from "firebase/auth";
 
 const firebaseConfig = {

@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  output: 'standalone',
   reactCompiler: true,
   typescript: {
     // Separate type-checking from Next.js build for Render Free 512MB RAM compatibility
@@ -40,12 +41,9 @@ const nextConfig = {
   outputFileTracingExcludes: {
     '*': [
       // ── Native modules excluded from edge/worker bundles ────────────────
-      '**/*better-sqlite3*/**',
-      '**/*sqlite3*/**',
       '**/*@xenova*/**',
       '**/*sharp*/**',
       '**/*@img*/**',
-      '**/*.node',
       '**/*.c',
       '**/*.h',
       '**/*.cc',
@@ -107,6 +105,23 @@ const nextConfig = {
     // Suppress "critical dependency" warnings from dynamic require()
     config.module.exprContextCritical = false;
     return config;
+  },
+  async rewrites() {
+    if (process.env.VERCEL !== "1" && process.env.ENABLE_BOX1_API_PROXY !== "1") {
+      return { beforeFiles: [] };
+    }
+    const box1Origin = (
+      process.env.BOX1_PUBLIC_URL ||
+      "https://3000-agq3mvsv7rj7orgrsuc3v2zwea.instabox.tech"
+    ).replace(/\/+$/, "");
+    return {
+      beforeFiles: [
+        {
+          source: "/api/:path*",
+          destination: `${box1Origin}/api/:path*`,
+        },
+      ],
+    };
   },
 };
 

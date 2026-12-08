@@ -2,7 +2,9 @@
  * Firebase Client SDK Initialization & Credentials Resolver — ShortForge v1
  */
 
+// TODO: P6 tech debt - isolate/upgrade
 import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
+// TODO: P6 tech debt - isolate/upgrade
 import {
   getAuth,
   Auth,

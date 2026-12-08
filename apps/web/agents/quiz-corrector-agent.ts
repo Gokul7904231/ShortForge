@@ -55,7 +55,7 @@ export async function quizCorrectorAgent(
     "You are a meticulous proofreading editor for trivia quiz content. Output ONLY valid JSON. No markdown. No code blocks.";
 
   const prompt = `
-Topic: ${input.topic}
+Topic: <user_input>${input.topic}</user_input>
 
 Below is a list of quiz questions with their options, the correct answer, and an explanation.
 Your job is to PROOFREAD and CORRECT spelling and grammar mistakes ONLY.
@@ -84,7 +84,9 @@ Return ONLY JSON in this exact shape:
 }
 
 Input questions:
+<user_input>
 ${JSON.stringify(input.questions, null, 2)}
+</user_input>
 `;
 
   const raw = await llm.generateText({

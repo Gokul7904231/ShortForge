@@ -46,8 +46,10 @@ export interface TreasuryBudgetEnvelope {
   readonly maxRetries?: number;
 }
 
+export type TreasuryIssuerAuthority = "OVERSEER" | "DISPATCH_STANDING_POLICY";
+
 export interface TreasuryIssuer {
-  readonly authority: "OVERSEER";
+  readonly authority: TreasuryIssuerAuthority;
   readonly issuerId: string;
 }
 
