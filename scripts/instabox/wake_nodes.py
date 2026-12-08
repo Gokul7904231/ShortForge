@@ -2,7 +2,8 @@ import subprocess
 import concurrent.futures
 import time
 
-NODES = ["box2", "box3", "box4", "box5", "box6", "box7", "box8", "box10", "box11", "box12", "box13"]
+# Replaced by the on-box SSH buddy ring (systemd instabox-heartbeat.timer).
+NODES = []
 
 def wake_node(node):
     t0 = time.time()

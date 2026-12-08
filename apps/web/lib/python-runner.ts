@@ -14,8 +14,6 @@ function resolveEnginePython(): string {
   const candidates = [
     path.join(/*turbopackIgnore: true*/ repoRoot, "services", "rendering-engine", "venv", "Scripts", "python.exe"),
     path.join(/*turbopackIgnore: true*/ repoRoot, "services", "rendering-engine", "venv", "bin", "python"),
-    path.join(/*turbopackIgnore: true*/ repoRoot, "hybrid-video", "venv", "Scripts", "python.exe"),
-    path.join(/*turbopackIgnore: true*/ repoRoot, "hybrid-video", "venv", "bin", "python"),
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) {
