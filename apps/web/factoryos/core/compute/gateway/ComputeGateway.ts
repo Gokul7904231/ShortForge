@@ -154,6 +154,10 @@ export class ComputeGateway {
     this.treasuryRequired = this.treasuryRequired || required;
   }
 
+  public getTreasury(): TreasuryService | undefined {
+    return this.treasuryService;
+  }
+
   public getRouter(): ComputeRouter {
     return this.router;
   }

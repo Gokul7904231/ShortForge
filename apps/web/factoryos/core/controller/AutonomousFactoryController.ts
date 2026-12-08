@@ -132,6 +132,7 @@ export class AutonomousFactoryController {
   public slayerPrimeStateStore!: SlayerPrimeStateStore;
   public treasuryService?: TreasuryService;
   public treasuryEconomicIntelligence?: TreasuryEconomicIntelligence;
+  private bootPromise: Promise<void> | null = null;
 
   constructor(config: FactoryOSConfig = {}) {
     this.config = {
@@ -165,6 +166,15 @@ export class AutonomousFactoryController {
    */
   async boot(): Promise<void> {
     if (this.isBooted) return;
+    if (this.bootPromise) return this.bootPromise;
+    this.bootPromise = this._bootImpl().finally(() => {
+      this.bootPromise = null;
+    });
+    return this.bootPromise;
+  }
+
+  private async _bootImpl(): Promise<void> {
+    if (this.isBooted) return;
 
     let repos;
     if (this.config.storageType === "disk") {
@@ -184,7 +194,10 @@ export class AutonomousFactoryController {
       repos = DatabaseFactory.createRepositories(null);
     }
 
-    if (this.mongoClient?.connected() && this.mongoClient.getDb()) {
+    const existingGatewayTreasury = ComputeGateway.getInstance().getTreasury();
+    if (existingGatewayTreasury) {
+      this.treasuryService = existingGatewayTreasury;
+    } else if (this.mongoClient?.connected() && this.mongoClient.getDb()) {
       this.treasuryService = createMongoTreasuryService(this.mongoClient);
     } else {
       const ledger = new InMemoryTreasuryLedger();
@@ -192,6 +205,11 @@ export class AutonomousFactoryController {
         new TreasuryKernel(ledger, new TreasuryPriceRegistry()),
       );
       await this.treasuryService.initialize();
+    }
+
+    const raceBoundTreasury = ComputeGateway.getInstance().getTreasury();
+    if (raceBoundTreasury) {
+      this.treasuryService = raceBoundTreasury;
     }
 
     if (this.treasuryService) {
