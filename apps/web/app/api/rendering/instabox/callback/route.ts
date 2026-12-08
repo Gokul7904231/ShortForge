@@ -2,12 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import * as crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBoxFleetRegistry";
 import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/ControlPlaneCircuitBreaker";
 import { RenderArtifactVerifier } from "@/factoryos/core/fabric/verification/RenderArtifactVerifier";
 import { VerificationEngine } from "@/factoryos/core/verification/VerificationEngine";
+import {
+  shouldSampleS3Audit,
+  verifyS3ObjectStream,
+} from "@/factoryos/core/compute/cas/S3ObjectVerifier";
 
 const execFileAsync = promisify(execFile);
 
@@ -219,6 +224,127 @@ export async function POST(request: NextRequest) {
       const reason = "Completion callback missing physical CAS URI or SHA-256 proof.";
       registry.failActiveJob(workerId, executionToken, reason);
       return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
+    }
+
+    const isS3Uri = typeof casUri === "string" && casUri.startsWith("s3://");
+    const manifest = lease.job.manifest || {};
+
+    if (isS3Uri) {
+      const auditSampled = shouldSampleS3Audit(
+        jobId,
+        request.headers.get("x-instabox-audit-sample"),
+      );
+      const s3Verify = await verifyS3ObjectStream({
+        s3Uri: casUri,
+        expectedSha256: sha256Proof,
+        expectedByteLength: typeof byteLength === "number" ? byteLength : undefined,
+        downloadToTemp: auditSampled,
+        jobId,
+      });
+
+      if (!s3Verify.ok) {
+        const reason = s3Verify.error || `S3 verification failed for ${casUri}`;
+        registry.failActiveJob(workerId, executionToken, reason);
+        return NextResponse.json(
+          { success: false, status: "FAILED", error: reason },
+          { status: 422 },
+        );
+      }
+
+      const verifiedByteLength = s3Verify.actualByteLength ?? byteLength ?? 0;
+
+      if (auditSampled && s3Verify.tempFilePath) {
+        const tempFilePath = s3Verify.tempFilePath;
+        try {
+          const verifier = new RenderArtifactVerifier();
+          const verificationEvidence = await verifier.verify({
+            artifact: {
+              artifactId: `cas_${sha256Proof.substring(0, 16)}`,
+              role: "output_mp4",
+              sha256: sha256Proof,
+              byteLength: verifiedByteLength,
+              mimeType: "video/mp4",
+              uri: tempFilePath,
+            },
+            approvedRoots: [os.tmpdir(), path.dirname(tempFilePath), process.cwd()],
+            expected: {
+              width: 1080,
+              height: 1920,
+              fps: 30,
+              videoCodec: "h264",
+              audioCodec: "aac",
+              requireAudio: true,
+            },
+          });
+
+          if (verificationEvidence.status !== "PASS") {
+            const reason = `F06 physical artifact rejected: ${verificationEvidence.failureReason || "Container check failed"}`;
+            registry.failActiveJob(workerId, executionToken, reason);
+            return NextResponse.json(
+              {
+                success: false,
+                status: "FAILED",
+                error: reason,
+                verificationEvidence,
+              },
+              { status: 422 },
+            );
+          }
+
+          const f07Audit = await VerificationEngine.auditMediaArtifact({
+            jobId,
+            videoUrl: tempFilePath,
+            scriptText: manifest.topic || "InstaBox Video Render",
+            sceneCount: Array.isArray(manifest.scenes) ? manifest.scenes.length : 1,
+          });
+
+          if (!f07Audit.passed || f07Audit.overallStatus !== "PASSED") {
+            const failureList = f07Audit.failures?.length
+              ? f07Audit.failures.join("; ")
+              : "F07 media verification gate failed";
+            const reason = `F07 media verification failed: ${failureList}`;
+            registry.failActiveJob(workerId, executionToken, reason);
+            return NextResponse.json(
+              {
+                success: false,
+                status: "FAILED",
+                error: reason,
+                f07Audit,
+              },
+              { status: 422 },
+            );
+          }
+        } finally {
+          if (fs.existsSync(tempFilePath)) {
+            try {
+              fs.unlinkSync(tempFilePath);
+            } catch {
+              // Best-effort temp cleanup
+            }
+          }
+        }
+      }
+
+      breaker.recordSuccess();
+      const receipt = registry.completeActiveJob(workerId, executionToken, {
+        exitCode: exitCode ?? 0,
+        sha256Proof,
+        byteLength: verifiedByteLength,
+        casUri,
+        metrics,
+        stdoutSnippet,
+        stderrSnippet,
+      });
+
+      return NextResponse.json({
+        success: true,
+        jobId,
+        status: "COMPLETED",
+        receiptId: receipt.receiptId,
+        sha256Proof,
+        casUri,
+        auditSampled,
+      });
     }
 
     if (!fs.existsSync(casUri)) {
