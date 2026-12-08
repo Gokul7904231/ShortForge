@@ -6,6 +6,7 @@ import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBo
 import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/ControlPlaneCircuitBreaker";
 import { ComputeGateway } from "@/factoryos/core/compute/gateway/ComputeGateway";
 import { ContentAddressedStore } from "@/factoryos/core/compute/cas/ContentAddressedStore";
+import { S3CasDriver } from "@/factoryos/core/compute/cas/S3CasDriver";
 import { getTreasuryRuntime } from "@/factoryos/core/treasury/TreasuryRuntime";
 import { computeTreasuryExecutionScopeDigest } from "@/factoryos/core/treasury/TreasuryScope";
 import type { TreasuryConsumption } from "@/factoryos/core/treasury/TreasuryContracts";
@@ -432,6 +433,9 @@ export async function POST(request: NextRequest) {
       artifact: {
         ...artifactRef,
         localPhysicalPath,
+        ...(localPhysicalPath.startsWith("s3://")
+          ? { presignedGetUrl: cas.getPresignedUrl("GET", S3CasDriver.keyFromUri(localPhysicalPath), 900) }
+          : {}),
         computedSha256,
         sha256Match: true,
       },

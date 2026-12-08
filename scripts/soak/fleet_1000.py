@@ -54,6 +54,19 @@ def measure_media(mp4_path: str) -> dict:
     dbtp = float(re.findall(r"Peak:\s*(-?\d+\.\d+)\s*dBFS", eb.stderr)[-1])
     return {"lufs": lufs, "dbtp": dbtp, "driftMs": drift_ms}
 
+def local_media(artifact: dict) -> tuple[str, str | None]:
+    """s3:// artifacts are fetched via the dispatch presigned GET before ffprobe."""
+    path_str = artifact["localPhysicalPath"]
+    if not path_str.startswith("s3://"):
+        return path_str, None
+    url = artifact.get("presignedGetUrl")
+    if not url:
+        raise RuntimeError(f"s3:// artifact without presignedGetUrl: {path_str}")
+    tmp = RESULTS_PATH.parent / "downloads" / f"{artifact['sha256']}.mp4"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(url, tmp)
+    return str(tmp), str(tmp)
+
 def build_payload(idx: int) -> dict:
     ctype = CONTENT_TYPES[idx % len(CONTENT_TYPES)]
     topic = TOPICS[idx % len(TOPICS)]
@@ -98,8 +111,12 @@ def run_job(idx: int) -> dict:
                 continue
             break
         if code == 200 and body.get("success"):
-            cas_path = body["artifact"]["localPhysicalPath"]
-            media = measure_media(cas_path)
+            cas_path, tmp_media = local_media(body["artifact"])
+            try:
+                media = measure_media(cas_path)
+            finally:
+                if tmp_media:
+                    Path(tmp_media).unlink(missing_ok=True)
             f06 = body["verifierResult"]["status"]
             f07 = body["f07Audit"]["overallStatus"]
             passed = (

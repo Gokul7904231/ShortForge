@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBoxFleetRegistry";
 import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/ControlPlaneCircuitBreaker";
+import { resolveCasArtifactForVerification } from "@/factoryos/core/compute/cas/artifactResolution";
 import { RenderArtifactVerifier } from "@/factoryos/core/fabric/verification/RenderArtifactVerifier";
 import { VerificationEngine } from "@/factoryos/core/verification/VerificationEngine";
 
@@ -65,6 +66,7 @@ async function measureControlMedia(mp4Path: string): Promise<{
 }
 
 export async function POST(request: NextRequest) {
+  let auditCleanup: (() => Promise<void>) | null = null;
   try {
     const registry = InstaBoxFleetRegistry.getInstance();
 
@@ -214,15 +216,31 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 4. Trust boundary: CAS URI, SHA-256 proof, and byte length
+    // 4. Trust boundary: CAS URI, SHA-256 proof, streamed byte length
     if (!casUri || !sha256Proof) {
       const reason = "Completion callback missing physical CAS URI or SHA-256 proof.";
       registry.failActiveJob(workerId, executionToken, reason);
       return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
     }
 
-    if (!fs.existsSync(casUri)) {
-      const reason = `Physical artifact not found at staged CAS path: ${casUri}`;
+    // Seeded 10% control-side audit (also decides whether physical bytes are needed)
+    const sampleHash = crypto.createHash("sha256").update(String(jobId)).digest().readUInt32BE(0);
+    const isSampled = sampleHash % 10 === 0;
+
+    let localArtifactPath: string;
+    let artifactByteLength: number;
+    try {
+      const resolved = await resolveCasArtifactForVerification({
+        casUri,
+        sha256: sha256Proof,
+        byteLength: typeof byteLength === "number" ? byteLength : undefined,
+        needLocalCopy: isSampled,
+      });
+      localArtifactPath = resolved.localPath;
+      artifactByteLength = resolved.byteLength;
+      auditCleanup = resolved.cleanup;
+    } catch (err: any) {
+      const reason = err?.message || `Physical artifact could not be verified at ${casUri}`;
       registry.failActiveJob(workerId, executionToken, reason);
       return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
     }
@@ -268,8 +286,6 @@ export async function POST(request: NextRequest) {
     }
 
     // 6. Seeded 10% control-side audit
-    const sampleHash = crypto.createHash("sha256").update(String(jobId)).digest().readUInt32BE(0);
-    const isSampled = sampleHash % 10 === 0;
     let sampleMatch: boolean | null = null;
 
     if (isSampled) {
@@ -281,9 +297,9 @@ export async function POST(request: NextRequest) {
           artifactId: `cas_${sha256Proof.substring(0, 16)}`,
           role: "output_mp4",
           sha256: sha256Proof,
-          byteLength: byteLength || fs.statSync(casUri).size,
+          byteLength: artifactByteLength,
           mimeType: "video/mp4",
-          uri: casUri,
+          uri: localArtifactPath,
         },
         approvedRoots: [
           process.cwd(),
@@ -312,7 +328,7 @@ export async function POST(request: NextRequest) {
 
       const f07Audit = await VerificationEngine.auditMediaArtifact({
         jobId,
-        videoUrl: casUri,
+        videoUrl: localArtifactPath,
         scriptText: manifest.topic || "InstaBox Video Render",
         sceneCount: Array.isArray(manifest.scenes) ? manifest.scenes.length : 1,
       });
@@ -328,7 +344,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const ctrl = await measureControlMedia(casUri);
+      const ctrl = await measureControlMedia(localArtifactPath);
       const mismatch =
         Math.abs(ctrl.lufs - wLufs) > 0.25 ||
         Math.abs(ctrl.dbtp - wDbtp) > 0.25 ||
@@ -353,7 +369,7 @@ export async function POST(request: NextRequest) {
     const receipt = registry.completeActiveJob(workerId, executionToken, {
       exitCode: exitCode ?? 0,
       sha256Proof,
-      byteLength: byteLength || fs.statSync(casUri).size,
+      byteLength: artifactByteLength,
       casUri,
       metrics,
       edgeAudit: {
@@ -390,5 +406,11 @@ export async function POST(request: NextRequest) {
       { success: false, error: err.message || "Internal server error" },
       { status: 500 },
     );
+  } finally {
+    if (auditCleanup) {
+      try {
+        await auditCleanup();
+      } catch {}
+    }
   }
 }

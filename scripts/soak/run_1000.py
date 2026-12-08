@@ -216,6 +216,20 @@ def _start_worker(repo_root: Path, port: int, node_id: str, staging_root: Path, 
     )
 
 
+def _local_media(artifact: dict[str, Any]) -> tuple[Path, Path | None]:
+    """s3:// artifacts are fetched via the dispatch presigned GET before ffprobe."""
+    raw = artifact["localPhysicalPath"]
+    if not raw.startswith("s3://"):
+        return Path(raw), None
+    url = artifact.get("presignedGetUrl")
+    if not url:
+        raise RuntimeError(f"s3:// artifact without presignedGetUrl: {raw}")
+    tmp = Path("/tmp/sf-soak-downloads") / f"{artifact['sha256']}.mp4"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(url, tmp)
+    return tmp, tmp
+
+
 def _measure_media_every_job(mp4_path: Path) -> dict[str, Any]:
     probe_cmd = [
         "ffprobe", "-v", "error",
@@ -669,7 +683,7 @@ def main() -> None:
                 "latencyMs": latency_ms,
             }
             if ok:
-                cas_path = Path(body["artifact"]["localPhysicalPath"])
+                cas_path, tmp_media = _local_media(body["artifact"])
                 rec["casSha256"] = body["artifact"]["computedSha256"]
                 rec["f06Status"] = body["verifierResult"]["status"]
                 rec["f07Status"] = body["f07Audit"]["overallStatus"]
@@ -678,7 +692,11 @@ def main() -> None:
                     ok = False
                     rec["passed"] = False
                     rec["error"] = "degraded_tts: Kokoro unavailable — refusing degraded artifact"
-                rec.update(_measure_media_every_job(cas_path))
+                try:
+                    rec.update(_measure_media_every_job(cas_path))
+                finally:
+                    if tmp_media:
+                        tmp_media.unlink(missing_ok=True)
                 violations = _invariant_violations(rec)
                 if violations:
                     ok = False
