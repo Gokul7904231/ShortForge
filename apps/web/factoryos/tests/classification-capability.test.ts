@@ -26,4 +26,25 @@ describe("CLASSIFICATION capability registration", () => {
     });
     expect(candidates.length).toBeGreaterThan(0);
   });
+
+  it("routes CLASSIFICATION through chatAdapter in BaseProviderPlugin", async () => {
+    const google = AIProviderRegistry.getPlugin("google") as any;
+    const origChat = google.chatAdapter;
+    google.chatAdapter = {
+      id: "mock-chat",
+      generateText: async () => ({
+        text: '{"ok":true}',
+        usage: { inputTokens: 10, outputTokens: 5 },
+      }),
+    };
+    try {
+      const out = await google.execute("CLASSIFICATION", {
+        prompt: "classify",
+        model: "gemini-2.5-flash",
+      });
+      expect(out).toBe('{"ok":true}');
+    } finally {
+      google.chatAdapter = origChat;
+    }
+  });
 });
