@@ -503,13 +503,26 @@ export default function QuickGenerateOverlay() {
         payload.topic = topicBrief.trim();
       }
 
+      const parseJsonSafe = async (response: Response) => {
+        const raw = await response.text();
+        try {
+          return JSON.parse(raw);
+        } catch {
+          throw new Error(
+            response.ok
+              ? "Server returned an unexpected non-JSON response."
+              : `Server returned HTTP ${response.status}: ${raw.slice(0, 120)}`
+          );
+        }
+      };
+
       const res = await fetch("/api/quiz/draft", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, async: true }),
       });
 
-      const data = await res.json();
+      let data = await parseJsonSafe(res);
       if (!res.ok) {
         const mapped = mapValidationError(
           data.code || data.error || "Failed to generate draft.",
@@ -523,6 +536,30 @@ export default function QuickGenerateOverlay() {
           setFieldErrors({ questions: mapped as any });
         }
         return;
+      }
+
+      if (data.status === "pending" && data.draftId) {
+        const deadline = Date.now() + 120_000;
+        let resolvedDraft: any = null;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const pollRes = await fetch(`/api/quiz/draft?draftId=${encodeURIComponent(data.draftId)}`);
+          const pollData = await parseJsonSafe(pollRes);
+          if (!pollRes.ok) {
+            throw new Error(pollData.error || `Draft polling failed (HTTP ${pollRes.status}).`);
+          }
+          if (pollData.status === "completed" && pollData.draft) {
+            resolvedDraft = pollData.draft;
+            break;
+          }
+          if (pollData.status === "failed") {
+            throw new Error(pollData.error || "Failed to generate quiz draft.");
+          }
+        }
+        if (!resolvedDraft) {
+          throw new Error("Draft generation timed out after 120s. Please try again.");
+        }
+        data = resolvedDraft;
       }
 
       setDraft(data);
