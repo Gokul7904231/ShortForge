@@ -36,6 +36,8 @@ const nextConfig = {
       './node_modules/@google-cloud/storage/node_modules/gcp-metadata/**/*',
       './node_modules/google-auth-library/node_modules/gcp-metadata/**/*',
       './node_modules/google-gax/node_modules/gcp-metadata/**/*',
+      './node_modules/json-bigint/**/*',
+      './node_modules/bignumber.js/**/*',
     ],
   },
   outputFileTracingExcludes: {

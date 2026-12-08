@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict
 
 from core.lattice import FPS, SAMPLES_PER_FRAME, SR
 
@@ -35,7 +35,7 @@ def measure_loudnorm_pass1(audio_in: Path) -> Dict[str, str]:
             "-i",
             str(audio_in),
             "-af",
-            "aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-13.3:TP=-2.0:LRA=11:print_format=json",
+            "aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-14.2:TP=-1.5:LRA=11:print_format=json",
             "-f",
             "null",
             "-",
@@ -52,33 +52,19 @@ def measure_loudnorm_pass1(audio_in: Path) -> Dict[str, str]:
     return json.loads(stderr[start : end + 1])
 
 
-def build_two_pass_audio_filter(measured: Dict[str, str], *, trim_db: float = 0.0) -> str:
-    """Two-pass linear loudnorm -> mandatory aresample=48000 -> alimiter=limit=0.708:level=0."""
-    trim_stage = f",volume={trim_db:+.2f}dB" if abs(trim_db) > 0.05 else ""
+def build_two_pass_audio_filter(measured: Dict[str, str]) -> str:
+    """Two-pass linear loudnorm -> mandatory aresample=48000 -> alimiter=limit=0.891."""
     return (
         f"aresample={SR},aformat=channel_layouts=stereo,"
-        f"loudnorm=I=-13.3:TP=-2.0:LRA=11:linear=true:"
+        f"loudnorm=I=-14.2:TP=-1.5:LRA=11:linear=true:"
         f"measured_I={measured['input_i']}:"
         f"measured_TP={measured['input_tp']}:"
         f"measured_LRA={measured['input_lra']}:"
         f"measured_thresh={measured['input_thresh']}:"
         f"offset={measured['target_offset']},"
-        f"aresample={SR}"
-        f"{trim_stage},"
-        f"alimiter=limit=0.708:attack=0.1:release=50:level=0"
+        f"aresample={SR},"
+        f"alimiter=limit=0.891"
     )
-
-
-def _measure_mp4_lufs(mp4_path: Path) -> Optional[float]:
-    import re
-
-    proc = subprocess.run(
-        ["ffmpeg", "-nostats", "-i", str(mp4_path), "-af", "ebur128=peak=true", "-f", "null", "-"],
-        capture_output=True,
-        text=True,
-    )
-    matches = re.findall(r"I:\s*(-?\d+\.\d+)\s*LUFS", proc.stderr)
-    return float(matches[-1]) if matches else None
 
 
 def assemble_canonical_mp4(
@@ -96,10 +82,7 @@ def assemble_canonical_mp4(
 
     measured = measure_loudnorm_pass1(master_audio_wav)
     expected_samples = total_frames * SAMPLES_PER_FRAME
-    af_chain = (
-        f"{build_two_pass_audio_filter(measured)},"
-        f"asetpts=N/SR/TB,apad=pad_len=4800,atrim=end_sample={expected_samples}"
-    )
+    af_chain = f"{build_two_pass_audio_filter(measured)},apad=whole_len={expected_samples},atrim=end_sample={expected_samples}"
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     cmd = [
@@ -187,30 +170,4 @@ def assemble_canonical_mp4(
     rc = proc.wait()
     if rc != 0:
         raise RuntimeError(f"Canonical ffmpeg encode failed (rc={rc}): {stderr_bytes.decode('utf-8', errors='replace')}")
-
-    # Closed-loop G6 loudness guard: if AAC/limiter shifted integrated LUFS outside -14.0 +- 0.7, trim once and re-mux.
-    lufs = _measure_mp4_lufs(out_mp4)
-    if lufs is not None and abs(lufs - (-14.0)) > 0.7:
-        trim_db = max(-6.0, min(6.0, -14.0 - lufs))
-        af_trimmed = (
-            f"{build_two_pass_audio_filter(measured, trim_db=trim_db)},"
-            f"asetpts=N/SR/TB,apad=pad_len=4800,atrim=end_sample={expected_samples}"
-        )
-        tmp_mp4 = out_mp4.with_suffix(".retrim.mp4")
-        re_cmd = [
-            "ffmpeg", "-y", "-v", "error",
-            "-i", str(out_mp4),
-            "-i", str(master_audio_wav),
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "copy",
-            "-af", af_trimmed,
-            "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-ac", "2",
-            "-movie_timescale", str(SR),
-            "-movflags", "+faststart+write_colr",
-            "-flags", "+bitexact", "-fflags", "+bitexact",
-            str(tmp_mp4),
-        ]
-        subprocess.run(re_cmd, check=True)
-        tmp_mp4.replace(out_mp4)
-
     return out_mp4
