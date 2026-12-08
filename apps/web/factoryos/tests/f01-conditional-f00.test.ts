@@ -19,6 +19,7 @@ vi.mock("../core/bridge/Floor01RuntimeAdapter", async () => {
 });
 
 import { OverseerControlPlane } from "../core/overseer/OverseerControlPlane";
+import { ResearchRuntime } from "../core/research/ResearchRuntime";
 
 function makeOverseer() {
   const eventBus = { publish: vi.fn().mockResolvedValue(undefined), subscribe: vi.fn() } as any;
@@ -38,22 +39,53 @@ describe("FLOOR_STRATEGY with conditional Floor 0", () => {
     executeMock.mockClear();
   });
 
-  it("executes Floor01RuntimeAdapter when task_f00_analyst was conditionally omitted from DAG", async () => {
-    const overseer = makeOverseer();
-    const executors = overseer.getTaskExecutorsForFloors("mis_test_no_f0", "run_test_no_f0");
-
-    const result = await executors.FLOOR_STRATEGY({
-      taskId: "task_f01_strategy",
-      dependencies: [],
-      dependencyOutputs: {},
-      payload: { command: "Generate Video: 5 amazing facts about neutron stars" },
+  it("executes ResearchRuntime + Floor01RuntimeAdapter when task_f00_analyst was conditionally omitted from DAG", async () => {
+    const spy = vi.spyOn(ResearchRuntime.prototype, "executeResearchLoop").mockResolvedValueOnce({
+      analystReport: {
+        topic: "5 amazing facts about neutron stars",
+        keyFindings: ["Neutron stars are ultra-dense stellar remnants."],
+        hookIntelligence: { recommendedHook: "A sugar cube weighs a billion tons!", hookArchetype: "curiosity" },
+        passport: {
+          passportId: "pass_1",
+          missionId: "mis_test_no_f0",
+          question: "5 amazing facts about neutron stars",
+          confidence: 0.9,
+          sources: [{ sourceId: "src_1", title: "NASA", url: "https://nasa.gov", domain: "nasa.gov", credibilityScore: 0.9 }],
+          claims: [
+            {
+              claimId: "clm_1",
+              statement: "A sugar cube of neutron star weighs a billion tons.",
+              verificationStatus: "VERIFIED",
+              confidence: 0.9,
+              supportingSources: ["src_1"],
+            },
+          ],
+          unresolvedIssues: [],
+          provenance: { reachProvider: "test", floorId: "floor00_analyst" },
+        },
+      } as any,
+      receipt: { verified: true } as any,
+      feedback: {} as any,
     });
 
-    expect(result.status).toBe("OK");
-    expect(executeMock).toHaveBeenCalledTimes(1);
-    expect(executeMock.mock.calls[0][0].topic_query).toBe(
-      "Generate Video: 5 amazing facts about neutron stars",
-    );
+    try {
+      const overseer = makeOverseer();
+      const executors = overseer.getTaskExecutorsForFloors("mis_test_no_f0", "run_test_no_f0");
+
+      const result = await executors.FLOOR_STRATEGY({
+        taskId: "task_f01_strategy",
+        dependencies: [],
+        dependencyOutputs: {},
+        payload: { command: "Generate Video: 5 amazing facts about neutron stars" },
+      });
+
+      expect(result.status).toBe("OK");
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(executeMock).toHaveBeenCalledTimes(1);
+      expect(executeMock.mock.calls[0][0].research_context?.passport_id).toBe("pass_1");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("still fails closed with F01_UPSTREAM_RESEARCH_MISSING when task_f00_analyst was a dependency but produced no passport", async () => {
