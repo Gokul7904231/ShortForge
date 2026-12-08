@@ -9,6 +9,46 @@ import { QuizOrchestrator } from "@/lib/quiz/QuizOrchestrator";
 import { peekNextSet, toDraftResponse, hasHardcodedCountry } from "@/lib/quiz/GeoRotationService";
 import { prepareTreasuryModelContext } from "@/lib/treasury-model-context";
 
+type AsyncDraftEntry = {
+  status: "pending" | "completed" | "failed";
+  draft?: Record<string, unknown>;
+  error?: string;
+  createdAt: number;
+};
+
+const DRAFT_TTL_MS = 15 * 60 * 1000;
+const globalForDrafts = globalThis as typeof globalThis & {
+  __shortforgeQuizDraftJobs?: Map<string, AsyncDraftEntry>;
+};
+const draftJobs =
+  globalForDrafts.__shortforgeQuizDraftJobs ??
+  (globalForDrafts.__shortforgeQuizDraftJobs = new Map<string, AsyncDraftEntry>());
+
+function pruneExpiredDrafts() {
+  const cutoff = Date.now() - DRAFT_TTL_MS;
+  for (const [id, entry] of draftJobs.entries()) {
+    if (entry.createdAt < cutoff) draftJobs.delete(id);
+  }
+}
+
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const draftId = String(searchParams.get("draftId") || "").trim();
+  if (!draftId) {
+    return NextResponse.json({ error: "Missing draftId query parameter." }, { status: 400 });
+  }
+  const entry = draftJobs.get(draftId);
+  if (!entry) {
+    return NextResponse.json({ error: "Draft job not found or expired." }, { status: 404 });
+  }
+  return NextResponse.json({
+    draftId,
+    status: entry.status,
+    ...(entry.draft ? { draft: entry.draft } : {}),
+    ...(entry.error ? { error: entry.error } : {}),
+  });
+}
+
 export async function POST(req: Request) {
   let draftUser: any = null;
   try {
@@ -211,63 +251,83 @@ export async function POST(req: Request) {
 
     console.log(`[Quiz Draft API] Generating Custom Quiz draft for topics: [${topicList.join(", ")}] (Allocations: ${allocations.map(a => `${a.name}:${a.questionBudget}`).join(", ")})`);
 
-    const draft = await scriptAgent({
-      topic: combinedTopicTitle,
-      durationSeconds,
-      style,
-      contentType: "QUIZ_SHORTS",
-      renderProfile: quizMode === "quizshow" ? "QUIZSHOW" : "FAST_QUIZ",
-      topics: allocations,
-      treasuryContext: (await ensureTreasuryModelContext()).context,
-    });
+    const generateCustomDraft = async () => {
+      const draft = await scriptAgent({
+        topic: combinedTopicTitle,
+        durationSeconds,
+        style,
+        contentType: "QUIZ_SHORTS",
+        renderProfile: quizMode === "quizshow" ? "QUIZSHOW" : "FAST_QUIZ",
+        topics: allocations,
+        treasuryContext: (await ensureTreasuryModelContext()).context,
+      });
 
-    if (!draft || !Array.isArray(draft.questions) || draft.questions.length === 0) {
-      throw new Error("Failed to generate questions for the requested topics. Please try different topics.");
-    }
+      if (!draft || !Array.isArray(draft.questions) || draft.questions.length === 0) {
+        throw new Error("Failed to generate questions for the requested topics. Please try different topics.");
+      }
 
-    const rawQuestions = draft.questions.map((q: any, idx: number) => {
-      const options = Array.isArray(q.options) ? q.options.map(String) : ["Option A", "Option B", "Option C", "Option D"];
-      const answer = typeof q.answer === "string" ? q.answer : options[0];
-      let answerIndex = options.indexOf(answer);
-      if (answerIndex < 0) answerIndex = typeof q.answerIndex === "number" ? q.answerIndex : 0;
+      const rawQuestions = draft.questions.map((q: any, idx: number) => {
+        const options = Array.isArray(q.options) ? q.options.map(String) : ["Option A", "Option B", "Option C", "Option D"];
+        const answer = typeof q.answer === "string" ? q.answer : options[0];
+        let answerIndex = options.indexOf(answer);
+        if (answerIndex < 0) answerIndex = typeof q.answerIndex === "number" ? q.answerIndex : 0;
+
+        return {
+          question: q.question || `Question ${idx + 1}`,
+          options,
+          answer: options[answerIndex] || answer,
+          answerIndex,
+          difficulty: q.difficulty || "medium",
+          explanation: q.explanation || "",
+          topicId: q.topicId,
+          topicName: q.topicName,
+        };
+      });
+
+      const normalizedQuestions = QuizOrchestrator.attachQuestionMetadata(
+        rawQuestions,
+        allocations[0]?.topicId,
+        allocations[0]?.name
+      );
 
       return {
-        question: q.question || `Question ${idx + 1}`,
-        options,
-        answer: options[answerIndex] || answer,
-        answerIndex,
-        difficulty: q.difficulty || "medium",
-        explanation: q.explanation || "",
-        topicId: q.topicId,
-        topicName: q.topicName,
+        engineId,
+        quizMode: mode === "multiple" ? "custom_multiple" : "custom_single",
+        topics: allocations,
+        title: draft.title || combinedTopicTitle,
+        topic: combinedTopicTitle,
+        hook: draft.hook || `Can you score ${totalQuestions}/${totalQuestions} on this quiz?`,
+        description: draft.description || `Test your knowledge on ${combinedTopicTitle}!`,
+        hashtags: draft.hashtags || ["#shorts", "#quiz", "#trivia"],
+        questions: normalizedQuestions,
+        renderProfile: quizMode === "quizshow" ? "QUIZSHOW" : "FAST_QUIZ",
+        templateId: body.templateId === "quiz.universal.cinematic.v2"
+          ? "quiz.universal.cinematic.v2"
+          : body.templateId === "quiz.universal.glass.v1"
+            ? "quiz.universal.glass.v1"
+            : quizMode === "quizshow"
+              ? "quiz.quizshow.v1"
+              : "quiz.trivia-challenge.v1",
       };
-    });
+    };
 
-    const normalizedQuestions = QuizOrchestrator.attachQuestionMetadata(
-      rawQuestions,
-      allocations[0]?.topicId,
-      allocations[0]?.name
-    );
+    if (body.async === true) {
+      pruneExpiredDrafts();
+      const draftId = `draft_${randomUUID()}`;
+      draftJobs.set(draftId, { status: "pending", createdAt: Date.now() });
+      generateCustomDraft()
+        .then((draft) => {
+          draftJobs.set(draftId, { status: "completed", draft, createdAt: Date.now() });
+        })
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : "Failed to generate quiz draft.";
+          console.error(`[Quiz Draft API Async Error] (${draftId}):`, message);
+          draftJobs.set(draftId, { status: "failed", error: message, createdAt: Date.now() });
+        });
+      return NextResponse.json({ draftId, status: "pending" }, { status: 202 });
+    }
 
-    return NextResponse.json({
-      engineId,
-      quizMode: mode === "multiple" ? "custom_multiple" : "custom_single",
-      topics: allocations,
-      title: draft.title || combinedTopicTitle,
-      topic: combinedTopicTitle,
-      hook: draft.hook || `Can you score ${totalQuestions}/${totalQuestions} on this quiz?`,
-      description: draft.description || `Test your knowledge on ${combinedTopicTitle}!`,
-      hashtags: draft.hashtags || ["#shorts", "#quiz", "#trivia"],
-      questions: normalizedQuestions,
-      renderProfile: quizMode === "quizshow" ? "QUIZSHOW" : "FAST_QUIZ",
-      templateId: body.templateId === "quiz.universal.cinematic.v2"
-        ? "quiz.universal.cinematic.v2"
-        : body.templateId === "quiz.universal.glass.v1"
-          ? "quiz.universal.glass.v1"
-          : quizMode === "quizshow"
-            ? "quiz.quizshow.v1"
-            : "quiz.trivia-challenge.v1",
-    });
+    return NextResponse.json(await generateCustomDraft());
   } catch (err: any) {
     console.error("[Quiz Draft API Error]:", err.message);
     return NextResponse.json(
