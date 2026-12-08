@@ -342,6 +342,9 @@ export async function POST(request: NextRequest) {
         maxCostUsd: 0.5,
         maxCapacityUnits: 60,
         maxDurationMs: computeJob.timeoutMs,
+        // Free-tier fleet nodes suspend/fail independently; without failover the
+        // first bad node fails the whole job. 2 retries = 3 distinct nodes max.
+        maxRetries: 2,
       },
       priority: "HIGH",
       expiresAt: new Date(Date.now() + computeJob.timeoutMs).toISOString(),

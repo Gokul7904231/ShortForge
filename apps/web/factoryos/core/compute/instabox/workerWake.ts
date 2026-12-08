@@ -9,7 +9,14 @@ const DEFAULT_WAKE_TIMEOUT_MS = 90_000;
 const DEFAULT_POLL_INTERVAL_MS = 3_000;
 
 export function isWorkerWakeEnabled(): boolean {
-  return (process.env.INSTABOX_WAKE_ENABLED || "true").trim().toLowerCase() !== "false";
+  const flag = (process.env.INSTABOX_WAKE_ENABLED || "").trim().toLowerCase();
+  if (flag === "false") return false;
+  // Waking needs a usable SSH identity; without one this would just hang for
+  // 90s and turn a routing miss into a timeout.
+  if (flag === "true") return true;
+  return Boolean(
+    (process.env.INSTABOX_WAKE_SSH_KEY || process.env.INSTABOX_WAKE_SSH_CONFIG || "").trim(),
+  );
 }
 
 function sshWake(nodeId: string): Promise<boolean> {

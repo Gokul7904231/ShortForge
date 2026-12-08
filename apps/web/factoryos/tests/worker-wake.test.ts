@@ -86,6 +86,13 @@ describe("keyless InstaBox worker wake", () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
+  it("stays off when no SSH identity is configured", () => {
+    delete process.env.INSTABOX_WAKE_ENABLED;
+    delete process.env.INSTABOX_WAKE_SSH_KEY;
+    delete process.env.INSTABOX_WAKE_SSH_CONFIG;
+    expect(isWorkerWakeEnabled()).toBe(false);
+  });
+
   it("uses the explicit SSH key/config when the service user has no home config", async () => {
     process.env.INSTABOX_WAKE_SSH_KEY = "/data/home/.ssh/id_ed25519";
     process.env.INSTABOX_WAKE_SSH_CONFIG = "/data/home/.ssh/config";
