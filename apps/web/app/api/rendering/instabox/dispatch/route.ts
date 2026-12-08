@@ -17,6 +17,7 @@ import {
   isAllowedInstaBoxWorkerNode,
   type InstaBoxWorkerNodeId,
 } from "@/factoryos/core/compute/instabox/InstaBoxContracts";
+import { ensureWorkerCapacity } from "@/factoryos/core/compute/instabox/workerWake";
 
 const ALLOWED_VOICES = new Set(["af_heart", "af_bella"]);
 const DEFAULT_VOICE_ID = "af_heart";
@@ -186,6 +187,21 @@ export async function POST(request: NextRequest) {
         { success: false, error: `Unknown voiceId: ${String(voiceId)}` },
         { status: 400 },
       );
+    }
+
+    // Wake-on-dispatch: sleeping workers are woken keylessly (SSH gateway resume)
+    // before failing with NO_PROVIDER. One cycle is shared by concurrent requests.
+    const wakeCandidates = (targetNodeId ? [targetNodeId] : registry.getAllNodeIds()).filter(
+      (id) => !registry.getNodeRecord(id)?.isDraining && registry.getNodeHealth(id).state !== "HEALTHY",
+    );
+    if (wakeCandidates.length > 0) {
+      await ensureWorkerCapacity({
+        nodeIds: wakeCandidates,
+        hasCapacity: () =>
+          targetNodeId
+            ? registry.isNodeAvailable(targetNodeId)
+            : registry.getAllNodeIds().some((id) => registry.isNodeAvailable(id)),
+      });
     }
 
     const nodeIndex = targetNodeId ? parseInt(targetNodeId.replace(/\D/g, "") || "1", 10) : 1;
