@@ -106,6 +106,8 @@ class FFmpegBackend:
                 preset,
                 "-crf",
                 str(crf),
+                "-x264-params",
+                "colorprim=bt709:transfer=bt709:colormatrix=bt709",
                 *color_args,
             ]
 
