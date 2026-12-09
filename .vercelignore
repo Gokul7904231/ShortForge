@@ -27,3 +27,5 @@ production-helper/
 *.wav
 *.png
 *.jpg
+!apps/web/public/**/*.png
+!apps/web/public/**/*.jpg
