@@ -4,6 +4,8 @@
  * Supports IP-based and Account-based sliding windows for critical auth endpoints.
  */
 
+import { NextRequest, NextResponse } from "next/server";
+
 interface RateLimitRecord {
   count: number;
   firstTimestamp: number;
@@ -79,4 +81,42 @@ export const AUTH_RATE_LIMITS = {
   FORGOT_PASSWORD_PER_IP: { max: 10, windowMs: 15 * 60 * 1000 }, // 10 requests per 15 minutes
   RESET_PASSWORD_PER_IP: { max: 10, windowMs: 10 * 60 * 1000 }, // 10 attempts per 10 minutes
   VERIFY_OTP_PER_IP: { max: 15, windowMs: 10 * 60 * 1000 }, // 15 verification requests per 10 minutes
+  DISPATCH_PER_IP: { max: 30, windowMs: 60 * 1000 }, // 30 dispatch requests per minute
+  SETTINGS_MUTATION_PER_IP: { max: 20, windowMs: 60 * 1000 }, // 20 settings mutations per minute
 };
+
+export function getClientIp(request: NextRequest | Request): string {
+  const xff = request.headers.get("x-forwarded-for");
+  if (xff) {
+    const first = xff.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return request.headers.get("x-real-ip")?.trim() || "unknown";
+}
+
+export function enforceApiRateLimit(
+  request: NextRequest | Request,
+  scope: string,
+  maxRequests: number,
+  windowMs: number
+): NextResponse | null {
+  const ip = getClientIp(request);
+  const result = RateLimiter.check(`api_${scope}_${ip}`, maxRequests, windowMs);
+  if (!result.allowed) {
+    const retryAfterSec = Math.max(1, Math.ceil((result.retryAfterMs || windowMs) / 1000));
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Too many requests. Please retry later.",
+        code: "RATE_LIMIT_EXCEEDED",
+      },
+      {
+        status: 429,
+        headers: {
+          "Retry-After": String(retryAfterSec),
+        },
+      }
+    );
+  }
+  return null;
+}

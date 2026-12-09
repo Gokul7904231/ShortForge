@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { AUTH_RATE_LIMITS, enforceApiRateLimit } from "@/lib/auth/rate-limiter";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -113,6 +114,14 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const rateLimited = enforceApiRateLimit(
+      request,
+      "instabox_dispatch",
+      AUTH_RATE_LIMITS.DISPATCH_PER_IP.max,
+      AUTH_RATE_LIMITS.DISPATCH_PER_IP.windowMs,
+    );
+    if (rateLimited) return rateLimited;
+
     const registry = InstaBoxFleetRegistry.getInstance();
 
     const authHeader = request.headers.get("authorization") || "";

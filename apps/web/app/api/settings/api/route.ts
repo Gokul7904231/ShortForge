@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAuthAndRole } from "@/lib/auth/auth";
+import { AUTH_RATE_LIMITS, enforceApiRateLimit } from "@/lib/auth/rate-limiter";
 import { ApiConfigManager } from "@/lib/api-config/api-config-manager";
 import { OverseerCognitivePipeline } from "@/factoryos/core/cognition/OverseerCognitivePipeline";
 
@@ -27,6 +28,14 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const rateLimited = enforceApiRateLimit(
+      request,
+      "settings_api",
+      AUTH_RATE_LIMITS.SETTINGS_MUTATION_PER_IP.max,
+      AUTH_RATE_LIMITS.SETTINGS_MUTATION_PER_IP.windowMs,
+    );
+    if (rateLimited) return rateLimited;
+
     const user = await verifyAuthAndRole(request, "ADMIN");
     const isAdmin = user.role === "OWNER" || user.role === "ADMIN";
 
