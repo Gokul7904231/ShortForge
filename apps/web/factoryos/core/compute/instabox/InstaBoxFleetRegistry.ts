@@ -279,12 +279,12 @@ export class InstaBoxFleetRegistry {
       ""
     ).trim();
 
-    if (!adminSecret) return false;
+    if (!adminSecret || adminSecret.length < 16) return false;
 
     try {
-      const a = Buffer.from(cleanToken);
-      const b = Buffer.from(adminSecret);
-      return a.length === b.length && crypto.timingSafeEqual(a, b);
+      const a = crypto.createHash("sha256").update(cleanToken).digest();
+      const b = crypto.createHash("sha256").update(adminSecret).digest();
+      return crypto.timingSafeEqual(a, b);
     } catch {
       return false;
     }

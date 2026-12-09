@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { AUTH_RATE_LIMITS, enforceApiRateLimit } from "@/lib/auth/rate-limiter";
+import { AUTH_RATE_LIMITS, enforceApiRateLimit, getClientIp } from "@/lib/auth/rate-limiter";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -55,8 +55,42 @@ function computeInstaBoxRenderSettlement(
 
 export const dynamic = "force-dynamic";
 
+function enforceControlPlaneIpAllowlist(request: NextRequest): NextResponse | null {
+  const rawAllowlist = (process.env.INSTABOX_CONTROL_PLANE_ALLOWED_IPS || "").trim();
+  if (!rawAllowlist) return null;
+  const allowedIps = rawAllowlist
+    .split(",")
+    .map((ip) => ip.trim())
+    .filter(Boolean);
+  if (allowedIps.length === 0) return null;
+
+  const clientIp = getClientIp(request);
+  if (!allowedIps.includes(clientIp)) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Forbidden: Client IP not authorized for control plane access.",
+        code: "IP_NOT_ALLOWED",
+      },
+      { status: 403 },
+    );
+  }
+  return null;
+}
+
 export async function GET(request: NextRequest) {
   try {
+    const rateLimited = enforceApiRateLimit(
+      request,
+      "instabox_dispatch_get",
+      AUTH_RATE_LIMITS.DISPATCH_PER_IP.max,
+      AUTH_RATE_LIMITS.DISPATCH_PER_IP.windowMs,
+    );
+    if (rateLimited) return rateLimited;
+
+    const ipBlocked = enforceControlPlaneIpAllowlist(request);
+    if (ipBlocked) return ipBlocked;
+
     const registry = InstaBoxFleetRegistry.getInstance();
 
     const authHeader = request.headers.get("authorization") || "";
@@ -121,6 +155,9 @@ export async function POST(request: NextRequest) {
       AUTH_RATE_LIMITS.DISPATCH_PER_IP.windowMs,
     );
     if (rateLimited) return rateLimited;
+
+    const ipBlocked = enforceControlPlaneIpAllowlist(request);
+    if (ipBlocked) return ipBlocked;
 
     const registry = InstaBoxFleetRegistry.getInstance();
 
