@@ -46,7 +46,7 @@ export async function GET(
           id: doc.id,
           videoId: doc.id,
           status: job.status || "processing",
-          progress: job.progress ?? (job.status === "completed" ? 100 : 50),
+          progress: job.progress ?? (job.status === "completed" ? 100 : null),
           error: job.error,
           videoUrl: job.videoUrl || (job.status === "completed" ? `/api/media/video/${doc.id}` : null),
           output: job.videoUrl ? { videoUrl: job.videoUrl } : null
