@@ -57,3 +57,15 @@ def test_ffmpeg_concatenate_scenes_uses_faststart():
     ffmpeg = _load_ffmpeg_module()
     src = inspect.getsource(ffmpeg.FFmpegBackend.concatenate_scenes)
     assert '"-movflags", "+faststart"' in src or "'-movflags', '+faststart'" in src
+
+
+def test_ffmpeg_audio_uses_48khz_and_loudnorm():
+    ffmpeg = _load_ffmpeg_module()
+    src_audio = inspect.getsource(ffmpeg.FFmpegBackend._append_audio_inputs)
+    src_pipe = inspect.getsource(ffmpeg.FFmpegBackend.open_pipe_encoder)
+    src_static = inspect.getsource(ffmpeg.FFmpegBackend.encode_static_scene)
+    assert "sample_rate=48000" in src_audio
+    assert "44100" not in src_audio
+    assert "loudnorm=I=-14:TP=-1.0:LRA=7" in src_audio
+    assert '"-ar", "48000"' in src_pipe and "44100" not in src_pipe
+    assert '"-ar", "48000"' in src_static and "44100" not in src_static
