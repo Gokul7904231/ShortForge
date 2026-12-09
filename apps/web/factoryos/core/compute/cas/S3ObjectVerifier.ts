@@ -27,11 +27,15 @@ export function parseS3Uri(uri: string): S3UriParts | null {
   };
 }
 
+const FULL_AUDIT_TIERS = new Set(["flagship", "paid", "pro", "enterprise"]);
+
 export function shouldSampleS3Audit(
   jobId: string,
   overrideHeader?: string | null,
+  tier?: string | null,
 ): boolean {
   if (overrideHeader === "1" || overrideHeader === "true") return true;
+  if (tier && FULL_AUDIT_TIERS.has(tier.toLowerCase().trim())) return true;
   if (overrideHeader === "0" || overrideHeader === "false") return false;
   const digest = crypto.createHash("sha256").update(jobId).digest();
   const bucket = digest.readUInt32BE(0) % 10;

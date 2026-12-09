@@ -230,9 +230,14 @@ export async function POST(request: NextRequest) {
     const manifest = lease.job.manifest || {};
 
     if (isS3Uri) {
+      const jobTier =
+        (typeof manifest.tier === "string" ? manifest.tier : undefined) ||
+        (typeof manifest.plan === "string" ? manifest.plan : undefined) ||
+        (lease.job.priority === "CRITICAL" ? "flagship" : undefined);
       const auditSampled = shouldSampleS3Audit(
         jobId,
         request.headers.get("x-instabox-audit-sample"),
+        jobTier,
       );
       const s3Verify = await verifyS3ObjectStream({
         s3Uri: casUri,
