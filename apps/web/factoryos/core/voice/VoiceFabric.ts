@@ -316,9 +316,17 @@ export class GeminiVoiceEngine implements IVoiceEngine {
     const startTime = Date.now();
     const { GeminiTTSProvider } = await import("./GeminiTTSProvider");
     const provider = new GeminiTTSProvider(apiKey);
+    const GEMINI_VOICES = new Set(["Puck", "Charon", "Kore", "Fenrir", "Aoede", "Zephyr", "Leda", "Orus"]);
+    const resolvedGeminiVoice = GEMINI_VOICES.has(profile.name)
+      ? profile.name
+      : profile.gender === "FEMALE"
+        ? "Kore"
+        : profile.tone === "DRAMATIC"
+          ? "Charon"
+          : "Puck";
     const result = await provider.synthesizeSpeech({
       transcript: text,
-      voice: profile.name || "Puck",
+      voice: resolvedGeminiVoice,
       style: profile.tone === "DRAMATIC" ? "DRAMATIC" : "NATURAL",
     });
 
