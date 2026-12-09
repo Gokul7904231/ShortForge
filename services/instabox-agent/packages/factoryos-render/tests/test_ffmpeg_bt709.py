@@ -49,6 +49,8 @@ def test_libx264_encode_args_include_bt709_color_metadata():
         assert flag in args, f"Missing {flag} in {args}"
         idx = args.index(flag)
         assert args[idx + 1] == val, f"Expected {flag} {val}, got {args[idx + 1]}"
+    assert "-x264-params" in args
+    assert args[args.index("-x264-params") + 1] == "colorprim=bt709:transfer=bt709:colormatrix=bt709"
 
 
 def test_ffmpeg_concatenate_scenes_uses_faststart():
