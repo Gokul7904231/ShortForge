@@ -55,7 +55,7 @@ export async function verifySession(request: NextRequest | Request): Promise<{ u
   const cleanEmail = email.toLowerCase().trim();
   
   // Fast path for bootstrap Owner (Strictly controlled via BOOTSTRAP_OWNER_EMAIL or non-production mock)
-  const bootstrapOwnerEmail = (process.env.BOOTSTRAP_OWNER_EMAIL || (process.env.NODE_ENV !== "production" ? "gokul32499@gmail.com" : "")).toLowerCase().trim();
+  const bootstrapOwnerEmail = (process.env.BOOTSTRAP_OWNER_EMAIL || "").toLowerCase().trim();
   const isDevMock = process.env.NODE_ENV !== "production" && uid === "mock_owner_uid";
   if (isDevMock || (bootstrapOwnerEmail && cleanEmail === bootstrapOwnerEmail)) {
     const adminUser: AdminUser = {
@@ -86,8 +86,9 @@ export async function verifySession(request: NextRequest | Request): Promise<{ u
       effectiveRole = sessionRole;
     } else if (sessionRole === "ADMIN" || sessionRole === "OWNER") {
       // Must be authorized owner or active admin
-      const isAllowedAdmin = cleanEmail === "gokul32499@gmail.com" || canonicalUser.role === "OWNER" || (canonicalUser.role === "ADMIN" && !isExpired);
-      effectiveRole = isAllowedAdmin ? (cleanEmail === "gokul32499@gmail.com" || canonicalUser.role === "OWNER" ? "OWNER" : "ADMIN") : "USER";
+      const isBootstrapOwner = Boolean(bootstrapOwnerEmail) && cleanEmail === bootstrapOwnerEmail;
+      const isAllowedAdmin = isBootstrapOwner || canonicalUser.role === "OWNER" || (canonicalUser.role === "ADMIN" && !isExpired);
+      effectiveRole = isAllowedAdmin ? (isBootstrapOwner || canonicalUser.role === "OWNER" ? "OWNER" : "ADMIN") : "USER";
     }
 
     adminUser = {

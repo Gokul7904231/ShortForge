@@ -73,7 +73,7 @@ export async function getAdminByUid(uid: string, email: string): Promise<AdminUs
       // Check if any OWNER exists in the collection
       const ownerQuery = await db.collection("admins").where("role", "==", "OWNER").limit(1).get();
 
-      const isBootstrapOwner = ownerQuery.empty && normalizedEmail === ALLOWED_BOOTSTRAP_OWNER_EMAIL;
+      const isBootstrapOwner = ownerQuery.empty && Boolean(ALLOWED_BOOTSTRAP_OWNER_EMAIL) && normalizedEmail === ALLOWED_BOOTSTRAP_OWNER_EMAIL;
       const newUser: AdminUser = {
         uid,
         email: normalizedEmail,
@@ -96,7 +96,7 @@ export async function getAdminByUid(uid: string, email: string): Promise<AdminUs
   let adminUser = Array.from(mockAdminsStore.values()).find((u) => u.uid === uid || u.email === normalizedEmail);
 
   if (!adminUser) {
-    const isBootstrapOwner = normalizedEmail === ALLOWED_BOOTSTRAP_OWNER_EMAIL;
+    const isBootstrapOwner = Boolean(ALLOWED_BOOTSTRAP_OWNER_EMAIL) && normalizedEmail === ALLOWED_BOOTSTRAP_OWNER_EMAIL;
     adminUser = {
       uid,
       email: normalizedEmail,

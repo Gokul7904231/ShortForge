@@ -5,8 +5,8 @@
 export const SESSION_COOKIE_NAME = "__session";
 export const DEFAULT_SESSION_DURATION_HOURS = 168; // 7 days (168 hours)
 
-export const ALLOWED_BOOTSTRAP_OWNER_EMAIL = (process.env.BOOTSTRAP_OWNER_EMAIL || "gokul32499@gmail.com").toLowerCase().trim();
-export const BOOTSTRAP_ADMIN_PASSWORD = process.env.BOOTSTRAP_ADMIN_PASSWORD || "Gokul#333";
+export const ALLOWED_BOOTSTRAP_OWNER_EMAIL = (process.env.BOOTSTRAP_OWNER_EMAIL || "").toLowerCase().trim();
+export const BOOTSTRAP_ADMIN_PASSWORD = process.env.BOOTSTRAP_ADMIN_PASSWORD || "";
 
 export const ROLE_HIERARCHY: Record<string, number> = {
   OWNER: 4,
