@@ -78,6 +78,23 @@ function enforceControlPlaneIpAllowlist(request: NextRequest): NextResponse | nu
   return null;
 }
 
+interface AsyncDispatchRecord {
+  jobId: string;
+  status: "ACCEPTED" | "RUNNING" | "COMPLETED" | "FAILED";
+  treasuryPermitId: string;
+  createdAt: string;
+  updatedAt: string;
+  receipt?: unknown;
+  artifact?: Record<string, unknown>;
+  sha256Match?: boolean;
+  edgeAudit?: Record<string, unknown> | null;
+  failovers?: number;
+  progressLog?: string[];
+  error?: string;
+}
+
+const asyncDispatchStore = new Map<string, AsyncDispatchRecord>();
+
 export async function GET(request: NextRequest) {
   try {
     const rateLimited = enforceApiRateLimit(
@@ -106,6 +123,18 @@ export async function GET(request: NextRequest) {
         },
         { status: 401 },
       );
+    }
+
+    const pollJobId = request.nextUrl.searchParams.get("jobId")?.trim();
+    if (pollJobId) {
+      const record = asyncDispatchStore.get(pollJobId);
+      if (!record) {
+        return NextResponse.json(
+          { success: false, error: `Async dispatch job '${pollJobId}' not found.` },
+          { status: 404 },
+        );
+      }
+      return NextResponse.json({ success: true, ...record });
     }
 
     const gateway = ComputeGateway.getInstance();
@@ -380,111 +409,191 @@ export async function POST(request: NextRequest) {
 
     gateway.bindTreasury(treasuryService, process.env.NODE_ENV === "production");
     const progressLog: string[] = [];
+    const isAsync =
+      body.async === true || request.nextUrl.searchParams.get("async") === "true";
 
-    let dispatchResult: Awaited<ReturnType<typeof gateway.submitJob>>;
-    try {
-      dispatchResult = await gateway.submitJob(
-        computeJob,
-        (msg) => progressLog.push(`[${new Date().toISOString()}] ${msg}`),
-        "INSTABOX",
-        permit,
-      );
-    } catch (submitErr) {
+    const executeAndSettle = async (): Promise<{ status: number; payload: Record<string, unknown> }> => {
+      let dispatchResult: Awaited<ReturnType<typeof gateway.submitJob>>;
       try {
-        await treasuryService.release(reservation.reservationId, "INSTABOX_DISPATCH_FAILED");
-      } catch (releaseErr) {
-        console.error(
-          `[InstaBox Dispatch] Treasury release failed for ${reservation.reservationId}:`,
-          releaseErr,
+        dispatchResult = await gateway.submitJob(
+          computeJob,
+          (msg) => progressLog.push(`[${new Date().toISOString()}] ${msg}`),
+          "INSTABOX",
+          permit,
         );
+      } catch (submitErr: any) {
+        try {
+          await treasuryService.release(reservation.reservationId, "INSTABOX_DISPATCH_FAILED");
+        } catch (releaseErr) {
+          console.error(
+            `[InstaBox Dispatch] Treasury release failed for ${reservation.reservationId}:`,
+            releaseErr,
+          );
+        }
+        if (/No suitable compute provider/i.test(submitErr?.message || "")) {
+          return {
+            status: 503,
+            payload: { success: false, code: "NO_PROVIDER", error: submitErr.message },
+          };
+        }
+        throw submitErr;
       }
-      throw submitErr;
-    }
 
-    const receipt = dispatchResult.receipt;
-    if (receipt.status !== "COMPLETED") {
-      try {
-        await treasuryService.release(reservation.reservationId, "INSTABOX_EXECUTION_INCOMPLETE");
-      } catch (releaseErr) {
-        console.error(
-          `[InstaBox Dispatch] Treasury release failed for ${reservation.reservationId}:`,
-          releaseErr,
-        );
+      const receipt = dispatchResult.receipt;
+      if (receipt.status !== "COMPLETED") {
+        try {
+          await treasuryService.release(reservation.reservationId, "INSTABOX_EXECUTION_INCOMPLETE");
+        } catch (releaseErr) {
+          console.error(
+            `[InstaBox Dispatch] Treasury release failed for ${reservation.reservationId}:`,
+            releaseErr,
+          );
+        }
+        breaker.recordFailure();
+        return {
+          status: 502,
+          payload: {
+            success: false,
+            receipt,
+            failovers: dispatchResult.failovers,
+            progressLog,
+            error: receipt.failureReason || "Render execution failed.",
+          },
+        };
       }
-      breaker.recordFailure();
-      return NextResponse.json(
-        {
-          success: false,
+
+      const artifactRef = receipt.outputArtifacts[0];
+      if (!artifactRef || !artifactRef.uri) {
+        return {
+          status: 500,
+          payload: {
+            success: false,
+            receipt,
+            progressLog,
+            error: "Receipt COMPLETED but no physical outputArtifact was returned.",
+          },
+        };
+      }
+
+      const cas = ContentAddressedStore.getInstance();
+      const localPhysicalPath = artifactRef.uri;
+
+      const integrity = await cas.verifyArtifactIntegrity(artifactRef);
+      const computedSha256 = integrity.actualSha256 || "";
+      if (!integrity.valid) {
+        return {
+          status: integrity.actualSha256 ? 422 : 500,
+          payload: {
+            success: false,
+            receipt,
+            error:
+              integrity.error ||
+              `Physical CAS SHA-256 digest mismatch: expected ${artifactRef.sha256}, got ${computedSha256}`,
+            computedSha256,
+            expectedSha256: artifactRef.sha256,
+          },
+        };
+      }
+
+      const edgeAudit = ((receipt as any).edgeAudit || null) as Record<string, any> | null;
+      try {
+        const consumption = computeInstaBoxRenderSettlement(receipt, reservation.reservationId);
+        await treasuryService.settle(reservation.reservationId, consumption);
+      } catch (settleErr) {
+        console.error(
+          `[InstaBox Dispatch] Treasury settle failed for ${reservation.reservationId}:`,
+          settleErr,
+        );
+        throw settleErr;
+      }
+      breaker.recordSuccess();
+
+      return {
+        status: 200,
+        payload: {
+          success: true,
+          jobId,
+          treasuryPermitId: permit.permitId,
           receipt,
+          artifact: {
+            ...artifactRef,
+            localPhysicalPath,
+            computedSha256,
+            sha256Match: true,
+          },
+          sha256Match: true,
+          edgeAudit,
           failovers: dispatchResult.failovers,
           progressLog,
-          error: receipt.failureReason || "Render execution failed.",
         },
-        { status: 502 },
-      );
-    }
+      };
+    };
 
-    const artifactRef = receipt.outputArtifacts[0];
-    if (!artifactRef || !artifactRef.uri) {
+    if (isAsync) {
+      const nowIso = new Date().toISOString();
+      asyncDispatchStore.set(jobId, {
+        jobId,
+        status: "ACCEPTED",
+        treasuryPermitId: permit.permitId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      void (async () => {
+        try {
+          const current = asyncDispatchStore.get(jobId);
+          if (current) {
+            asyncDispatchStore.set(jobId, {
+              ...current,
+              status: "RUNNING",
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          const outcome = await executeAndSettle();
+          const prev = asyncDispatchStore.get(jobId);
+          asyncDispatchStore.set(jobId, {
+            jobId,
+            status: outcome.status === 200 ? "COMPLETED" : "FAILED",
+            treasuryPermitId: permit.permitId,
+            createdAt: prev?.createdAt || nowIso,
+            updatedAt: new Date().toISOString(),
+            receipt: outcome.payload.receipt,
+            artifact: outcome.payload.artifact as Record<string, unknown> | undefined,
+            sha256Match: Boolean(outcome.payload.sha256Match),
+            edgeAudit: outcome.payload.edgeAudit as Record<string, unknown> | null | undefined,
+            failovers: outcome.payload.failovers as number | undefined,
+            progressLog,
+            error: outcome.payload.error as string | undefined,
+          });
+        } catch (bgErr: any) {
+          const prev = asyncDispatchStore.get(jobId);
+          asyncDispatchStore.set(jobId, {
+            jobId,
+            status: "FAILED",
+            treasuryPermitId: permit.permitId,
+            createdAt: prev?.createdAt || nowIso,
+            updatedAt: new Date().toISOString(),
+            progressLog,
+            error: bgErr?.message || "Async dispatch failed",
+          });
+        }
+      })();
+
       return NextResponse.json(
         {
-          success: false,
-          receipt,
-          progressLog,
-          error: "Receipt COMPLETED but no physical outputArtifact was returned.",
+          success: true,
+          async: true,
+          jobId,
+          status: "ACCEPTED",
+          treasuryPermitId: permit.permitId,
+          pollUrl: `/api/rendering/instabox/dispatch?jobId=${encodeURIComponent(jobId)}`,
         },
-        { status: 500 },
+        { status: 202 },
       );
     }
 
-    // Resolve CAS artifact & verify physical SHA-256 (local disk or S3/B2 streaming)
-    const cas = ContentAddressedStore.getInstance();
-    const localPhysicalPath = artifactRef.uri;
-
-    const integrity = await cas.verifyArtifactIntegrity(artifactRef);
-    const computedSha256 = integrity.actualSha256 || "";
-    const sha256Match = integrity.valid;
-    if (!sha256Match) {
-      return NextResponse.json(
-        {
-          success: false,
-          receipt,
-          error: integrity.error || `Physical CAS SHA-256 digest mismatch: expected ${artifactRef.sha256}, got ${computedSha256}`,
-          computedSha256,
-          expectedSha256: artifactRef.sha256,
-        },
-        { status: integrity.actualSha256 ? 422 : 500 },
-      );
-    }
-
-    const edgeAudit = ((receipt as any).edgeAudit || null) as Record<string, any> | null;
-    try {
-      const consumption = computeInstaBoxRenderSettlement(receipt, reservation.reservationId);
-      await treasuryService.settle(reservation.reservationId, consumption);
-    } catch (settleErr) {
-      console.error(
-        `[InstaBox Dispatch] Treasury settle failed for ${reservation.reservationId}:`,
-        settleErr,
-      );
-      throw settleErr;
-    }
-    breaker.recordSuccess();
-
-    return NextResponse.json({
-      success: true,
-      jobId,
-      treasuryPermitId: permit.permitId,
-      receipt,
-      artifact: {
-        ...artifactRef,
-        localPhysicalPath,
-        computedSha256,
-        sha256Match: true,
-      },
-      edgeAudit,
-      failovers: dispatchResult.failovers,
-      progressLog,
-    });
+    const syncOutcome = await executeAndSettle();
+    return NextResponse.json(syncOutcome.payload, { status: syncOutcome.status });
   } catch (err: any) {
     if (/No suitable compute provider/i.test(err?.message || "")) {
       return NextResponse.json(
