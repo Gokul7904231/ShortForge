@@ -85,6 +85,17 @@ class FFmpegBackend:
                 qp,
             ]
 
+        color_args = [
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+        ]
+
         if encoder == "libx264":
             return [
                 "-c:v",
@@ -95,6 +106,7 @@ class FFmpegBackend:
                 preset,
                 "-crf",
                 str(crf),
+                *color_args,
             ]
 
         return [
@@ -104,6 +116,7 @@ class FFmpegBackend:
             "yuv420p",
             "-preset",
             preset,
+            *color_args,
         ]
 
     def _atempo_chain(self, playback_rate: float) -> List[str]:
@@ -339,6 +352,7 @@ class FFmpegBackend:
                 "-safe", "0",
                 "-i", list_file,
                 "-c", "copy",
+                "-movflags", "+faststart",
                 output_temp_path
             ]
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
