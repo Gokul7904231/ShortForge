@@ -47,6 +47,17 @@ function decodeEdgeSessionRole(token: string): UserRole | null {
   }
 }
 
+function constantTimeEqualEdge(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
 /**
  * Extracts and verifies the role from the session cookie or internal secret key.
  */
@@ -55,7 +66,7 @@ function resolveSessionRole(
   isSecretKeyValid: boolean
 ): UserRole | null {
   if (isSecretKeyValid) {
-    return "OWNER";
+    return "ADMIN";
   }
 
   if (!sessionCookie) {
@@ -132,11 +143,14 @@ export function middleware(request: NextRequest) {
   // 3. Extract Session Cookie & API Secret Key
   const sessionCookie = request.cookies.get(SESSION_COOKIE_NAME)?.value;
   const authHeader = request.headers.get("authorization");
-  const queryKey = request.nextUrl.searchParams.get("key");
   const secretKey = process.env.INTERNAL_API_SECRET_KEY;
 
-  const isSecretKeyValid =
-    !!secretKey && (authHeader === `Bearer ${secretKey}` || authHeader === secretKey || queryKey === secretKey);
+  const providedSecret = authHeader
+    ? authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7)
+      : authHeader
+    : "";
+  const isSecretKeyValid = !!secretKey && !!providedSecret && constantTimeEqualEdge(providedSecret, secretKey);
 
   const isAuthenticated = !!sessionCookie || isSecretKeyValid;
   const sessionRole = resolveSessionRole(sessionCookie, isSecretKeyValid);

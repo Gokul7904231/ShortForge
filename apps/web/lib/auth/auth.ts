@@ -2,6 +2,7 @@
  * Server-Side Authentication & Authorization Middleware Helpers — FactoryOS v1
  */
 
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME } from "./constants";
 import { verifySessionCookieServer, getAdminByUid } from "./firebase-admin";
@@ -12,28 +13,42 @@ import { UserRepository } from "./user-repository";
 
 export { UnauthorizedError, ForbiddenError, AccountDisabledError };
 
+function constantTimeSecretMatch(provided: string, expected: string): boolean {
+  const a = crypto.createHash("sha256").update(provided).digest();
+  const b = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 /**
  * Step 1: Verify Authentication (Session Cookie or Internal Secret Key)
  */
 export async function verifySession(request: NextRequest | Request): Promise<{ user: AdminUser; isSecretKey: boolean }> {
-  // Check Internal Secret Key Header
+  // Check Internal Secret Key Header (constant-time comparison, scoped to ADMIN, never OWNER)
   const headers = request.headers;
   const authHeader = headers.get("authorization");
   const secretKey = process.env.INTERNAL_API_SECRET_KEY;
 
-  if (secretKey && (authHeader === `Bearer ${secretKey}` || authHeader === secretKey)) {
-    return {
-      user: {
-        uid: "system_internal_service",
-        email: "system@factoryos.internal",
-        role: "OWNER",
-        active: true,
-        disabled: false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-      isSecretKey: true,
-    };
+  if (secretKey && authHeader) {
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+    if (constantTimeSecretMatch(token, secretKey)) {
+      const configuredScopes = (process.env.INTERNAL_API_SERVICE_SCOPES || "internal:service")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return {
+        user: {
+          uid: "system_internal_service",
+          email: "system@factoryos.internal",
+          role: "ADMIN",
+          serviceScopes: configuredScopes,
+          active: true,
+          disabled: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        isSecretKey: true,
+      };
+    }
   }
 
   // Extract HTTP-Only Cookie
