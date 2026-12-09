@@ -18,7 +18,7 @@ export class ZAIProviderPlugin extends BaseProviderPlugin {
     author: "ShortFactory Core Team",
     description: "Provider plugin routing requests to Z.AI GLM inference engines",
     dependencies: [],
-    capabilities: ["SCRIPT"],
+    capabilities: ["SCRIPT", "CLASSIFICATION"],
   };
 
   protected apiKey = process.env.ZAI_API_KEY || "";
@@ -102,7 +102,7 @@ export class ZAIProviderPlugin extends BaseProviderPlugin {
         id: "zai/glm-4.7-flash",
         name: "GLM 4.7 Flash (Z.AI)",
         provider: "zai",
-        capabilities: ["SCRIPT"],
+        capabilities: ["SCRIPT", "CLASSIFICATION"],
         contextWindow: 128000,
         costInput: 0.0,
         costOutput: 0.0,

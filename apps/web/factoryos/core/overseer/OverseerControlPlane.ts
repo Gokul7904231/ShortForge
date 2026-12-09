@@ -56,6 +56,7 @@ import { VoiceFabric } from "../voice/VoiceFabric";
 import { RenderFabric } from "../fabric/RenderFabric";
 import type { RenderIntent, RenderArtifact } from "../contracts/RenderIntentContracts";
 import { TemplateRegistry } from "../../../lib/templates/registry/TemplateRegistry";
+import { getCompatibilityEngineContracts } from "../../../lib/core/EngineConfigurationContracts";
 import { Floor02RuntimeAdapter } from "../adapters/Floor02RuntimeAdapter";
 import { LocalRenderAdapter, type LocalRenderIntent } from "../render/LocalRenderAdapter";
 import { DecisionEngine } from "../intelligence/decision/DecisionEngine";
@@ -885,9 +886,46 @@ export class OverseerControlPlane {
           startedAt,
         });
 
-        const analystOutput = node.dependencyOutputs?.["task_f00_analyst"]?.output || scope.analystReport || sharedScope.analystReport;
+        let analystOutput = node.dependencyOutputs?.["task_f00_analyst"]?.output || scope.analystReport || sharedScope.analystReport;
+        const requiresUpstreamF00 =
+          Array.isArray(node.dependencies) && node.dependencies.includes("task_f00_analyst");
         if (!analystOutput?.passport) {
-          throw new Error("F01_UPSTREAM_RESEARCH_MISSING: Floor 01 requires F00 AnalystReport/ResearchPassport.");
+          if (requiresUpstreamF00) {
+            throw new Error("F01_UPSTREAM_RESEARCH_MISSING: Floor 01 requires F00 AnalystReport/ResearchPassport.");
+          }
+          const topic = String(
+            scope.topic ?? node.payload?.topic ?? node.payload?.command ?? "Short Video",
+          ).trim();
+          const productionSpec = scope.productionSpec as any;
+          const engineId = String(
+            scope.contentEngine ||
+              scope.engineSnapshot?.engineId ||
+              productionSpec?.engine?.engineId ||
+              "quiz",
+          ).trim();
+          const rawContract =
+            productionSpec?.engine?.contracts?.research ??
+            getCompatibilityEngineContracts(engineId).research;
+          const researchContract = rawContract ? { engineId, ...rawContract } : undefined;
+          const researchLoop = await new ResearchRuntime().executeResearchLoop(
+            {
+              missionId: missionId || "direct",
+              topic,
+              audience:
+                scope.engineSnapshot?.effectiveConfig?.audience ??
+                productionSpec?.configuration?.content?.audience,
+              methodology: "TREND_SCAN",
+              researchContract,
+              targetSourceCount: researchContract?.minSources,
+              intent:
+                researchContract?.sourcePolicy ??
+                "Floor 01 evidence acquisition for standard mission without F00.",
+            },
+            { maxIterations: 3, minVerifiedClaims: 1, minConfidence: 0.7 },
+          );
+          analystOutput = researchLoop.analystReport;
+          scope.analystReport = analystOutput;
+          sharedScope.analystReport = analystOutput;
         }
 
         const f01Request = Floor01RuntimeAdapter.fromAnalystReport(
@@ -1403,7 +1441,7 @@ export class OverseerControlPlane {
             })),
           },
           preferredCompiler: scope.preferredCompiler || "FFMPEG",
-          constraints: { hardwareAccel: true },
+          constraints: { hardwareAccel: Boolean(scope.gpuRequired) },
           overseerCommandId,
           createdAt: new Date().toISOString(),
         };
@@ -1536,7 +1574,7 @@ export class OverseerControlPlane {
             captions: [],
           },
           preferredCompiler: "FFMPEG",
-          constraints: { hardwareAccel: true },
+          constraints: { hardwareAccel: Boolean(scope.gpuRequired) },
           createdAt: new Date().toISOString(),
         };
 

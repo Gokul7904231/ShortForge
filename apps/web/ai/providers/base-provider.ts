@@ -154,6 +154,7 @@ export abstract class BaseProviderPlugin implements AIProviderPlugin {
         // Route task execution to the appropriate typed adapter
         switch (capability) {
           case "SCRIPT":
+          case "CLASSIFICATION":
             if (!this.chatAdapter) throw new Error("ChatAdapter not supported by this provider.");
             const chatRes = await this.chatAdapter.generateText(params, signal);
             result = chatRes.text;

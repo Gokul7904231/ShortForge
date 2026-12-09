@@ -28,6 +28,7 @@ class Floor01Settings(BaseSettings):
 
     similarity_warning_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
     similarity_rejection_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    allow_duplicate_topics: bool = Field(default=False)
     min_confidence_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
 
     supported_platforms: List[str] = Field(default_factory=lambda: [

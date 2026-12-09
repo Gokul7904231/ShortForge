@@ -65,7 +65,7 @@ class TopicIntelligenceWorker:
                 most_similar_topic = mem_topic
                 best_similarity_details = details
 
-        if max_similarity >= settings.similarity_rejection_threshold:
+        if not settings.allow_duplicate_topics and max_similarity >= settings.similarity_rejection_threshold:
             verdict = UniquenessVerdict.DUPLICATE_IN_MEMORY
             reason = (
                 f"Topic is duplicate of memory record: '{most_similar_topic}' "

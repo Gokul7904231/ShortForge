@@ -88,7 +88,7 @@ export class Floor01RuntimeAdapter {
     }
     if (!response.ok) {
       throw new Error(
-        "F01_SERVICE_EXECUTION_FAILED: HTTP " + response.status,
+        "F01_SERVICE_EXECUTION_FAILED: HTTP " + response.status + " " + raw.slice(0, 240),
       );
     }
 

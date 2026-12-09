@@ -26,7 +26,7 @@ export class GroqProviderPlugin extends BaseProviderPlugin {
     author: "ShortFactory Core Team",
     description: "Provider plugin routing requests to Groq ultra-low latency inference engines",
     dependencies: [],
-    capabilities: ["SCRIPT"],
+    capabilities: ["SCRIPT", "CLASSIFICATION"],
   };
 
   protected apiKey = process.env.GROQ_API_KEY || "";
@@ -92,7 +92,7 @@ export class GroqProviderPlugin extends BaseProviderPlugin {
         id: "groq/llama3-8b-8192",
         name: "Llama 3 8B (Groq)",
         provider: "groq",
-        capabilities: ["SCRIPT"],
+        capabilities: ["SCRIPT", "CLASSIFICATION"],
         contextWindow: 8192,
         costInput: 0.05, // $0.05 per 1M tokens
         costOutput: 0.10, // $0.10 per 1M tokens
@@ -106,7 +106,7 @@ export class GroqProviderPlugin extends BaseProviderPlugin {
         id: "groq/llama3-70b-8192",
         name: "Llama 3 70B (Groq)",
         provider: "groq",
-        capabilities: ["SCRIPT"],
+        capabilities: ["SCRIPT", "CLASSIFICATION"],
         contextWindow: 8192,
         costInput: 0.59,
         costOutput: 0.79,
@@ -120,7 +120,7 @@ export class GroqProviderPlugin extends BaseProviderPlugin {
         id: "groq/mixtral-8x7b-32768",
         name: "Mixtral 8x7B (Groq)",
         provider: "groq",
-        capabilities: ["SCRIPT"],
+        capabilities: ["SCRIPT", "CLASSIFICATION"],
         contextWindow: 32768,
         costInput: 0.27,
         costOutput: 0.27,

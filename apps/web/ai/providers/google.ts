@@ -26,7 +26,7 @@ export class GoogleProviderPlugin extends BaseProviderPlugin {
     author: "ShortFactory Core Team",
     description: "Provider plugin for Gemini text, vision, and Imagen generation endpoints",
     dependencies: [],
-    capabilities: ["SCRIPT", "IMAGE", "VISION", "EMBEDDING"],
+    capabilities: ["SCRIPT", "CLASSIFICATION", "IMAGE", "VISION", "EMBEDDING"],
   };
 
   protected apiKey = process.env.GEMINI_API_KEY || "";
@@ -184,7 +184,7 @@ export class GoogleProviderPlugin extends BaseProviderPlugin {
         id: "google/gemini-1.5-flash",
         name: "Gemini 1.5 Flash",
         provider: "google",
-        capabilities: ["SCRIPT", "VISION"],
+        capabilities: ["SCRIPT", "CLASSIFICATION", "VISION"],
         contextWindow: 1048576,
         costInput: 0.075, // $0.075 per 1M tokens
         costOutput: 0.30, // $0.30 per 1M tokens
@@ -198,7 +198,7 @@ export class GoogleProviderPlugin extends BaseProviderPlugin {
         id: "google/gemini-1.5-pro",
         name: "Gemini 1.5 Pro",
         provider: "google",
-        capabilities: ["SCRIPT", "VISION"],
+        capabilities: ["SCRIPT", "CLASSIFICATION", "VISION"],
         contextWindow: 2097152,
         costInput: 1.25, // $1.25 per 1M tokens
         costOutput: 5.0,  // $5.00 per 1M tokens
