@@ -165,7 +165,7 @@ class FFmpegBackend:
         if not valid_tracks:
             cmd.extend([
                 "-f", "lavfi",
-                "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
                 "-map", "0:v:0",
                 "-map", "1:a:0",
             ])
@@ -218,17 +218,18 @@ class FFmpegBackend:
                 chain.append(f"adelay={int(round(start_seconds * 1000))}:all=1")
             filters.append(",".join(chain) + f"[{label}]")
 
+        norm_chain = f"aresample=48000,apad=whole_dur={duration_seconds:.6f},atrim=0:{duration_seconds:.6f},asetpts=PTS-STARTPTS,loudnorm=I=-14:TP=-1.0:LRA=7" if duration_seconds > 0 else "aresample=48000,loudnorm=I=-14:TP=-1.0:LRA=7"
         if len(labels) == 1:
-            filter_graph = ";".join(filters)
+            filter_graph = ";".join(filters) + f";{labels[0]}{norm_chain}[aout]"
             cmd.extend([
                 "-filter_complex", filter_graph,
                 "-map", "0:v:0",
-                "-map", labels[0],
+                "-map", "[aout]",
             ])
         else:
             mix_inputs = "".join(labels)
             filter_graph = ";".join(filters)
-            filter_graph += f";{mix_inputs}amix=inputs={len(labels)}:duration=longest:dropout_transition=0[aout]"
+            filter_graph += f";{mix_inputs}amix=inputs={len(labels)}:duration=longest:dropout_transition=0,{norm_chain}[aout]"
             cmd.extend([
                 "-filter_complex", filter_graph,
                 "-map", "0:v:0",
@@ -274,8 +275,9 @@ class FFmpegBackend:
         cmd.extend(self._video_encode_args(preset=preset, crf=crf) + [
             "-c:a", "aac",
             "-b:a", "192k",
-            "-ar", "44100",
+            "-ar", "48000",
             "-ac", "2",
+            "-movflags", "+faststart",
         ])
         if duration > 0:
             cmd.extend(["-t", f"{duration:.6f}"])
@@ -321,8 +323,9 @@ class FFmpegBackend:
             "-r", str(fps),
             "-c:a", "aac",
             "-b:a", "192k",
-            "-ar", "44100",
+            "-ar", "48000",
             "-ac", "2",
+            "-movflags", "+faststart",
             "-t", f"{duration:.6f}",
             output_temp_path,
         ])
