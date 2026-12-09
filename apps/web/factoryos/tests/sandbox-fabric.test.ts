@@ -45,11 +45,12 @@ describe("sandbox fabric", () => {
     expect(result.missingKeys).toEqual(["CODESANDBOX_API_KEY"]);
   });
 
-  it("keeps the no-card default compute policy on approved sandbox providers", () => {
-    expect(DEFAULT_COMPUTE_POLICY.allowedProviders).toContain("DAYTONA");
-    expect(DEFAULT_COMPUTE_POLICY.allowedProviders).toContain("INSTAVM");
+  it("keeps the default compute policy on INSTABOX and LOCAL only", () => {
+    expect(DEFAULT_COMPUTE_POLICY.allowedProviders).toEqual(["INSTABOX", "LOCAL"]);
+    expect(DEFAULT_COMPUTE_POLICY.preferredOrder).toEqual(["INSTABOX", "LOCAL"]);
     expect(DEFAULT_COMPUTE_POLICY.allowedProviders).not.toContain("MODAL");
-    expect(DEFAULT_COMPUTE_POLICY.preferredOrder).toContain("INSTAVM");
+    expect(DEFAULT_COMPUTE_POLICY.allowedProviders).not.toContain("INSTAVM");
+    expect(DEFAULT_COMPUTE_POLICY.allowedProviders).not.toContain("DAYTONA");
   });
 
   it("keeps all hosted sandbox adapters outside production worker authority", () => {

@@ -9,7 +9,9 @@ import {
   createKaggleOAuthState,
   verifyKaggleOAuthState,
 } from "@/factoryos/core/compute/connections";
-import { sandboxRegistry } from "@/factoryos/core/compute/sandboxes";
+import { registerLegacySandboxes, sandboxRegistry } from "@/factoryos/core/compute/sandboxes";
+
+registerLegacySandboxes();
 import type { AdminUser } from "@/lib/auth/types";
 
 process.env.CREDENTIAL_ENCRYPTION_KEY =

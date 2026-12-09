@@ -79,6 +79,11 @@
 - [x] **SF-REL-01 (`async-dispatch`)**: Added `async: true` (`202 Accepted` + `GET ?jobId=...` polling) to `POST /api/rendering/instabox/dispatch` to mitigate Vercel 30s edge timeouts on cold-start wakes (`7c883e61`).
 - [x] **Disputed Audit Findings Verified as Env Artifacts**: `okf:authority` (31/31) and `quiz-draft-async.test.ts`, `classification-capability.test.ts`, `f01-conditional-f00.test.ts` (3/3 suites, 7/7 tests) pass when run with `apps/web/vitest.config.ts`.
 - [x] **Honest SLOs**: `f1000b` 1,000 zero-failure run = **99.7%** 95% lower bound (Hanley's Rule of Three: `1 - 3/1000`); wall-clock availability on sleeping free-tier backend (`19.3%` wall-clock / `99.87%` awake) != `99.9%`.
+- [x] **Legacy Routing Correctness**: `DEFAULT_COMPUTE_POLICY` restricted to `["INSTABOX", "LOCAL"]`; legacy `ComputeGateway` & `sandboxRegistry` registrations gated behind `ENABLE_LEGACY_PROVIDERS=true` (default `false`).
+
+### Milestone 6: Post-Release Legacy Provider Removal (`m-6`) — Planned
+- [ ] **CLEANUP-LEGACY-1**: Remove legacy compute provider files (`KaggleComputeProvider.ts`, `KaggleNotebookComputeProvider.ts`, `LightningComputeProvider.ts`, `PersistentWorkerComputeProvider.ts`, `HostedSandboxComputeProvider.ts`) and `sandboxes/{Daytona,InstaVM,GitHubCodespaces,CodeSandbox}Adapter.ts` after `ProviderType` union decoupling.
+- [ ] **CLEANUP-LEGACY-2**: Remove `instavm` dependency from `apps/web/package.json` and `package-lock.json`, plus legacy provider tests (`sandbox-fabric.test.ts`, `compute-connection-hub.test.ts`, `kaggle-provider-config.test.ts`, `lightning-credential-validation.test.ts`, `live-hosted-sandbox.test.ts`), MCP/service/workflow references.
 
 ---
 

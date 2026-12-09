@@ -72,24 +72,29 @@ export class ComputeGateway {
     this.pool = new ComputePool();
     this.router.bindWorkerPool(this.pool);
 
-    this.registerPoolProvider(new LocalComputeProvider(), "LOCAL");
-    this.registerPoolProvider(new KaggleNotebookComputeProvider(), "NOTEBOOK");
+    const enableLegacyProviders = process.env.ENABLE_LEGACY_PROVIDERS === "true";
 
-    // Hosted sandboxes are real workers only when their render command/output
-    // contract is configured. Unconfigured ones fail closed and never become
-    // routing candidates.
-    this.registerPoolProvider(
-      new HostedSandboxComputeProvider({
-        adapter: new DaytonaSandboxAdapter(),
-      }),
-      "SANDBOX",
-    );
-    this.registerPoolProvider(
-      new HostedSandboxComputeProvider({
-        adapter: new InstaVMSandboxAdapter(),
-      }),
-      "SANDBOX",
-    );
+    this.registerPoolProvider(new LocalComputeProvider(), "LOCAL");
+
+    if (enableLegacyProviders) {
+      this.registerPoolProvider(new KaggleNotebookComputeProvider(), "NOTEBOOK");
+
+      // Hosted sandboxes are real workers only when their render command/output
+      // contract is configured. Unconfigured ones fail closed and never become
+      // routing candidates.
+      this.registerPoolProvider(
+        new HostedSandboxComputeProvider({
+          adapter: new DaytonaSandboxAdapter(),
+        }),
+        "SANDBOX",
+      );
+      this.registerPoolProvider(
+        new HostedSandboxComputeProvider({
+          adapter: new InstaVMSandboxAdapter(),
+        }),
+        "SANDBOX",
+      );
+    }
 
     // Register genuine InstaBox fleet node providers into both ComputePool and ComputeRouter.
     // They are surface: "INSTABOX", and fail closed (BLOCKED) until real worker nodes register and heartbeat.
@@ -97,12 +102,12 @@ export class ComputeGateway {
       this.registerPoolProvider(nodeProvider, "INSTABOX");
     }
 
-    // Legacy/control-plane providers remain discoverable for existing control
-    // surfaces, but because they are not bound into the ComputePool they cannot
-    // become render candidates.
-    this.router.registerProvider(new PersistentWorkerComputeProvider());
-    this.router.registerProvider(new LightningComputeProvider());
-    this.router.registerProvider(new KaggleComputeProvider());
+    if (enableLegacyProviders) {
+      // Legacy/control-plane providers remain discoverable only when ENABLE_LEGACY_PROVIDERS=true.
+      this.router.registerProvider(new PersistentWorkerComputeProvider());
+      this.router.registerProvider(new LightningComputeProvider());
+      this.router.registerProvider(new KaggleComputeProvider());
+    }
   }
 
   public static getInstance(policy?: ComputePolicy): ComputeGateway {

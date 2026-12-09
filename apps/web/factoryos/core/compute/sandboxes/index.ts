@@ -11,15 +11,21 @@ import { GitHubCodespacesAdapter } from "./GitHubCodespacesAdapter";
 import { CodeSandboxAdapter } from "./CodeSandboxAdapter";
 import { sandboxRegistry } from "./SandboxRegistry";
 
-if (!sandboxRegistry.get("DAYTONA")) {
-  sandboxRegistry.register(new DaytonaSandboxAdapter());
+export function registerLegacySandboxes(): void {
+  if (!sandboxRegistry.get("DAYTONA")) {
+    sandboxRegistry.register(new DaytonaSandboxAdapter());
+  }
+  if (!sandboxRegistry.get("INSTAVM")) {
+    sandboxRegistry.register(new InstaVMSandboxAdapter());
+  }
+  if (!sandboxRegistry.get("GITHUB_CODESAPCES")) {
+    sandboxRegistry.register(new GitHubCodespacesAdapter());
+  }
+  if (!sandboxRegistry.get("CODESANDBOX")) {
+    sandboxRegistry.register(new CodeSandboxAdapter());
+  }
 }
-if (!sandboxRegistry.get("INSTAVM")) {
-  sandboxRegistry.register(new InstaVMSandboxAdapter());
-}
-if (!sandboxRegistry.get("GITHUB_CODESAPCES")) {
-  sandboxRegistry.register(new GitHubCodespacesAdapter());
-}
-if (!sandboxRegistry.get("CODESANDBOX")) {
-  sandboxRegistry.register(new CodeSandboxAdapter());
+
+if (process.env.ENABLE_LEGACY_PROVIDERS === "true") {
+  registerLegacySandboxes();
 }
