@@ -1441,7 +1441,7 @@ export class OverseerControlPlane {
             })),
           },
           preferredCompiler: scope.preferredCompiler || "FFMPEG",
-          constraints: { hardwareAccel: true },
+          constraints: { hardwareAccel: Boolean(scope.gpuRequired) },
           overseerCommandId,
           createdAt: new Date().toISOString(),
         };
@@ -1574,7 +1574,7 @@ export class OverseerControlPlane {
             captions: [],
           },
           preferredCompiler: "FFMPEG",
-          constraints: { hardwareAccel: true },
+          constraints: { hardwareAccel: Boolean(scope.gpuRequired) },
           createdAt: new Date().toISOString(),
         };
 
