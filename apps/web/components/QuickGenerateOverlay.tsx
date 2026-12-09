@@ -33,6 +33,7 @@ import Link from "next/link";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useOSStore } from "@/lib/os-store";
 import { useAuth } from "@/lib/auth/hooks";
+import { computeQuotaUiState } from "@/lib/quota-ui";
 import BrandIcon from "@/components/BrandIcon";
 import { mapValidationError } from "@/lib/creator/error-map";
 import { QuizOrchestrator } from "@/lib/quiz/QuizOrchestrator";
@@ -208,14 +209,13 @@ export default function QuickGenerateOverlay() {
   // Quota State
   const [quota, setQuota] = useState<{
     completed: number;
-    limit: number;
-    remaining: number;
+    limit: number | null;
+    remaining: number | null;
     isUnlimited: boolean;
     isExceeded: boolean;
   } | null>(null);
 
-  const isBasicUser = user?.role !== "ADMIN" && user?.role !== "OWNER";
-  const isQuotaExceeded = isBasicUser && quota !== null && (quota.isExceeded || quota.remaining <= 0);
+  const { isBasicUser, isQuotaExceeded, showBasicQuotaBadge } = computeQuotaUiState(user?.role, quota);
 
   // Video Rendering & Polling State
   const [rendering, setRendering] = useState(false);
@@ -847,7 +847,7 @@ export default function QuickGenerateOverlay() {
           </div>
 
           <div className="flex items-center gap-3">
-            {quota && isBasicUser && (
+            {showBasicQuotaBadge && quota && (
               <span className="text-[11px] px-2.5 py-1 rounded-full bg-black/[0.04] dark:bg-[#121E32] text-[#667085] font-mono">
                 {quota.remaining} / {quota.limit} videos left (Lifetime Basic)
               </span>
@@ -1630,7 +1630,7 @@ export default function QuickGenerateOverlay() {
                     <div>
                       <h4 className="text-xs font-bold">Lifetime Generation Quota Exhausted</h4>
                       <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 mt-0.5">
-                        You have used all {quota?.limit ?? 5} complimentary videos included in your Basic lifetime plan (Used: {quota ? quota.limit - quota.remaining : 5}/{quota?.limit ?? 5}).
+                        You have used all {quota?.limit ?? 5} complimentary videos included in your Basic lifetime plan (Used: {quota && quota.limit != null && quota.remaining != null ? quota.limit - quota.remaining : 5}/{quota?.limit ?? 5}).
                       </p>
                     </div>
                   </div>
@@ -1681,7 +1681,7 @@ export default function QuickGenerateOverlay() {
                     }`}
                   >
                     {isQuotaExceeded ? (
-                      <>Quota Exceeded ({quota ? quota.limit - quota.remaining : 5}/{quota?.limit ?? 5})</>
+                      <>Quota Exceeded ({quota && quota.limit != null && quota.remaining != null ? quota.limit - quota.remaining : 5}/{quota?.limit ?? 5})</>
                     ) : (
                       <><Play className="w-3.5 h-3.5 fill-current" /> Render Video &rarr;</>
                     )}
