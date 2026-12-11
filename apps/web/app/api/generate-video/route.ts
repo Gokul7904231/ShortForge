@@ -3,7 +3,8 @@ import { z } from "zod";
 import crypto from "crypto";
 
 import { saveJobManifest } from "@/lib/jobs-history";
-import { validateContent } from "@/lib/content-pipeline";
+import { enqueueMission } from "@/lib/mission-queue";
+import { handOffMission } from "@/lib/generate-video-mission";
 import { EngineRegistry } from "@/lib/core/EngineRegistry";
 import { compileProductionSpec } from "@/factoryos/core/engines/ProductionSpecCompiler";
 import { EngineJobSnapshot } from "@/lib/core/EngineContracts";
@@ -69,67 +70,7 @@ const GenerateVideoRequestSchema = z.object({
   durationSeconds: z.number().optional(),
 });
 
-function mapQuizErrorToCode(errors: string[]): string {
-  const msg = errors.join(" ").toLowerCase();
-  if (msg.includes("missing hook")) return "HOOK_MISSING";
-  if (msg.includes("hook score")) return "HOOK_SCORE_LOW";
-  if (msg.includes("scene quality")) return "SCENE_QUALITY_LOW";
-  if (msg.includes("hashtags")) return "HASHTAGS_INVALID";
-  if (msg.includes("title too generic") || msg.includes("generic title")) return "TITLE_GENERIC";
-  if (msg.includes("duplicate") && msg.includes("topic")) return "TOPIC_DUPLICATE";
-  if (msg.includes("duplicate question")) return "QUESTION_DUPLICATE";
-  if (msg.includes("thumbnail")) return "THUMBNAIL_NOT_READY";
-  return "QUESTION_INVALID";
-}
 
-function validateQuizContent(quiz: { hook?: string; questions?: any[] }) {
-  const errors: string[] = [];
-  if (!quiz.hook) errors.push("Missing hook");
-  if (!Array.isArray(quiz.questions) || quiz.questions.length === 0) {
-    errors.push(`Quiz must contain at least 1 question, got ${quiz.questions?.length ?? 0}`);
-  } else {
-    const seen = new Set<string>();
-    const expectedLength = quiz.questions.length;
-    for (let i = 0; i < expectedLength; i++) {
-      const q = quiz.questions[i];
-      const num = i + 1;
-      if (!q.question || typeof q.question !== "string" || q.question.trim().length === 0) {
-        errors.push(`Question ${num} text is missing or invalid`);
-        continue;
-      }
-      if (!Array.isArray(q.options) || q.options.length < 2) {
-        errors.push(`Question ${num} must have at least 2 options`);
-      } else {
-        const hasAnswerIndex = typeof q.answerIndex === "number" && q.answerIndex >= 0 && q.answerIndex < q.options.length;
-        const hasAnswer = typeof q.answer === "string" && q.answer.trim().length > 0;
-
-        if (!hasAnswer && !hasAnswerIndex) {
-          errors.push(`Question ${num} is missing a valid answer or answerIndex`);
-        } else if (hasAnswer && !hasAnswerIndex && !q.options.includes(q.answer)) {
-          errors.push(`Question ${num} answer "${q.answer}" must match one of the options`);
-        }
-      }
-
-      if (expectedLength === 10) {
-        const diff = String(q.difficulty ?? "").toLowerCase();
-        if (i >= 0 && i <= 2 && diff !== "easy") {
-          errors.push(`Question ${num} difficulty must be 'easy', got '${diff}'`);
-        } else if (i >= 3 && i <= 5 && diff !== "medium") {
-          errors.push(`Question ${num} difficulty must be 'medium', got '${diff}'`);
-        } else if (i >= 6 && i <= 9 && diff !== "hard") {
-          errors.push(`Question ${num} difficulty must be 'hard', got '${diff}'`);
-        }
-      }
-
-      const qText = q.question.trim().toLowerCase();
-      if (seen.has(qText)) {
-        errors.push(`Duplicate question detected: "${q.question}"`);
-      }
-      seen.add(qText);
-    }
-  }
-  return { approved: errors.length === 0, errors, code: errors.length ? mapQuizErrorToCode(errors) : undefined as string | undefined };
-}
 
 import { verifySession, verifyWritePermission } from "../../../lib/auth/auth";
 import { extractDeviceContext } from "../../../lib/fingerprint/server";
@@ -401,17 +342,6 @@ export async function POST(req: Request) {
       productionSpec.configuration.media.durationSeconds ?? 45
     );
 
-    let finalPayload: any = null;
-
-    const targetWorkerPool = process.env.DEFAULT_RENDER_WORKER_POOL || (tier === "ADMIN" ? "github-actions" : "basic-fastapi");
-
-    // Clamp duration to YouTube Shorts range (30–178 s; hard guard at 178 s)
-    const rawDuration = configuredDuration;
-    const durationSeconds = Math.min(
-      178,
-      Math.max(30, Number.isFinite(rawDuration) ? rawDuration : 45)
-    );
-
     const isQuizContent =
       parsed.data.contentType === "QUIZ_SHORTS" ||
       parsed.data.engineId === "quiz" ||
@@ -419,166 +349,51 @@ export async function POST(req: Request) {
       parsed.data.formatFamily === "quiz" ||
       (Array.isArray(parsed.data.questions) && parsed.data.questions.length > 0);
 
-    if (isQuizContent) {
-      let quizHook = parsed.data.hook ?? "";
-      let quizQuestions = parsed.data.questions ?? [];
-      let quizTitle = parsed.data.title ?? "";
-      let quizDescription = parsed.data.description ?? "";
-      let quizHashtags = parsed.data.hashtags ?? [];
+    const targetWorkerPool =
+      process.env.DEFAULT_RENDER_WORKER_POOL || (tier === "ADMIN" ? "github-actions" : "basic-fastapi");
+    const rawDuration = configuredDuration;
+    const durationSeconds = Math.min(
+      178,
+      Math.max(30, Number.isFinite(rawDuration) ? rawDuration : 45),
+    );
 
-      if (!quizHook || quizQuestions.length === 0) {
-        const { scriptAgent } = await import("../../../agents/script-agent");
-        const draft = await scriptAgent({
-          topic: parsed.data.topic,
-          durationSeconds,
-          style: parsed.data.style,
-          contentType: "QUIZ_SHORTS",
-          treasuryContext: treasuryModelContext,
-        });
-        quizHook = draft?.hook ?? "";
-        quizQuestions = draft?.questions ?? [];
-        quizTitle = draft?.title ?? parsed.data.title ?? "";
-        quizDescription = draft?.description ?? parsed.data.description ?? "";
-        quizHashtags = draft?.hashtags ?? parsed.data.hashtags ?? [];
-      }
-
-      const validate = validateQuizContent({
-        hook: quizHook,
-        questions: quizQuestions,
-      });
-      if (!validate.approved) {
-        await releaseGenerationAdmission();
-        return NextResponse.json(
-          { error: "Content rejected", details: validate, code: (validate as any).code ?? "VALIDATION_FAILED" },
-          { status: 422 }
-        );
-      }
-
-      finalPayload = {
-        userId,
-        tier,
-        topic: parsed.data.topic,
-        style: parsed.data.style ?? "",
-        script: quizHook,
-        scenes: [],
-        contentType: "QUIZ_SHORTS",
-        quizData: {
-          hook: quizHook,
-          questions: quizQuestions,
-          title: quizTitle,
-          description: quizDescription,
-          hashtags: quizHashtags,
-        },
-        renderProfile:
-          parsed.data.renderProfile ||
-          engineDef.generationConfig.renderProfile ||
-          "FAST_QUIZ",
-        durationSeconds,
-        platforms: Array.isArray(productionSpec.configuration.delivery.platforms)
-          ? productionSpec.configuration.delivery.platforms
-          : [],
-        productionSpec,
-        status: "queued",
-        createdAt: new Date().toISOString(),
-        deviceFingerprint: deviceContext.fingerprint,
-        clientIp: deviceContext.ipAddress,
-        renderDurationSeconds: 0,
-        videoSizeMb: 0.0,
-      };
-    } else {
-      let scenes = parsed.data.scenes ?? [];
-      let script = parsed.data.script ?? "";
-
-      if (scenes.length === 0) {
-        const { scriptAgent } = await import("../../../agents/script-agent");
-        const draft = await scriptAgent({
-          topic: parsed.data.topic,
-          durationSeconds,
-          style: parsed.data.style,
-          treasuryContext: treasuryModelContext,
-        });
-        scenes = draft?.scenes?.map((s: any) => ({
-          contactText: s.contactText,
-          imagePrompt: s.imagePrompt,
-        })) ?? [];
-        script = draft?.scenes?.map((s: any) => s.contactText).join("\n") ?? "";
-      }
-
-      const hookFromScenes = (() => {
-        const lines = String(script).split("\n").map((l) => l.trim());
-        return lines.find((l) => l.length > 0) ?? "";
-      })();
-
-      const validate = await validateContent({
-        topic: parsed.data.topic,
-        script: script,
-        hook: hookFromScenes,
-        scenes: scenes.map((s: any) => ({ text: s.text ?? s.contactText ?? "", imagePrompt: s.imagePrompt ?? "" })),
-        hashtags: [],
-        treasuryContext: treasuryModelContext,
-      }).catch((e) => ({
-        approved: false,
-        score: 0,
-        errors: [e?.message ?? "Validation failed"],
-        warnings: [],
-      }));
-
-      let finalScript = script;
-      let finalScenes = scenes;
-
-      if (!validate.approved) {
-        const { autoRefinePipeline } = await import("../../../lib/auto-refine-pipeline");
-        const refined = await autoRefinePipeline({
-          topic: parsed.data.topic,
-          style: parsed.data.style,
-          hook: hookFromScenes,
-          script: script,
-          scenes: scenes.map((s: any) => ({
-            id: s.id,
-            text: s.text ?? s.contactText ?? "",
-            imagePrompt: s.imagePrompt ?? "",
-          })),
-          provider: undefined,
-          treasuryContext: treasuryModelContext,
-        });
-
-        if (!refined.approved) {
-          console.warn("[generate-video] Content auto-refine did not meet strict approval thresholds, proceeding with best-effort refined content:", refined.errors);
-        }
-
-        finalScript = refined.script;
-        finalScenes = refined.scenes.map((s: any) => ({
-          contactText: s.text,
-          imagePrompt: s.imagePrompt,
-        }));
-      }
-
-      finalPayload = {
-        userId,
-        tier,
-        targetWorkerPool,
-        topic: parsed.data.topic,
-        style: parsed.data.style ?? "",
-        script: finalScript,
-        scenes: finalScenes,
-        contentType: parsed.data.contentType || "MOTIVATIONAL",
-        renderProfile:
-          parsed.data.renderProfile ||
-          engineDef.generationConfig.renderProfile ||
-          "STANDARD_SHORTS",
-        durationSeconds,
-        platforms: Array.isArray(productionSpec.configuration.delivery.platforms)
-          ? productionSpec.configuration.delivery.platforms
-          : [],
-        productionSpec,
-        status: "queued",
-        createdAt: new Date().toISOString(),
-        deviceFingerprint: deviceContext.fingerprint,
-        clientIp: deviceContext.ipAddress,
-        renderDurationSeconds: 0,
-        videoSizeMb: 0.0,
-      };
-    }
+    // Admission only. Content generation, refinement and the F01-F07 DAG run on
+    // the orchestrator inside the mission, never inside this request.
+    const finalPayload: any = {
+      userId,
+      tier,
+      targetWorkerPool,
+      topic: parsed.data.topic,
+      style: parsed.data.style ?? "",
+      script: parsed.data.script ?? "",
+      scenes: parsed.data.scenes ?? [],
+      contentType: isQuizContent ? "QUIZ_SHORTS" : parsed.data.contentType || "MOTIVATIONAL",
+      quizData: isQuizContent
+        ? {
+            hook: parsed.data.hook ?? "",
+            questions: parsed.data.questions ?? [],
+            title: parsed.data.title ?? parsed.data.topic,
+            description: parsed.data.description ?? "",
+            hashtags: parsed.data.hashtags ?? [],
+          }
+        : undefined,
+      renderProfile:
+        parsed.data.renderProfile ||
+        engineDef.generationConfig.renderProfile ||
+        (isQuizContent ? "FAST_QUIZ" : "STANDARD_SHORTS"),
+      durationSeconds,
+      platforms: Array.isArray(productionSpec.configuration.delivery.platforms)
+        ? productionSpec.configuration.delivery.platforms
+        : [],
+      productionSpec,
+      status: "queued",
+      progress: 0,
+      createdAt: new Date().toISOString(),
+      deviceFingerprint: deviceContext.fingerprint,
+      clientIp: deviceContext.ipAddress,
+      renderDurationSeconds: 0,
+      videoSizeMb: 0.0,
+    };
 
     // Advance per-country rotation for BASIC geo hardcoded sets (best-effort — never blocks render)
     // Only advances when the draft was actually served from the hardcoded set (source === "hardcoded")
@@ -642,78 +457,33 @@ export async function POST(req: Request) {
     // Initialize document in Firestore as single source of truth
     await saveJobManifest(jobId, finalPayload);
 
-    if (executionAuthority === "factoryos") {
-      // 🔒 Primary Authoritative FactoryOS Control Plane Execution Path
-      if (!controller) {
-        throw new Error("[generate-video] FactoryOS controller was not initialized");
-      }
-
-      const missionParams = {
-        missionId,
-        goal: `Generate Video: ${parsed.data.topic}`,
-        objective: `Execute 6-Floor DAG for Job ${jobId}`,
-        owner: userId,
-        scope: {
-          jobId,
-          missionId,
-          executionToken,
-          tier,
-          userId,
-          topic: parsed.data.topic,
-          style: parsed.data.style,
-          templateId: parsed.data.templateId,
-          templateVersion: parsed.data.templateVersion,
-          contentEngine: parsed.data.contentEngine,
-          formatFamily: parsed.data.formatFamily,
-          userInputs: parsed.data.userInputs,
-          productionSpec,
-          renderProfile: finalPayload.renderProfile,
-          contentType: finalPayload.contentType,
-          quizData: finalPayload.quizData,
-          script: finalPayload.script,
-          scenes: finalPayload.scenes,
-          engineSnapshot,
-          overseerCommandId: preparedEconomicCommand?.overseerCommandId,
-          treasuryQuotaReservationId:
-            treasuryQuotaReservation?.reservation?.reservationId,
-        },
-      };
-
-      // Async contract: the DAG takes minutes, so the response must not wait for
-      // it. The mission runs in the background and the client polls
-      // /api/job-status, which now reports real per-floor progress.
-      void controller
-        .startMission(missionParams, preparedEconomicCommand)
-        .catch(async (missionErr: any) => {
-          await saveJobManifest(jobId, {
-            status: "failed",
-            error: missionErr?.message ?? "Mission dispatch failed",
-          }).catch(() => {});
-          await releaseGenerationAdmission().catch(() => {});
-        });
-
+    // FactoryOS is the sole execution authority: admission reserves quota and
+    // persists the job, then hands the mission to the orchestrator. The client
+    // polls /api/job-status, which reads the manifest the orchestrator updates.
+    await enqueueMission({ jobId, missionId });
+    const handOff = await handOffMission(jobId);
+    if (!handOff.ok) {
+      const reason = `Orchestrator hand-off failed: ${handOff.reason}`;
+      await saveJobManifest(jobId, { status: "failed", error: reason });
+      await releaseGenerationAdmission().catch(() => {});
       return NextResponse.json(
-        {
-          jobId,
-          videoId: jobId,
-          missionId,
-          status: "queued",
-          authority: "factoryos",
-        },
-        { status: 202 },
+        { error: reason, jobId, code: "ORCHESTRATOR_UNREACHABLE" },
+        { status: 503 },
       );
     }
-    // FactoryOS is the sole production execution authority.
-    // Legacy external render-plane dispatch is intentionally removed.
-    const authorityError =
-      `Unsupported execution authority "${executionAuthority}". Production generation must use FactoryOS.`;
-    await releaseGenerationAdmission();
-    await saveJobManifest(jobId, {
-      ...finalPayload,
-      status: "failed",
-      error: authorityError,
-    });
-    return NextResponse.json({ error: authorityError, jobId }, { status: 409 });;
+
+    return NextResponse.json(
+      {
+        jobId,
+        videoId: jobId,
+        missionId,
+        status: "queued",
+        authority: "factoryos",
+        execution: handOff.mode,
+      },
+      { status: 202 },
+    );
+
   } catch (err: any) {
     if (userId && jobId) {
       try {
