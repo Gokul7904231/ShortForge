@@ -4,6 +4,8 @@ name: box1-build
 # 6.8 GB RSS and the webpack path exhausts a 5 GB heap. This job builds on a
 # full-size runner and uploads `.next`; the orchestrator unpacks it and restarts.
 on:
+  push:
+    branches: [feat/flagship-999]
   workflow_dispatch:
 
 jobs:
