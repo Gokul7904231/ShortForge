@@ -594,6 +594,25 @@ export class OverseerControlPlane {
       } catch (err: any) {
         console.warn(`[OverseerControlPlane] Failed to record DAG failure manifest: ${err?.message}`);
       }
+
+      // A failed mission must not keep the user's generation slot held. F07
+      // releases on its own rejection paths; every earlier failure (F01-F06)
+      // used to leak the reservation and permanently exhaust the lifetime quota.
+      try {
+        const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
+        const scope = (mission?.scope || {}) as Record<string, any>;
+        const quotaReservationId = scope.treasuryQuotaReservationId as string | undefined;
+        if (quotaReservationId && this.treasuryService && scope.userId) {
+          await new TreasuryQuotaAdmission(this.treasuryService).releaseGenerationSlot(
+            quotaReservationId,
+            String(scope.userId),
+            String(scope.tier || "BASIC"),
+            String(scope.jobId || ""),
+          );
+        }
+      } catch (err: any) {
+        console.warn(`[OverseerControlPlane] Failed to release generation slot for failed DAG: ${err?.message}`);
+      }
     }
 
     // Complete mission upon successful DAG execution
