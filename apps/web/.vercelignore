@@ -1,0 +1,11 @@
+# Local build output and runtime data are not part of the deployment source.
+# This file lives in the project root directory (Vercel Root Directory = apps/web);
+# the repo-root .vercelignore is not read for this project.
+.next/
+.open-next/
+node_modules/
+data/
+.factoryos/
+.factoryos_render_cache/
+scratch/
+.env*.local
