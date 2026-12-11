@@ -35,4 +35,5 @@ jobs:
         with:
           name: web-next
           path: apps/web/.next
+          include-hidden-files: true
           retention-days: 3
