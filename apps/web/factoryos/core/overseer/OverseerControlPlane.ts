@@ -560,7 +560,7 @@ export class OverseerControlPlane {
       // The client polls /api/job-status; the DAG node count is the only honest
       // progress source (per-floor mission counters miss F06/F07).
       onProgress: (completed, total) => {
-        if (!progressJobId || total <= 0) return;
+        if (!progressJobId || total <= 0 || completed <= 0) return;
         const percent = Math.round((completed / total) * 100);
         void import("../../../lib/jobs-history")
           .then(({ saveJobManifest }) =>
