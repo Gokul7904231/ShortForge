@@ -205,23 +205,8 @@ export async function POST(req: Request) {
       );
     }
 
-    controller =
-      (global as any).__factoryOSController as
-        | AutonomousFactoryController
-        | undefined;
-
-    if (!controller) {
-      const { AutonomousFactoryController } =
-        await import("../../../factoryos/core/controller/AutonomousFactoryController");
-      const mongoUri = process.env.FACTORYOS_MONGO_URI || process.env.MONGODB_URI;
-      controller = new AutonomousFactoryController({
-        storageType: mongoUri ? (production ? "mongo" : "memory") : "memory",
-        mongoUri: mongoUri || undefined,
-        strictPersistence: false,
-      });
-      await controller.boot();
-      (global as any).__factoryOSController = controller;
-    }
+    const { getFactoryOSController } = await import("@/lib/overseer/factoryos-runtime");
+    controller = await getFactoryOSController();
 
     if (!controller.overseer) {
       throw new Error("[generate-video] Overseer control plane is unavailable");
@@ -694,15 +679,29 @@ export async function POST(req: Request) {
         },
       };
 
-      await controller.startMission(missionParams, preparedEconomicCommand);
+      // Async contract: the DAG takes minutes, so the response must not wait for
+      // it. The mission runs in the background and the client polls
+      // /api/job-status, which now reports real per-floor progress.
+      void controller
+        .startMission(missionParams, preparedEconomicCommand)
+        .catch(async (missionErr: any) => {
+          await saveJobManifest(jobId, {
+            status: "failed",
+            error: missionErr?.message ?? "Mission dispatch failed",
+          }).catch(() => {});
+          await releaseGenerationAdmission().catch(() => {});
+        });
 
-      return NextResponse.json({
-        jobId,
-        videoId: jobId,
-        missionId,
-        status: "queued",
-        authority: "factoryos",
-      });
+      return NextResponse.json(
+        {
+          jobId,
+          videoId: jobId,
+          missionId,
+          status: "queued",
+          authority: "factoryos",
+        },
+        { status: 202 },
+      );
     }
     // FactoryOS is the sole production execution authority.
     // Legacy external render-plane dispatch is intentionally removed.

@@ -745,6 +745,21 @@ export class MissionManager {
       }
     }
 
+    // The client polls /api/job-status, which reads the job manifest. Without
+    // this write the manifest carries no progress and the UI can only show an
+    // indeterminate bar for the whole DAG.
+    const scopeJobId = (updated.scope as Record<string, any> | undefined)?.jobId;
+    if (scopeJobId) {
+      try {
+        const { saveJobManifest } = await import("../../../lib/jobs-history");
+        await saveJobManifest(String(scopeJobId), {
+          progress: updated.progress.percentComplete,
+        } as any);
+      } catch {
+        // Progress reporting must never fail a mission.
+      }
+    }
+
     this.activeMissions.set(missionId, updated);
     return structuredClone(updated);
   }

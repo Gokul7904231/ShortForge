@@ -10,6 +10,7 @@ export interface VideoJob {
   localVideoPath?: string | null;
   cloudinaryPublicId: string | null;
   status: "queued" | "processing" | "completed" | "failed" | "purged";
+  progress?: number;
   createdAt: any;
   renderDurationSeconds: number;
   videoSizeMb: number;
