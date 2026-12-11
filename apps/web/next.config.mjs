@@ -1,3 +1,8 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
@@ -12,7 +17,7 @@ const nextConfig = {
       fallback: [],
     };
   },
-  reactCompiler: true,
+  reactCompiler: process.env.NODE_ENV === 'production',
   typescript: {
     // Separate type-checking from Next.js build for Render Free 512MB RAM compatibility
     ignoreBuildErrors: true,
@@ -23,12 +28,30 @@ const nextConfig = {
     maxInactiveAge: 60 * 1000,
     pagesBufferLength: 5,
   },
-  serverExternalPackages: ['sqlite3', 'better-sqlite3', '@xenova/transformers'],
+  serverExternalPackages: [
+    'sqlite3',
+    'better-sqlite3',
+    '@xenova/transformers',
+    '@daytona/sdk',
+    'firebase-admin',
+    'googleapis',
+    'mongodb',
+    'bson',
+    'cloudinary',
+    'nodemailer',
+    'sharp',
+    'esbuild',
+  ],
   experimental: {
-    optimizePackageImports: ['lucide-react'],
+    optimizePackageImports: [
+      'lucide-react',
+      'framer-motion',
+      'recharts',
+      '@tanstack/react-query',
+    ],
   },
   turbopack: {
-    root: '.',
+    root: __dirname,
   },
   outputFileTracingIncludes: {
     '*': [
