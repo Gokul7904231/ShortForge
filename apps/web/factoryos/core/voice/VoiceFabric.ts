@@ -38,7 +38,7 @@ export interface VoiceProfile {
   readonly pitch: number;   // -1.0 to 1.0
   readonly speed: number;   // 0.5 to 2.0
   readonly tone: "DRAMATIC" | "ENERGETIC" | "CALM" | "CURIOUS" | "AUTHORITATIVE";
-  readonly preferredEngine?: "GEMINI" | "ELEVENLABS" | "EDGE" | "IBM_TTS" | "AUDEXUM" | "SYSTEM";
+  readonly preferredEngine?: "GEMINI" | "ELEVENLABS" | "EDGE" | "IBM_TTS" | "AUDEXUM" | "KOKORO" | "SYSTEM";
 }
 
 export type VoicePreflightStatus = "NOT_CONFIGURED" | "CONFIGURED" | "READY" | "UNAVAILABLE";
@@ -485,6 +485,91 @@ export class EdgeVoiceEngine implements IVoiceEngine {
       providerRequestId: undefined,
       synthesisLatencyMs: latency,
     });
+  }
+}
+
+/**
+ * Kokoro-82M served locally by services/rendering-engine/tts_api.py.
+ * Local model inference, so F04 voice is independent of hosted TTS quotas.
+ */
+export class KokoroVoiceEngine implements IVoiceEngine {
+  readonly id = "KOKORO";
+  readonly name = "Kokoro-82M local ONNX TTS";
+  readonly isProductionReady = true;
+  readonly isPrimaryRoutable = true;
+  readonly isEmergencyFallback = false;
+
+  private baseUrl(): string | undefined {
+    const raw = process.env.KOKORO_TTS_URL?.trim();
+    return raw ? raw.replace(/\/+$/, "") : undefined;
+  }
+
+  getCredentialState(): CredentialState {
+    return this.baseUrl() ? "PRESENT" : "MISSING";
+  }
+
+  async isAvailable(): Promise<boolean> {
+    const base = this.baseUrl();
+    if (!base) return false;
+    try {
+      const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async synthesize(text: string, profile: VoiceProfile, outputDir?: string): Promise<VoiceArtifact> {
+    const base = this.baseUrl();
+    if (!base) {
+      throw new Error(
+        "[KokoroVoiceEngine] LIVE_PROVIDER_REQUIRED: KOKORO_TTS_URL is not configured (Kokoro service not running)."
+      );
+    }
+
+    const startTime = Date.now();
+    const voice =
+      profile.gender === "FEMALE" ? "af_heart" : profile.tone === "DRAMATIC" ? "am_michael" : "am_puck";
+    const speed = Math.min(3, Math.max(0.5, profile.speed || 1));
+
+    let payload: any;
+    try {
+      const res = await fetch(`${base}/synthesize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, voice, lang: "en-us", speed }),
+        signal: AbortSignal.timeout(180_000),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      }
+      payload = await res.json();
+    } catch (err: any) {
+      throw new Error(`[KokoroVoiceEngine] KOKORO_TTS_FAILED: ${err.message}`);
+    }
+
+    const wavB64 = payload?.wav_b64;
+    if (typeof wavB64 !== "string" || wavB64.length === 0) {
+      throw new Error("[KokoroVoiceEngine] KOKORO_TTS_FAILED: response carried no wav_b64 payload");
+    }
+    const audioBuffer = Buffer.from(wavB64, "base64");
+    if (audioBuffer.toString("ascii", 0, 4) !== "RIFF") {
+      throw new Error("[KokoroVoiceEngine] KOKORO_TTS_FAILED: decoded payload is not a RIFF/WAVE container");
+    }
+
+    const dir = outputDir || path.join(process.cwd(), "data", "audio");
+    return verifyAndPublishAudioArtifact(
+      audioBuffer,
+      dir,
+      `voice_kokoro_${randomUUID().substring(0, 8)}`,
+      {
+        provider: "KOKORO",
+        expectedFormat: "wav",
+        qualityClass: "PRIMARY",
+        providerRequestId: typeof payload?.cacheKey === "string" ? payload.cacheKey : undefined,
+        synthesisLatencyMs: Date.now() - startTime,
+      }
+    );
   }
 }
 
@@ -1088,6 +1173,7 @@ export class VoiceFabric {
     this.engines.set("EDGE", new EdgeVoiceEngine());
     this.engines.set("IBM_TTS", new IBMWatsonTTSVoiceEngine());
     this.engines.set("AUDEXUM", new AudexumTTSVoiceEngine());
+    this.engines.set("KOKORO", new KokoroVoiceEngine());
     this.engines.set("SYSTEM", new SystemVoiceEngine());
     this.engines.set("SILENT_WAV_FALLBACK", new SilentWavVoiceEngine());
 
@@ -1354,6 +1440,9 @@ export class VoiceFabric {
   }
 
   private registerDefaultProfiles(): void {
+    // A configured local Kokoro service takes precedence so narration does not
+    // depend on hosted TTS quotas (KOKORO_TTS_URL is opt-in per deployment).
+    const preferredEngine = process.env.KOKORO_TTS_URL?.trim() ? "KOKORO" : "GEMINI";
     this.registerProfile({
       profileId: "profile_narrator_dramatic",
       name: "Deep Dramatic Narrator",
@@ -1362,7 +1451,7 @@ export class VoiceFabric {
       pitch: -0.2,
       speed: 1.05,
       tone: "DRAMATIC",
-      preferredEngine: "GEMINI",
+      preferredEngine,
     });
 
     this.registerProfile({
@@ -1373,7 +1462,7 @@ export class VoiceFabric {
       pitch: 0.1,
       speed: 1.15,
       tone: "CURIOUS",
-      preferredEngine: "GEMINI",
+      preferredEngine,
     });
   }
 }
