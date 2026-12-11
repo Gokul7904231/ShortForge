@@ -45,6 +45,12 @@ export interface RenderTreasuryContext {
   readonly scopeDigest: string;
   readonly priority?: TreasuryPriority;
   readonly idempotencyKey?: string;
+  /**
+   * Disambiguates retries of the same render. Without it a reservation released
+   * by a failed attempt finalizes the command id, and every later attempt is
+   * rejected with "idempotency key is already finalized".
+   */
+  readonly attemptKey?: string;
 }
 
 export interface RenderPreviewResult {
@@ -284,8 +290,11 @@ export class RenderFabric {
         throw new Error("[RenderFabric] Treasury command identity does not match RenderIntent.overseerCommandId");
       }
 
+      const attemptSuffix = options.treasury.attemptKey
+        ? `:${options.treasury.attemptKey}`
+        : "";
       const reservation = await options.treasury.service.reserve({
-        commandId: `treasury_render_${intent.jobId}`,
+        commandId: `treasury_render_${intent.jobId}${attemptSuffix}`,
         overseerCommandId: options.treasury.overseerCommandId,
         issuer: { authority: "OVERSEER", issuerId: options.treasury.overseerCommandId },
         accountId: options.treasury.accountId,
@@ -307,7 +316,9 @@ export class RenderFabric {
         expiresAt: new Date(
           Date.now() + Math.max(60_000, options.treasury.budgetEnvelope.maxDurationMs ?? computeJob.timeoutMs),
         ).toISOString(),
-        idempotencyKey: options.treasury.idempotencyKey ?? `render:${intent.missionId}:${intent.jobId}`,
+        idempotencyKey:
+          options.treasury.idempotencyKey ??
+          `render:${intent.missionId}:${intent.jobId}${attemptSuffix}`,
         scopeDigest: options.treasury.scopeDigest,
       });
       treasuryReservationId = reservation.reservation.reservationId;

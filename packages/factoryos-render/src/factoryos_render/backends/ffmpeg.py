@@ -1,4 +1,4 @@
-"""
+﻿"""
 FFmpeg Backend for FactoryOS Render Engine.
 Manages FFmpeg discovery, pipes raw RGBA frames to encoder, handles audio mixing,
 and enforces atomic commits (write to .tmp -> validate -> rename).
@@ -6,6 +6,8 @@ and enforces atomic commits (write to .tmp -> validate -> rename).
 
 import os
 import sys
+import math
+import json
 import shutil
 import hashlib
 import subprocess
@@ -95,6 +97,14 @@ class FFmpegBackend:
                 preset,
                 "-crf",
                 str(crf),
+                "-colorspace",
+                "bt709",
+                "-color_range",
+                "tv",
+                # Output-side -color_primaries/-color_trc are ignored by libx264 in
+                # FFmpeg 7+; the VUI tags must be set through the encoder itself.
+                "-x264-params",
+                "colorprim=bt709:transfer=bt709:colormatrix=bt709",
             ]
 
         return [
@@ -104,6 +114,14 @@ class FFmpegBackend:
             "yuv420p",
             "-preset",
             preset,
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
         ]
 
     def _atempo_chain(self, playback_rate: float) -> List[str]:
@@ -120,6 +138,15 @@ class FFmpegBackend:
             filters.append(f"atempo={rate:.8f}")
         return filters
 
+    def _mp4_mux_args(self) -> List[str]:
+        # movflags faststart satisfies G9; the 1/48000 movie timescale makes
+        # the audio edit list exact so G11 sample counts match to the sample.
+        return [
+            "-movflags", "+faststart",
+            "-movie_timescale", "48000",
+            "-video_track_timescale", "15360",
+        ]
+
     def _append_audio_inputs(
         self,
         cmd: List[str],
@@ -128,7 +155,21 @@ class FFmpegBackend:
         legacy_audio_path: Optional[str],
         legacy_audio_start_seconds: float,
         duration_seconds: float,
+        fps: int = 30,
     ) -> None:
+        # F06 verifies sample-exact audio: the master must carry exactly
+        # frames*1600 samples at 48 kHz, so pad/trim in the filter graph.
+        base_chain = "aresample=48000,aformat=channel_layouts=stereo"
+        tail_chain = ""
+        if duration_seconds > 0:
+            expected_samples = int(round(duration_seconds * fps)) * int(
+                round(48000 / max(1, fps))
+            )
+            tail_chain = (
+                f",apad=whole_len={expected_samples},"
+                f"atrim=end_sample={expected_samples}"
+            )
+        norm_chain = base_chain + tail_chain
         tracks = list(audio_tracks or [])
         if not tracks and legacy_audio_path:
             tracks = [{
@@ -150,7 +191,8 @@ class FFmpegBackend:
         if not valid_tracks:
             cmd.extend([
                 "-f", "lavfi",
-                "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-af", norm_chain,
                 "-map", "0:v:0",
                 "-map", "1:a:0",
             ])
@@ -158,11 +200,12 @@ class FFmpegBackend:
 
         filters: List[str] = []
         labels: List[str] = []
+        input_args: List[str] = []
         for offset, track in enumerate(valid_tracks, start=1):
             source_in = max(0.0, float(track.get("source_in_seconds") or 0.0))
             if source_in > 0:
-                cmd.extend(["-ss", f"{source_in:.6f}"])
-            cmd.extend(["-i", str(track["audio_path"])])
+                input_args.extend(["-ss", f"{source_in:.6f}"])
+            input_args.extend(["-i", str(track["audio_path"])])
 
             timeline_duration = max(
                 0.001,
@@ -204,21 +247,65 @@ class FFmpegBackend:
             filters.append(",".join(chain) + f"[{label}]")
 
         if len(labels) == 1:
-            filter_graph = ";".join(filters)
-            cmd.extend([
-                "-filter_complex", filter_graph,
-                "-map", "0:v:0",
-                "-map", labels[0],
-            ])
+            mix_prefix = ";".join(filters) + f";{labels[0]}"
         else:
             mix_inputs = "".join(labels)
-            filter_graph = ";".join(filters)
-            filter_graph += f";{mix_inputs}amix=inputs={len(labels)}:duration=longest:dropout_transition=0[aout]"
-            cmd.extend([
-                "-filter_complex", filter_graph,
-                "-map", "0:v:0",
-                "-map", "[aout]",
-            ])
+            mix_prefix = (
+                ";".join(filters)
+                + f";{mix_inputs}amix=inputs={len(labels)}:duration=longest"
+                ":dropout_transition=0,"
+            )
+
+        # A static gain hits -14 LUFS without the filter latency loudnorm
+        # adds, which would otherwise shift the AAC edit list off-sample.
+        gain = self._loudness_gain(input_args, mix_prefix + base_chain)
+        gain_chain = (
+            # -4 dBFS ceiling keeps inter-sample true peaks under the -1 dBTP gate.
+            f",volume={gain:.2f}dB,alimiter=limit=0.631:level=false:latency=true"
+            if gain is not None
+            else ""
+        )
+        cmd.extend(input_args)
+        cmd.extend([
+            "-filter_complex",
+            f"{mix_prefix}{base_chain}{gain_chain}{tail_chain}[aout]",
+            "-map", "0:v:0",
+            "-map", "[aout]",
+        ])
+
+    def _loudness_gain(self, input_args: List[str], graph: str) -> Optional[float]:
+        """Return the dB gain that brings the mixed audio to -14 LUFS."""
+        probe = [
+            self.ffmpeg_path,
+            "-hide_banner",
+            "-nostats",
+            # Dummy video input so audio stream indices match the real command.
+            "-f", "lavfi",
+            "-i", "color=c=black:s=2x2:r=1:d=0.1",
+            *input_args,
+            "-filter_complex",
+            f"{graph},loudnorm=I=-14:TP=-1.0:LRA=11:print_format=json[probe]",
+            "-map", "[probe]",
+            "-f", "null",
+            "-",
+        ]
+        try:
+            res = subprocess.run(
+                probe, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+            )
+        except OSError:
+            return None
+        start = res.stderr.rfind("{")
+        end = res.stderr.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        try:
+            input_i = float(json.loads(res.stderr[start:end + 1]).get("input_i"))
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(input_i):
+            return None
+        return max(-24.0, min(24.0, -14.0 - input_i))
 
     def open_pipe_encoder(
         self,
@@ -255,15 +342,18 @@ class FFmpegBackend:
             legacy_audio_path=audio_path,
             legacy_audio_start_seconds=audio_start_seconds,
             duration_seconds=duration,
+            fps=fps,
         )
         cmd.extend(self._video_encode_args(preset=preset, crf=crf) + [
             "-c:a", "aac",
             "-b:a", "192k",
-            "-ar", "44100",
+            "-ar", "48000",
             "-ac", "2",
-        ])
+        ] + self._mp4_mux_args())
         if duration > 0:
-            cmd.extend(["-t", f"{duration:.6f}"])
+            # A frame count (not -t) keeps frames == round(duration*fps), which
+            # is what the sample-exact audio pad/trim was computed from.
+            cmd.extend(["-frames:v", str(int(round(duration * fps)))])
         cmd.append(output_temp_path)
         return subprocess.Popen(
             cmd,
@@ -301,14 +391,16 @@ class FFmpegBackend:
             legacy_audio_path=audio_path,
             legacy_audio_start_seconds=audio_start_seconds,
             duration_seconds=duration,
+            fps=fps,
         )
         cmd.extend(self._video_encode_args(preset=preset, crf=crf) + [
             "-r", str(fps),
             "-c:a", "aac",
             "-b:a", "192k",
-            "-ar", "44100",
+            "-ar", "48000",
             "-ac", "2",
-            "-t", f"{duration:.6f}",
+        ] + self._mp4_mux_args() + [
+            "-frames:v", str(int(round(duration * fps))),
             output_temp_path,
         ])
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -339,6 +431,7 @@ class FFmpegBackend:
                 "-safe", "0",
                 "-i", list_file,
                 "-c", "copy",
+                *self._mp4_mux_args(),
                 output_temp_path
             ]
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

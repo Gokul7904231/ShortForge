@@ -553,6 +553,8 @@ export class OverseerControlPlane {
     const completedDag = await this.dagExecutor.executeDAG(dag, executors, {
       maxParallelTasks,
       missionId,
+      // Physical work (TTS, FFmpeg render) cannot finish inside the 60s default.
+      executionTimeoutMs: Number(process.env.OVERSEER_DAG_NODE_TIMEOUT_MS) || 300_000,
     });
 
     if (run.command.toLowerCase().includes("operate the factory")) {
@@ -1613,6 +1615,7 @@ export class OverseerControlPlane {
                 },
                 scopeDigest: renderScopeDigest,
                 priority: "HIGH",
+                attemptKey: String(node.attemptCount),
               }
             : undefined,
         });
