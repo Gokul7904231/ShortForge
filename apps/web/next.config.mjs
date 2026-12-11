@@ -17,7 +17,10 @@ const nextConfig = {
       fallback: [],
     };
   },
-  reactCompiler: process.env.NODE_ENV === 'production',
+  // React Compiler is a build-time Babel pass that needs ~5 GB of heap on this
+  // app; small hosts set NEXT_DISABLE_REACT_COMPILER=1 to build without it.
+  reactCompiler:
+    process.env.NEXT_DISABLE_REACT_COMPILER !== '1' && process.env.NODE_ENV === 'production',
   typescript: {
     // Separate type-checking from Next.js build for Render Free 512MB RAM compatibility
     ignoreBuildErrors: true,
