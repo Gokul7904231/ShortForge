@@ -9,6 +9,13 @@ from typing import Dict, Any, List, Optional, Tuple
 import math
 from factoryos_render.components.registry import calculate_auto_font_size
 
+# F06 G12 treats the top 160px, bottom 320px and right 120px as platform-UI
+# bands that must stay free of high-contrast overlay pixels. The brand layer
+# therefore sits in the bottom-right of the *content* safe area, not the frame
+# corner (docs/design/global-brand.md §4).
+WATERMARK_SIZE = 88
+WATERMARK_ORIGIN = (864, 1500)
+
 class NativeFrameCompositor:
     def __init__(self, width: int = 1080, height: int = 1920):
         self.width = width
@@ -56,7 +63,7 @@ class NativeFrameCompositor:
             if os.path.exists(c):
                 try:
                     raw = Image.open(c).convert('RGBA')
-                    resized = raw.resize((88, 88), Image.Resampling.LANCZOS)
+                    resized = raw.resize((WATERMARK_SIZE, WATERMARK_SIZE), Image.Resampling.LANCZOS)
                     r, g, b, a = resized.split()
                     a = a.point(lambda p: int(p * 0.85))
                     self._watermark_cache = Image.merge('RGBA', (r, g, b, a))
@@ -711,6 +718,7 @@ class NativeFrameCompositor:
         elif shot_recipe == "FLAG_REVEAL":
             country = str(shot_props.get("countryName", "JAPAN")).upper()
             code = str(shot_props.get("countryCode", "JP")).upper()
+            cx = self.width // 2
             draw.rectangle([cx - 240, center_y - 150, cx + 240, center_y + 150], fill=(255, 255, 255, 255), outline=(226, 232, 240, 255), width=4)
             draw.ellipse([cx - 75, center_y - 75, cx + 75, center_y + 75], fill=(188, 0, 45, 255))
             font_c = self._get_font(48)
@@ -809,7 +817,7 @@ class NativeFrameCompositor:
         if not scene_props.get("transparent"):
             wm = self._get_watermark()
             if wm:
-                img.paste(wm, (940, 1800), wm)
+                img.paste(wm, WATERMARK_ORIGIN, wm)
 
         return img
 

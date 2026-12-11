@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
 from ..contracts.receipt import RenderValidationResult
 
+# -4 dBFS ceiling keeps inter-sample true peaks under the -1 dBTP gate.
+LOUDNESS_LIMIT = 0.631
+
 class FFmpegBackend:
     def __init__(self, explicit_path: Optional[str] = None):
         self.ffmpeg_path = self._discover_ffmpeg(explicit_path)
@@ -260,8 +263,7 @@ class FFmpegBackend:
         # adds, which would otherwise shift the AAC edit list off-sample.
         gain = self._loudness_gain(input_args, mix_prefix + base_chain)
         gain_chain = (
-            # -4 dBFS ceiling keeps inter-sample true peaks under the -1 dBTP gate.
-            f",volume={gain:.2f}dB,alimiter=limit=0.631:level=false:latency=true"
+            f",volume={gain:.2f}dB,alimiter=limit={LOUDNESS_LIMIT}:level=false:latency=true"
             if gain is not None
             else ""
         )
@@ -274,38 +276,64 @@ class FFmpegBackend:
         ])
 
     def _loudness_gain(self, input_args: List[str], graph: str) -> Optional[float]:
-        """Return the dB gain that brings the mixed audio to -14 LUFS."""
-        probe = [
-            self.ffmpeg_path,
-            "-hide_banner",
-            "-nostats",
-            # Dummy video input so audio stream indices match the real command.
-            "-f", "lavfi",
-            "-i", "color=c=black:s=2x2:r=1:d=0.1",
-            *input_args,
-            "-filter_complex",
-            f"{graph},loudnorm=I=-14:TP=-1.0:LRA=11:print_format=json[probe]",
-            "-map", "[probe]",
-            "-f", "null",
-            "-",
-        ]
-        try:
-            res = subprocess.run(
-                probe, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+        """Return the dB gain that brings the final audio chain to -14 LUFS.
+
+        The limiter is non-linear, so the gain is solved by measuring the real
+        chain (gain + limiter) and correcting up to twice. A single open-loop
+        measurement under-shoots whenever the limiter engages.
+
+        The pad/trim tail is deliberately excluded: `apad` before `loudnorm`
+        skews the integrated reading upward by >2 dB (measured), while it does
+        not change the muxed file's loudness at all.
+        """
+        def measure(candidate: float) -> Optional[float]:
+            chain = (
+                f"{graph},volume={candidate:.2f}dB,alimiter=limit={LOUDNESS_LIMIT}"
+                ":level=false:latency=true"
             )
-        except OSError:
+            probe = [
+                self.ffmpeg_path,
+                "-hide_banner",
+                "-nostats",
+                # Dummy video input so audio stream indices match the real command.
+                "-f", "lavfi",
+                "-i", "color=c=black:s=2x2:r=1:d=0.1",
+                *input_args,
+                "-filter_complex",
+                f"{chain},loudnorm=I=-14:TP=-1.0:LRA=11:print_format=json[probe]",
+                "-map", "[probe]",
+                "-f", "null",
+                "-",
+            ]
+            try:
+                res = subprocess.run(
+                    probe, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+                )
+            except OSError:
+                return None
+            start = res.stderr.rfind("{")
+            end = res.stderr.rfind("}")
+            if start == -1 or end <= start:
+                return None
+            try:
+                measured = float(json.loads(res.stderr[start:end + 1]).get("input_i"))
+            except (TypeError, ValueError):
+                return None
+            return measured if math.isfinite(measured) else None
+
+        gain = measure(0.0)
+        if gain is None:
             return None
-        start = res.stderr.rfind("{")
-        end = res.stderr.rfind("}")
-        if start == -1 or end <= start:
-            return None
-        try:
-            input_i = float(json.loads(res.stderr[start:end + 1]).get("input_i"))
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(input_i):
-            return None
-        return max(-24.0, min(24.0, -14.0 - input_i))
+        gain = max(-24.0, min(24.0, -14.0 - gain))
+        for _ in range(2):
+            measured = measure(gain)
+            if measured is None:
+                return None
+            error = -14.0 - measured
+            if abs(error) <= 0.2:
+                break
+            gain = max(-24.0, min(24.0, gain + error))
+        return gain
 
     def open_pipe_encoder(
         self,

@@ -54,14 +54,17 @@ Every production renderer MUST apply the ShortForge logo watermark as the final 
 
 ### Specification:
 - **Asset**: `assets/branding/shortforge-watermark.png` (transparent PNG)
-- **Position**: Bottom-Right corner
-- **Dimensions**: Width ~`80px`, Height scaled proportionally
+- **Position**: Bottom-Right of the content safe area
+- **Dimensions**: Width `88px`, Height scaled proportionally
 - **Coordinates (1080 × 1920)**:
-  - `x`: `930px` – `950px`
-  - `y`: `1800px` – `1825px`
-  - `margin`: `40–50px` from right and bottom edges
-- **Opacity**: `75%` (`alpha = 191`)
-- **Safe Area**: Must never collide with captions or central CTA elements.
+  - `x`: `864px` (right edge at `952px`)
+  - `y`: `1500px` (bottom edge at `1588px`)
+- **Opacity**: `85%` (`alpha` scaled by `0.85`)
+- **Safe Area**: Must stay out of the platform UI bands enforced by F06 gate G12 —
+  top `160px`, bottom `320px`, right `120px`. The legacy corner placement
+  (`940, 1800`) is rejected by G12 on real renders and must not be reintroduced;
+  `packages/factoryos-render/tests/test_safe_area_g12.py` enforces this.
+- **Margins**: Must never collide with captions or central CTA elements.
 - **Layering Order**:
   ```text
   Engine Scene Visuals → Subtitles / Text Overlay → Global Branding Layer (Watermark) → Final Encode
