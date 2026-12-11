@@ -1,0 +1,36 @@
+name: box1-build
+
+# box1 (8 GB InstaBox) cannot run `next build`: Turbopack is OOM-killed around
+# 6.8 GB RSS and the webpack path exhausts a 5 GB heap. This job builds on a
+# full-size runner and uploads `.next`; the orchestrator unpacks it and restarts.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Build
+        working-directory: apps/web
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+          NEXT_DISABLE_REACT_COMPILER: '1'
+          NODE_OPTIONS: --max-old-space-size=12288
+        run: npx next build --webpack
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-next
+          path: apps/web/.next
+          retention-days: 3
