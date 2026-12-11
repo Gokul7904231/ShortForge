@@ -745,21 +745,8 @@ export class MissionManager {
       }
     }
 
-    // The client polls /api/job-status, which reads the job manifest. Without
-    // this write the manifest carries no progress and the UI can only show an
-    // indeterminate bar for the whole DAG.
-    const scopeJobId = (updated.scope as Record<string, any> | undefined)?.jobId;
-    if (scopeJobId) {
-      try {
-        const { saveJobManifest } = await import("../../../lib/jobs-history");
-        await saveJobManifest(String(scopeJobId), {
-          progress: updated.progress.percentComplete,
-        } as any);
-      } catch {
-        // Progress reporting must never fail a mission.
-      }
-    }
-
+    // Progress is published by the DAG executor (OverseerControlPlane onProgress):
+    // the mission's own per-floor counter never sees F06/F07, so it froze at 5/7.
     this.activeMissions.set(missionId, updated);
     return structuredClone(updated);
   }

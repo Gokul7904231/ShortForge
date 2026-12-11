@@ -536,10 +536,12 @@ export class OverseerControlPlane {
     const nodes = this.generateTaskNodesForGoal(run.command);
     const dag = this.dagPlanner.createDAG(run.runId, nodes);
     let maxParallelTasks = 3;
+    let progressJobId: string | undefined;
 
     if (missionId && this.missionManager) {
       const mission = await this.missionManager.getMission(missionId);
       if (mission) {
+        progressJobId = (mission.scope as Record<string, any> | undefined)?.jobId;
         maxParallelTasks = mission.budget.maxParallelTasks || 3;
         await this.missionManager.addTaskToMission(missionId, dag.dagId);
         await this.missionManager.syncDAGTasksToMission(missionId, dag);
@@ -555,6 +557,17 @@ export class OverseerControlPlane {
       missionId,
       // Physical work (TTS, FFmpeg render) cannot finish inside the 60s default.
       executionTimeoutMs: Number(process.env.OVERSEER_DAG_NODE_TIMEOUT_MS) || 300_000,
+      // The client polls /api/job-status; the DAG node count is the only honest
+      // progress source (per-floor mission counters miss F06/F07).
+      onProgress: (completed, total) => {
+        if (!progressJobId || total <= 0) return;
+        const percent = Math.round((completed / total) * 100);
+        void import("../../../lib/jobs-history")
+          .then(({ saveJobManifest }) =>
+            saveJobManifest(String(progressJobId), { progress: percent } as any),
+          )
+          .catch(() => {});
+      },
     });
 
     if (run.command.toLowerCase().includes("operate the factory")) {
