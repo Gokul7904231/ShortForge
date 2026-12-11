@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBoxFleetRegistry";
@@ -55,7 +56,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const tempDir = path.join(process.cwd(), "data", "cas_storage", "tmp");
+    // Vercel's task filesystem is read-only apart from the OS temp dir, so the
+    // staging file goes to os.tmpdir(); the CAS keeps the durable copy.
+    const tempDir = path.join(os.tmpdir(), "shortforge_instabox_uploads");
     if (!fs.existsSync(tempDir)) {
       fs.mkdirSync(tempDir, { recursive: true });
     }
