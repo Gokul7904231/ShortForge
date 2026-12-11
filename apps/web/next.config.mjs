@@ -6,17 +6,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
-  // v1 FREE-ONLY: the browser talks to /api/* on Vercel; proxy it to the box1
-  // control plane (public InstaBox URL also performs the cold-start wake).
-  async rewrites() {
-    const controlPlane = (process.env.NEXT_PUBLIC_API_BASE_URL || '').trim().replace(/\/+$/, '');
-    if (!controlPlane) return { beforeFiles: [], afterFiles: [], fallback: [] };
-    return {
-      beforeFiles: [{ source: '/api/:path*', destination: `${controlPlane}/api/:path*` }],
-      afterFiles: [],
-      fallback: [],
-    };
-  },
+  // The control plane runs here (Vercel): /api/generate-video admits the job and
+  // dispatches it to the orchestrator over ORCHESTRATOR_URL. Do not proxy /api
+  // back to the orchestrator, or admission stops happening on this host.
   // React Compiler is a build-time Babel pass that needs ~5 GB of heap on this
   // app; small hosts set NEXT_DISABLE_REACT_COMPILER=1 to build without it.
   reactCompiler:
