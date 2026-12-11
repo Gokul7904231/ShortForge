@@ -42,7 +42,7 @@ export class GoogleProviderPlugin extends BaseProviderPlugin {
     this.chatAdapter = {
       id: "google-gemini-chat",
       generateText: async (params, signal) => {
-        const rawModelName = params.model || "gemini-1.5-flash";
+        const rawModelName = params.model || "gemini-2.5-flash";
         const modelName = rawModelName.replace("google/", "");
 
         const google = createGoogleGenerativeAI({
@@ -108,7 +108,7 @@ export class GoogleProviderPlugin extends BaseProviderPlugin {
           ],
         };
 
-        const endpoint = `${this.baseUrl}/models/gemini-1.5-flash:generateContent?key=${this.apiKey}`;
+        const endpoint = `${this.baseUrl}/models/gemini-2.5-flash:generateContent?key=${this.apiKey}`;
         const res = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
