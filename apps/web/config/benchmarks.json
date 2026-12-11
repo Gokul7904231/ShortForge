@@ -1,7 +1,7 @@
 {
   "gemini-2.5-flash": {
     "script": 96,
-    "speed": 99,
+    "speed": 51,
     "cost": 95,
     "reasoning": 90
   },
@@ -12,7 +12,8 @@
   },
   "llama-3.3-70b-versatile": {
     "critic": 99,
-    "reasoning": 97
+    "reasoning": 97,
+    "speed": 35
   },
   "qwen3-coder": {
     "coding": 99,
@@ -39,7 +40,7 @@
   "llama-3.3-70b-instruct": {
     "script": 95,
     "critic": 94,
-    "speed": 80,
+    "speed": 41,
     "reasoning": 93,
     "cost": 100
   },

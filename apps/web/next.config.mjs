@@ -1,6 +1,17 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  // v1 FREE-ONLY: the browser talks to /api/* on Vercel; proxy it to the box1
+  // control plane (public InstaBox URL also performs the cold-start wake).
+  async rewrites() {
+    const controlPlane = (process.env.NEXT_PUBLIC_API_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (!controlPlane) return { beforeFiles: [], afterFiles: [], fallback: [] };
+    return {
+      beforeFiles: [{ source: '/api/:path*', destination: `${controlPlane}/api/:path*` }],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   reactCompiler: true,
   typescript: {
     // Separate type-checking from Next.js build for Render Free 512MB RAM compatibility

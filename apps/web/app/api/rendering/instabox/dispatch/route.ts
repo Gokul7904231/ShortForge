@@ -7,6 +7,7 @@ import { InstaBoxFleetRegistry } from "@/factoryos/core/compute/instabox/InstaBo
 import { ControlPlaneCircuitBreaker } from "@/factoryos/core/compute/instabox/ControlPlaneCircuitBreaker";
 import { ComputeGateway } from "@/factoryos/core/compute/gateway/ComputeGateway";
 import { ContentAddressedStore } from "@/factoryos/core/compute/cas/ContentAddressedStore";
+import { S3CasDriver } from "@/factoryos/core/compute/cas/S3CasDriver";
 import { getTreasuryRuntime } from "@/factoryos/core/treasury/TreasuryRuntime";
 import { computeTreasuryExecutionScopeDigest } from "@/factoryos/core/treasury/TreasuryScope";
 import type { TreasuryConsumption } from "@/factoryos/core/treasury/TreasuryContracts";
@@ -17,6 +18,7 @@ import {
   isAllowedInstaBoxWorkerNode,
   type InstaBoxWorkerNodeId,
 } from "@/factoryos/core/compute/instabox/InstaBoxContracts";
+import { ensureWorkerCapacity } from "@/factoryos/core/compute/instabox/workerWake";
 
 const ALLOWED_VOICES = new Set(["af_heart", "af_bella"]);
 const DEFAULT_VOICE_ID = "af_heart";
@@ -262,6 +264,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Wake-on-dispatch: sleeping workers are woken keylessly (SSH gateway resume)
+    // before failing with NO_PROVIDER. One cycle is shared by concurrent requests.
+    const wakeCandidates = (targetNodeId ? [targetNodeId] : registry.getAllNodeIds()).filter(
+      (id) => !registry.getNodeRecord(id)?.isDraining && registry.getNodeHealth(id).state !== "HEALTHY",
+    );
+    if (wakeCandidates.length > 0) {
+      await ensureWorkerCapacity({
+        nodeIds: wakeCandidates,
+        hasCapacity: () =>
+          targetNodeId
+            ? registry.isNodeAvailable(targetNodeId)
+            : registry.getAllNodeIds().some((id) => registry.isNodeAvailable(id)),
+      });
+    }
+
     const nodeIndex = targetNodeId ? parseInt(targetNodeId.replace(/\D/g, "") || "1", 10) : 1;
     const audioFreq = 220 + ((nodeIndex * 55) % 880);
 
@@ -400,6 +417,9 @@ export async function POST(request: NextRequest) {
         maxCostUsd: 0.5,
         maxCapacityUnits: 60,
         maxDurationMs: computeJob.timeoutMs,
+        // Free-tier fleet nodes suspend/fail independently; without failover the
+        // first bad node fails the whole job. 2 retries = 3 distinct nodes max.
+        maxRetries: 2,
       },
       priority: "HIGH",
       expiresAt: new Date(Date.now() + computeJob.timeoutMs).toISOString(),
@@ -518,6 +538,16 @@ export async function POST(request: NextRequest) {
           artifact: {
             ...artifactRef,
             localPhysicalPath,
+            // S3/B2 artifacts are not on this disk; hand back a short-lived read URL.
+            ...(localPhysicalPath.startsWith("s3://")
+              ? {
+                  presignedGetUrl: cas.getPresignedUrl(
+                    "GET",
+                    S3CasDriver.keyFromUri(localPhysicalPath),
+                    900,
+                  ),
+                }
+              : {}),
             computedSha256,
             sha256Match: true,
           },
