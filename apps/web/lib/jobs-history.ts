@@ -39,6 +39,7 @@ export interface VideoJob {
 }
 
 const inMemoryJobs = new Map<string, VideoJob>();
+const TERMINAL_JOB_STATUSES = new Set<VideoJob["status"]>(["completed", "failed", "purged"]);
 
 export function getInMemoryJobs(): Map<string, VideoJob> {
   return inMemoryJobs;
@@ -71,7 +72,59 @@ export async function getJobsIndex(userId: string = "anonymous"): Promise<VideoJ
 
 // Replaces writing to individual local JSON sheets
 export async function saveJobManifest(jobId: string, payload: Partial<VideoJob>): Promise<void> {
-  const existing = inMemoryJobs.get(jobId) || {
+  const existingInMemory = inMemoryJobs.get(jobId);
+  if (existingInMemory && TERMINAL_JOB_STATUSES.has(existingInMemory.status)) {
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const partialUpdate = JSON.parse(JSON.stringify({ ...payload, updatedAt: nowIso })) as Partial<VideoJob>;
+
+  if (db) {
+    try {
+      const docRef = db.collection("videos").doc(jobId);
+      await db.runTransaction(async (tx: any) => {
+        const snap = await tx.get(docRef);
+        const remoteData = snap.exists ? (snap.data() as Partial<VideoJob> | undefined) : undefined;
+        const currentStatus = remoteData?.status;
+        if (currentStatus && TERMINAL_JOB_STATUSES.has(currentStatus)) {
+          inMemoryJobs.set(jobId, { id: jobId, jobId, ...remoteData } as VideoJob);
+          return;
+        }
+        const writePayload = snap.exists
+          ? partialUpdate
+          : JSON.parse(
+              JSON.stringify({
+                id: jobId,
+                jobId,
+                userId: "anonymous",
+                script: "",
+                contentType: "QUIZ_SHORTS",
+                videoUrl: null,
+                cloudinaryPublicId: null,
+                status: "queued",
+                createdAt: nowIso,
+                renderDurationSeconds: 0,
+                videoSizeMb: 0,
+                ...partialUpdate,
+              }),
+            );
+        tx.set(docRef, writePayload, { merge: true });
+        inMemoryJobs.set(jobId, {
+          ...(existingInMemory || {}),
+          ...(remoteData || {}),
+          ...writePayload,
+          id: jobId,
+          jobId,
+        } as VideoJob);
+      });
+    } catch (err: any) {
+      console.warn("[JobsHistory] Firestore write warning:", err.message);
+    }
+    return;
+  }
+
+  const base = existingInMemory || {
     id: jobId,
     jobId,
     userId: "anonymous",
@@ -80,22 +133,11 @@ export async function saveJobManifest(jobId: string, payload: Partial<VideoJob>)
     videoUrl: null,
     cloudinaryPublicId: null,
     status: "queued",
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
     renderDurationSeconds: 0,
     videoSizeMb: 0,
   };
-  const updated = { ...existing, ...payload, updatedAt: new Date().toISOString() } as VideoJob;
-  inMemoryJobs.set(jobId, updated);
-
-  if (db) {
-    const cleanPayload = JSON.parse(JSON.stringify(updated));
-    db.collection("videos")
-      .doc(jobId)
-      .set(cleanPayload, { merge: true })
-      .catch((err: any) => {
-        console.warn("[JobsHistory] Firestore write warning:", err.message);
-      });
-  }
+  inMemoryJobs.set(jobId, { ...base, ...partialUpdate } as VideoJob);
 }
 
 // Replaces fetching a local file sheet

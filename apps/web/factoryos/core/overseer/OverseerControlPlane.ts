@@ -570,86 +570,103 @@ export class OverseerControlPlane {
 
     const executors = this.getTaskExecutorsForFloors(missionId, run.runId);
 
-    // Execute Task DAG asynchronously across target floor executors
-    const completedDag = await this.dagExecutor.executeDAG(dag, executors, {
-      maxParallelTasks,
-      missionId,
-      // Physical work (TTS, FFmpeg render) cannot finish inside the 60s default.
-      executionTimeoutMs: Number(process.env.OVERSEER_DAG_NODE_TIMEOUT_MS) || 300_000,
-      // The client polls /api/job-status; the DAG node count is the only honest
-      // progress source (per-floor mission counters miss F06/F07).
-      onProgress: (completed, total) => {
-        if (!progressJobId || total <= 0 || completed <= 0) return;
-        const percent = Math.round((completed / total) * 100);
-        void import("../../../lib/jobs-history")
-          .then(({ saveJobManifest }) =>
-            saveJobManifest(String(progressJobId), { progress: percent } as any),
-          )
-          .catch(() => {});
-      },
-    });
+    let dagSettled = false;
+    let terminalJobId: string | undefined = progressJobId ? String(progressJobId) : undefined;
+    let terminalStatus: "completed" | "failed" | null = null;
+    let terminalError: string | undefined;
+    let completedDag: Awaited<ReturnType<typeof this.dagExecutor.executeDAG>>;
 
-    if (run.command.toLowerCase().includes("operate the factory")) {
-      this.activeMissionGoal = run.command;
-      this.worldState.setGlobalGoal(run.command);
-      this.worldState.setFactoryStatus("OPERATIONAL");
-      run.result = {
-        message: "Persistent autonomous mission initiated. Task DAG executed across floors.",
-        mode: assessment.mode,
-        decisionId: decision.decisionId,
-        dagId: completedDag.dagId,
-        dagStatus: completedDag.status,
-      };
-      run.status = completedDag.status === "COMPLETED" ? "completed" : "failed";
-    } else {
-      run.status = completedDag.status === "COMPLETED" ? "completed" : "failed";
-      run.result = {
-        message: `Command "${run.command}" executed with DAG status '${completedDag.status}'.`,
-        mode: assessment.mode,
-        decisionId: decision.decisionId,
-        dagId: completedDag.dagId,
-      };
-      this.worldState.removeActiveRun(run.runId);
-    }
+    try {
+      // Execute Task DAG asynchronously across target floor executors
+      completedDag = await this.dagExecutor.executeDAG(dag, executors, {
+        maxParallelTasks,
+        missionId,
+        // Physical work (TTS, FFmpeg render) cannot finish inside the 60s default.
+        executionTimeoutMs: Number(process.env.OVERSEER_DAG_NODE_TIMEOUT_MS) || 300_000,
+        // The client polls /api/job-status; the DAG node count is the only honest
+        // progress source (per-floor mission counters miss F06/F07).
+        onProgress: (completed, total) => {
+          if (dagSettled || !progressJobId || total <= 0 || completed <= 0) return;
+          const percent = Math.round((completed / total) * 100);
+          void import("../../../lib/jobs-history")
+            .then(({ saveJobManifest }) => {
+              if (dagSettled) return;
+              return saveJobManifest(String(progressJobId), { progress: percent } as any);
+            })
+            .catch(() => {});
+        },
+      });
 
-    if (completedDag.status !== "COMPLETED") {
-      try {
-        const { saveJobManifest } = await import("../../../lib/jobs-history");
-        const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const targetJobId = (mission?.scope as any)?.jobId;
-        if (targetJobId) {
-          // A bare status tells the user nothing; surface the node that failed
-          // and its typed reason (e.g. VOICE_PROVIDER_TIMEOUT).
-          const failedNode = Object.values(completedDag.nodes).find((n) => n.status === "FAILED");
-          const detail = failedNode
-            ? ` — ${failedNode.taskId}: ${String(failedNode.error || "no reason reported").slice(0, 500)}`
-            : "";
-          await saveJobManifest(targetJobId, {
-            status: "failed",
-            error: `Autonomous DAG execution finished with status: ${completedDag.status}${detail}`,
-          } as any);
-        }
-      } catch (err: any) {
-        console.warn(`[OverseerControlPlane] Failed to record DAG failure manifest: ${err?.message}`);
+      if (run.command.toLowerCase().includes("operate the factory")) {
+        this.activeMissionGoal = run.command;
+        this.worldState.setGlobalGoal(run.command);
+        this.worldState.setFactoryStatus("OPERATIONAL");
+        run.result = {
+          message: "Persistent autonomous mission initiated. Task DAG executed across floors.",
+          mode: assessment.mode,
+          decisionId: decision.decisionId,
+          dagId: completedDag.dagId,
+          dagStatus: completedDag.status,
+        };
+        run.status = completedDag.status === "COMPLETED" ? "completed" : "failed";
+      } else {
+        run.status = completedDag.status === "COMPLETED" ? "completed" : "failed";
+        run.result = {
+          message: `Command "${run.command}" executed with DAG status '${completedDag.status}'.`,
+          mode: assessment.mode,
+          decisionId: decision.decisionId,
+          dagId: completedDag.dagId,
+        };
+        this.worldState.removeActiveRun(run.runId);
       }
 
-      // A failed mission must not keep the user's generation slot held. F07
-      // releases on its own rejection paths; every earlier failure (F01-F06)
-      // used to leak the reservation and permanently exhaust the lifetime quota.
-      try {
+      if (completedDag.status !== "COMPLETED") {
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = (mission?.scope || {}) as Record<string, any>;
-        const quotaReservationId = scope.treasuryQuotaReservationId as string | undefined;
-        if (quotaReservationId && this.treasuryService && scope.userId) {
-          await new TreasuryQuotaAdmission(this.treasuryService).releaseGenerationSlot(
-            quotaReservationId,
-            String(scope.userId),
-            String(scope.tier || "BASIC"),
-            String(scope.jobId || ""),
-          );
+        terminalJobId = terminalJobId || (mission?.scope as any)?.jobId;
+        const failedNode = Object.values(completedDag.nodes).find((n) => n.status === "FAILED");
+        const detail = failedNode
+          ? ` — ${failedNode.taskId}: ${String(failedNode.error || "no reason reported").slice(0, 500)}`
+          : "";
+        terminalStatus = "failed";
+        terminalError = `Autonomous DAG execution finished with status: ${completedDag.status}${detail}`;
+
+        // A failed mission must not keep the user's generation slot held. F07
+        // releases on its own rejection paths; every earlier failure (F01-F06)
+        // used to leak the reservation and permanently exhaust the lifetime quota.
+        try {
+          const scope = (mission?.scope || {}) as Record<string, any>;
+          const quotaReservationId = scope.treasuryQuotaReservationId as string | undefined;
+          if (quotaReservationId && this.treasuryService && scope.userId) {
+            await new TreasuryQuotaAdmission(this.treasuryService).releaseGenerationSlot(
+              quotaReservationId,
+              String(scope.userId),
+              String(scope.tier || "BASIC"),
+              String(scope.jobId || ""),
+            );
+          }
+        } catch (err: any) {
+          console.warn(`[OverseerControlPlane] Failed to release generation slot for failed DAG: ${err?.message}`);
         }
-      } catch (err: any) {
-        console.warn(`[OverseerControlPlane] Failed to release generation slot for failed DAG: ${err?.message}`);
+      } else {
+        terminalStatus = "completed";
+      }
+    } catch (dagErr: any) {
+      run.status = "failed";
+      terminalStatus = "failed";
+      terminalError = `Autonomous DAG execution threw: ${String(dagErr?.message || dagErr).slice(0, 500)}`;
+      throw dagErr;
+    } finally {
+      dagSettled = true;
+      if (terminalJobId && terminalStatus) {
+        try {
+          const { saveJobManifest } = await import("../../../lib/jobs-history");
+          await saveJobManifest(terminalJobId, {
+            status: terminalStatus,
+            ...(terminalError ? { error: terminalError } : { progress: 100 }),
+          } as any);
+        } catch (err: any) {
+          console.warn(`[OverseerControlPlane] Failed to record terminal manifest: ${err?.message}`);
+        }
       }
     }
 
