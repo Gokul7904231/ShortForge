@@ -17,6 +17,8 @@ const PUBLIC_PREFIXES = [
   "/api/render-workers/pair",
   "/api/render-workers/heartbeat",
   "/api/rendering",
+  // Machine-to-machine hand-off: the route enforces MISSION_INTAKE_SECRET.
+  "/api/missions/intake",
   "/api/templates",
   "/_next",
   "/public",

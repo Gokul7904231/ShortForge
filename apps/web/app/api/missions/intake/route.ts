@@ -10,6 +10,15 @@ export const dynamic = "force-dynamic";
  * background. The caller only waits for the claim, never for the DAG.
  */
 export async function POST(request: NextRequest) {
+  // Missions need a writable host and the on-disk FactoryOS state; the control
+  // plane must never execute one.
+  if (process.env.VERCEL) {
+    return NextResponse.json(
+      { error: "Mission intake must run on the orchestrator", code: "INTAKE_WRONG_HOST" },
+      { status: 503 },
+    );
+  }
+
   const configured = process.env.MISSION_INTAKE_SECRET || process.env.INSTABOX_CONTROL_PLANE_ADMIN_SECRET;
   if (!configured) {
     return NextResponse.json(
