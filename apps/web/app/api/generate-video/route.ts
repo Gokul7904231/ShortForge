@@ -485,6 +485,7 @@ export async function POST(req: Request) {
     );
 
   } catch (err: any) {
+    console.error("[generate-video] admission failed:", err?.stack ?? err);
     if (userId && jobId) {
       try {
         await releaseGenerationAdmission();
