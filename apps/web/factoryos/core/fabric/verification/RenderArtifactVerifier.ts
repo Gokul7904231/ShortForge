@@ -86,6 +86,27 @@ const SAFE_AREA_RIGHT_PX = 120;
 const SAFE_AREA_EDGE_THRESHOLD = 80;
 const SAFE_AREA_MAX_EDGE_PIXELS = 20;
 
+const DOCTRINE_G11_PRIMING_TOLERANCE_SAMPLES = 1024;
+const DOCTRINE_G11_MAX_AV_DRIFT_SEC = 0.05;
+
+/**
+ * Bounded AAC priming / 1024-sample frame-boundary tolerance for G11:
+ * allows at most +/-1024 samples (1 AAC frame) ONLY when A/V drift < 50ms.
+ */
+export function isG11SampleCountWithinTolerance(
+  actualSamples: number,
+  expectedSamples: number,
+  avDriftSeconds: number,
+): boolean {
+  if (!Number.isFinite(actualSamples) || !Number.isFinite(expectedSamples) || !Number.isFinite(avDriftSeconds)) {
+    return false;
+  }
+  return (
+    Math.abs(actualSamples - expectedSamples) <= DOCTRINE_G11_PRIMING_TOLERANCE_SAMPLES &&
+    Math.abs(avDriftSeconds) < DOCTRINE_G11_MAX_AV_DRIFT_SEC
+  );
+}
+
 export class RenderArtifactVerifier {
   public static readonly verifierId = "f06_physical_render_verifier_v2";
 
@@ -265,13 +286,15 @@ export class RenderArtifactVerifier {
       }
       checks.push("G10_FRAME_COUNT");
 
-      // G11: sample-exactness (master audio samples == total_frames * 1600)
+      // G11: sample-exactness (master audio samples == total_frames * 1600,
+      // with bounded <= 1024-sample AAC priming/frame tolerance when drift < 50ms)
       const expectedSamples = nbReadFrames * DOCTRINE_SAMPLES_PER_FRAME;
       const actualSamples =
         audio.time_base === "1/48000" && typeof audio.duration_ts === "number"
           ? audio.duration_ts
           : Math.round(audioDuration * DOCTRINE_AUDIO_SAMPLE_RATE);
-      if (actualSamples !== expectedSamples) {
+      const avDriftSeconds = Math.abs(audioDuration - videoDuration);
+      if (!isG11SampleCountWithinTolerance(actualSamples, expectedSamples, avDriftSeconds)) {
         throw new Error(
           `G11 sample-exactness mismatch: expected ${expectedSamples} samples (${nbReadFrames} * 1600), observed ${actualSamples}.`
         );
