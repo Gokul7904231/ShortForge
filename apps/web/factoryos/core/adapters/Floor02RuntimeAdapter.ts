@@ -156,7 +156,7 @@ export class Floor02RuntimeAdapter {
     const raw = await response.text();
     if (!response.ok) {
       throw new Error(
-        `[Floor02RuntimeAdapter] Canonical F02 runtime rejected request: HTTP ${response.status}`
+        `[Floor02RuntimeAdapter] Canonical F02 runtime rejected request: HTTP ${response.status} ${raw.slice(0, 300)}`
       );
     }
 
