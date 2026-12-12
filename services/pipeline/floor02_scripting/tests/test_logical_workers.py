@@ -116,3 +116,25 @@ def test_pacing_impossible_duration_rejection():
     worker = PacingValidatorWorker()
     res = worker.execute(scenes, target_duration_seconds=10, words_per_second=2.5)
     assert res["pacing_duration_gate"] is False
+
+
+def test_pacing_enforces_shorts_180s_hard_cap():
+    """Even when target_duration_seconds=180 (150% window = 270s), >180s must fail Shorts cap."""
+    scenes = [
+        SceneSpecification(
+            scene_id="sc-long",
+            scene_version=1,
+            sequence_index=1,
+            section_type="Body",
+            narration_text="Word " * 500,
+            on_screen_text="Long",
+            visual_intent="Visual",
+            target_duration_seconds=60,
+            word_count=500,
+            estimated_speech_duration_seconds=200.0,
+        )
+    ]
+    worker = PacingValidatorWorker()
+    res = worker.execute(scenes, target_duration_seconds=180, words_per_second=2.5)
+    assert res["estimated_total_duration_seconds"] == 200.0
+    assert res["pacing_duration_gate"] is False

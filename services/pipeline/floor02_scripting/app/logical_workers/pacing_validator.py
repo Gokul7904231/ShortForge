@@ -36,11 +36,15 @@ class PacingValidatorWorker:
         estimated_pause_duration = 0.0
         estimated_total_duration = round(estimated_speech_duration + estimated_pause_duration, 1)
 
-        # Tolerance check (50% to 150% window of target duration)
+        # Tolerance check (50% to 150% window of target duration) + Shorts 180s hard cap
         min_allowed = round(target_duration_seconds * 0.50, 1)
         max_allowed = round(target_duration_seconds * 1.50, 1)
+        shorts_max_duration_seconds = 180.0
 
-        is_valid = min_allowed <= estimated_total_duration <= max_allowed
+        is_valid = (
+            min_allowed <= estimated_total_duration <= max_allowed
+            and estimated_total_duration <= shorts_max_duration_seconds
+        )
 
         provenance = [
             ProvenanceEntry(

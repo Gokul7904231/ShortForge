@@ -205,3 +205,19 @@ def test_canonical_safe_area_rect_and_all_four_bands_across_resolutions(width, h
         if len(leaked) >= 5:
             break
     assert leaked == [], f"Overlay drew outside canonical safe rect at {width}x{height}: {leaked}"
+
+
+def test_long_narration_paginates_across_progress_without_truncation():
+    """Verify SafeAreaRect pagination advances across progress instead of truncating with '...'."""
+    pages_text = " ".join(f"Token{i:03d}" for i in range(180))
+    scene_props = {
+        "background": {"kind": "SOLID", "value": "#0f172a"},
+        "scene_title": "Pagination Proof",
+        "narration_text": pages_text,
+    }
+    compositor = NativeFrameCompositor(width=1080, height=1920)
+    f_start = compositor.render_frame(scene_props, "DEFAULT_BEAT", {}, 0.05, caption_text=pages_text).convert("RGBA")
+    f_end = compositor.render_frame(scene_props, "DEFAULT_BEAT", {}, 0.95, caption_text=pages_text).convert("RGBA")
+    assert list(f_start.getdata()) != list(f_end.getdata()), "Pagination must render different pages at progress 0.05 vs 0.95"
+    assert _band_edge_count(f_start) <= 20
+    assert _band_edge_count(f_end) <= 20

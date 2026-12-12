@@ -81,6 +81,7 @@ class NativeFrameCompositor:
         self._watermark_cache: Optional[Image.Image] = None
         self._design_pack_cache: Dict[str, Dict[str, Image.Image]] = {}
         self._active_safe_rect: SafeAreaRect = compute_safe_area_rect(width, height)
+        self._active_progress: float = 0.0
 
     def _get_design_pack_layer(self, pack_id: str, role: str) -> Optional[Image.Image]:
         if not pack_id:
@@ -350,6 +351,7 @@ class NativeFrameCompositor:
         # Safe area bounds derived from canonical G12 SafeAreaRect.
         safe_rect = compute_safe_area_rect(self.width, self.height, safe_top=safe_top, safe_bottom=safe_bottom)
         self._active_safe_rect = safe_rect
+        self._active_progress = max(0.0, min(1.0, float(progress)))
         overlay = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
 
@@ -872,9 +874,9 @@ class NativeFrameCompositor:
                 line_height = int(getattr(font_cap, "size", 20) * 1.2)
                 max_cap_lines = max(1, (available_height - 28) // max(1, line_height))
                 if len(cap_lines) > max_cap_lines:
-                    cap_lines = cap_lines[:max_cap_lines]
-                    if len(cap_lines[-1]) > 3:
-                        cap_lines[-1] = cap_lines[-1][:-3].rstrip() + "..."
+                    pages = [cap_lines[i:i + max_cap_lines] for i in range(0, len(cap_lines), max_cap_lines)]
+                    page_idx = min(len(pages) - 1, int(self._active_progress * len(pages)))
+                    cap_lines = pages[page_idx]
                 box_height = len(cap_lines) * line_height + 28
                 max_line_w = 0
                 for line in cap_lines:
@@ -975,9 +977,9 @@ class NativeFrameCompositor:
         line_height = int(getattr(cur_font, "size", base_size) * 1.35)
         max_lines = max(1, max_height // max(1, line_height))
         if len(lines) > max_lines:
-            lines = lines[:max_lines]
-            if lines[-1]:
-                lines[-1] = (lines[-1][:-3].rstrip() + "...") if len(lines[-1]) > 3 else "..."
+            pages = [lines[i:i + max_lines] for i in range(0, len(lines), max_lines)]
+            page_idx = min(len(pages) - 1, int(self._active_progress * len(pages)))
+            lines = pages[page_idx]
 
         total_h = len(lines) * line_height
         h_anchor = anchor[0] if len(anchor) >= 1 else 'm'
