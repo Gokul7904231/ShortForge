@@ -138,7 +138,7 @@ const nextConfig = {
     return config;
   },
   async rewrites() {
-    if (process.env.VERCEL !== "1" && process.env.ENABLE_BOX1_API_PROXY !== "1") {
+    if (process.env.ENABLE_BOX1_API_PROXY !== "1") {
       return { beforeFiles: [] };
     }
     const box1Origin = (
