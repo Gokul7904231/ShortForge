@@ -257,6 +257,34 @@ describe("Floor01RuntimeAdapter", () => {
     expect(req.topic_query.length).toBeLessThanOrEqual(250);
   });
 
+  it("carries the topic dedupe hint into the Floor01Input payload", () => {
+    const analystReport = {
+      topic: "India Geography & Culture Quiz",
+      keyFindings: [],
+      hookIntelligence: { recommendedHook: "hook", hookArchetype: "curiosity" },
+      passport: {
+        passportId: "pp_1",
+        missionId: "mis_1",
+        question: "q",
+        confidence: 0.9,
+        sources: [],
+        claims: [],
+        unresolvedIssues: [],
+        provenance: { reachProvider: "test", floorId: "floor00" },
+      },
+    } as any;
+
+    expect(
+      Floor01RuntimeAdapter.fromAnalystReport("req-dedupe-allow", analystReport, {
+        topicDedupe: "allow",
+      }).topic_dedupe,
+    ).toBe("allow");
+
+    expect(
+      Floor01RuntimeAdapter.fromAnalystReport("req-dedupe-default", analystReport).topic_dedupe,
+    ).toBeUndefined();
+  });
+
   it("parses detail.retryable=false (DuplicateTopic) and detail.retryable=true (LowConfidence) on 4xx", async () => {
     vi.stubGlobal(
       "fetch",
