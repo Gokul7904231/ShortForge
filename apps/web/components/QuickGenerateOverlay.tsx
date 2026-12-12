@@ -140,18 +140,18 @@ export default function QuickGenerateOverlay() {
   const checkApiConfig = useCallback(async () => {
     try {
       setApiConfigStatus((prev) => ({ ...prev, loading: true }));
-      const res = await fetch("/api/settings/api");
+      const res = await fetch("/api/user/credentials");
       if (res.ok) {
         const data = await res.json();
-        if (data.success && Array.isArray(data.providers)) {
-          const connected = data.providers.find(
-            (p: any) => p.primary?.status === "connected" && p.primary?.hasKey
+        if (data.success && data.providers && typeof data.providers === "object") {
+          const entry = Object.entries(data.providers).find(
+            ([, status]: [string, any]) => status?.configured
           );
-          if (connected) {
+          if (entry) {
             setApiConfigStatus({
               loading: false,
               hasConfiguredKey: true,
-              activeProviderName: connected.name?.replace(" (Primary)", "") || connected.id,
+              activeProviderName: entry[0],
             });
             return;
           }
@@ -832,7 +832,7 @@ export default function QuickGenerateOverlay() {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
       <div className="relative w-full max-w-2xl max-h-[90vh] bg-white dark:bg-[#070D18] border border-black/[0.08] dark:border-white/[0.08] rounded-3xl shadow-2xl overflow-hidden flex flex-col">
         {/* Top Header & Quota Bar */}
         <div className="px-6 py-4 border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between bg-black/[0.02] dark:bg-[#0E1728]">
@@ -1769,8 +1769,8 @@ export default function QuickGenerateOverlay() {
                       </Link>
                     )}
                     {jobId && (
-                      <Link href={`/publishing/youtube?jobId=${jobId}`} onClick={handleClose} className="px-4 py-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.08] dark:border-white/[0.08] text-xs font-bold flex items-center justify-center gap-2 text-[#111827] dark:text-[#F5F7FA]">
-                        <Share2 className="w-3.5 h-3.5" /> Publish
+                      <Link href={`/publishing/youtube?jobId=${jobId}`} onClick={handleClose} title="YouTube Publishing — Coming Soon" className="px-4 py-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.08] dark:border-white/[0.08] text-xs font-bold flex items-center justify-center gap-2 text-[#667085] dark:text-[#A8B2C1]">
+                        <Share2 className="w-3.5 h-3.5" /> YouTube (Coming Soon)
                       </Link>
                     )}
                   </div>
