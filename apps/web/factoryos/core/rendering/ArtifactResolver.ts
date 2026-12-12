@@ -10,6 +10,7 @@ import * as crypto from "node:crypto";
 import * as dns from "node:dns";
 import { Readable } from "node:stream";
 import type { RenderArtifact, ArtifactLocation } from "../contracts/RenderIntentContracts";
+import { S3CasDriver } from "../compute/cas/S3CasDriver";
 
 export interface ResolvedArtifact {
   readonly localPath: string;
@@ -107,9 +108,68 @@ export class ArtifactResolver {
     }
   }
 
+  private static isCasUri(value: string | undefined): value is string {
+    return typeof value === "string" && (value.startsWith("s3://") || value.startsWith("cas://"));
+  }
+
+  private static normalizeCasUri(rawUri: string): string {
+    if (rawUri.startsWith("s3://")) return rawUri;
+    const withoutScheme = rawUri.slice("cas://".length).replace(/^\/+/, "");
+    if (withoutScheme.startsWith("cas/")) {
+      const bucket = (process.env.B2_BUCKET_NAME || "botkeep-storage").trim();
+      return `s3://${bucket}/${withoutScheme}`;
+    }
+    return `s3://${withoutScheme}`;
+  }
+
+  private async resolveCasUri(
+    rawUri: string,
+    artifact: Partial<RenderArtifact>,
+  ): Promise<ResolvedArtifact> {
+    const s3Uri = ArtifactResolver.normalizeCasUri(rawUri);
+    const finalDownloadPath = path.join(
+      this.tempDir,
+      `resolved_cas_${artifact.jobId || "artifact"}_${Date.now()}_${crypto.randomUUID().slice(0, 8)}.mp4`,
+    );
+    const cleanup = async () => {
+      await fs.promises.rm(finalDownloadPath, { force: true }).catch(() => {});
+    };
+
+    try {
+      const driver = new S3CasDriver();
+      const downloaded = await driver.downloadToFile(s3Uri, finalDownloadPath);
+      if (downloaded.byteLength <= 0) {
+        throw new Error(`[ArtifactResolver] CAS artifact has 0 bytes: ${s3Uri}`);
+      }
+      if (artifact.sha256 && artifact.sha256 !== downloaded.sha256) {
+        throw new Error(
+          `[ArtifactResolver] SHA-256 checksum mismatch for ${s3Uri}! Expected ${artifact.sha256}, calculated ${downloaded.sha256}`,
+        );
+      }
+      return {
+        localPath: finalDownloadPath,
+        byteLength: downloaded.byteLength,
+        verifiedSha256: downloaded.sha256,
+        isTempDownload: true,
+        cleanup,
+      };
+    } catch (err) {
+      await cleanup();
+      throw err;
+    }
+  }
+
   async resolve(artifact: Partial<RenderArtifact> & { location: ArtifactLocation }): Promise<ResolvedArtifact> {
     if (!artifact) {
       throw new Error("[ArtifactResolver] Cannot resolve null/undefined artifact");
+    }
+
+    const candidateUri =
+      artifact.location.kind === "LOCAL"
+        ? artifact.location.path
+        : (artifact.location as any).uri;
+    if (ArtifactResolver.isCasUri(candidateUri)) {
+      return this.resolveCasUri(candidateUri, artifact);
     }
 
     if (artifact.location.kind === "LOCAL") {

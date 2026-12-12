@@ -1732,7 +1732,7 @@ export class OverseerControlPlane {
         try {
           const { saveJobManifest } = await import("../../../lib/jobs-history");
           await saveJobManifest(targetJobId, {
-            status: "completed",
+            status: "processing",
             videoUrl: `/api/media/video/${targetJobId}`,
             downloadUrl: `/api/media/video/${targetJobId}`,
             localVideoPath: finalVideoUrl,
@@ -1883,7 +1883,24 @@ export class OverseerControlPlane {
         });
 
         let f07VerificationReceiptId: string | undefined;
+        let f07LoopReceipt: FloorClosedLoopReceipt;
+        let deliveryArtifact: any;
+        let f07ResolvedCleanup: (() => Promise<void>) | undefined;
+        let f07LocalMediaPath = videoUrl;
+        try {
         if (treasuryReservationId && this.treasuryService && verificationReport.verified) {
+          if (videoUrl && (videoUrl.startsWith("s3://") || videoUrl.startsWith("cas://"))) {
+            const { ArtifactResolver } = await import("../rendering/ArtifactResolver");
+            const resolved = await new ArtifactResolver().resolve(
+              artifact || {
+                jobId: targetJobId,
+                sha256: undefined,
+                location: { kind: "LOCAL", path: videoUrl } as any,
+              },
+            );
+            f07LocalMediaPath = resolved.localPath;
+            f07ResolvedCleanup = resolved.cleanup;
+          }
           const releaseGuardian = F07ReleaseGuardian.getInstance();
           const candidate = {
             videoId: targetJobId,
@@ -1936,7 +1953,7 @@ export class OverseerControlPlane {
             video: candidate,
             channel,
             publicationIntentAt: new Date().toISOString(),
-            localMediaPath: videoUrl,
+            localMediaPath: f07LocalMediaPath,
             artifactSha256: artifact?.sha256,
           });
 
@@ -1963,7 +1980,7 @@ export class OverseerControlPlane {
           f07VerificationReceiptId = receipt.receiptId;
         }
 
-        const f07LoopReceipt: FloorClosedLoopReceipt = {
+        f07LoopReceipt = {
           floorId: "floor07_compliance",
           loopType: "VERIFICATION_REMEDIATION",
           loopId: "f07-release-" + targetJobId + "-" + executionId,
@@ -2012,6 +2029,11 @@ export class OverseerControlPlane {
             symptoms: verificationReport.failures,
             observedState: verificationReport.measurements as any,
           });
+          const rejectionErr = new Error(
+            `ARTIFACT_VERIFICATION_REJECTED: ${verificationReport.failures.join("; ")}`,
+          ) as Error & { retryable?: boolean };
+          rejectionErr.retryable = false;
+          throw rejectionErr;
         }
 
         if (verificationReport?.verified && treasuryReservationId && this.treasuryService && f07VerificationReceiptId) {
@@ -2054,19 +2076,59 @@ export class OverseerControlPlane {
           }
         }
 
-        let deliveryArtifact: any;
         if (verificationReport?.verified && videoUrl) {
+          let deliveryCleanup: (() => Promise<void>) | undefined;
           try {
+            let localDeliveryPath = f07LocalMediaPath || videoUrl;
+            if (localDeliveryPath.startsWith("s3://") || localDeliveryPath.startsWith("cas://")) {
+              const { ArtifactResolver } = await import("../rendering/ArtifactResolver");
+              const resolver = new ArtifactResolver();
+              const resolved = await resolver.resolve(
+                artifact || {
+                  jobId: targetJobId,
+                  sha256: undefined,
+                  location: { kind: "LOCAL", path: localDeliveryPath } as any,
+                },
+              );
+              localDeliveryPath = resolved.localPath;
+              deliveryCleanup = resolved.cleanup;
+            }
             const { DriveDeliveryAdapter } = await import("../adapters/DriveDeliveryAdapter");
             const adapter = new DriveDeliveryAdapter();
             const jobShim: any = {
               id: targetJobId,
-              videoArtifact: { filePath: videoUrl },
+              topic: scope.topic,
+              userId:
+                scope.userId && scope.userId !== "system_internal_service"
+                  ? scope.userId
+                  : undefined,
+              videoArtifact: { filePath: localDeliveryPath },
             };
             adapter.enqueue(jobShim);
             deliveryArtifact = await adapter.processDelivery(jobShim);
             scope.deliveryArtifact = deliveryArtifact;
             sharedScope.deliveryArtifact = deliveryArtifact;
+            const resolvedCloudinaryUrl =
+              deliveryArtifact.cloudinaryUrl ||
+              (deliveryArtifact.deliveryMethod === "CLOUDINARY" ? deliveryArtifact.storageUrl : undefined);
+            try {
+              const { saveJobManifest } = await import("../../../lib/jobs-history");
+              await saveJobManifest(targetJobId, {
+                deliveryTarget: deliveryArtifact.deliveryMethod || "LOCAL_OUTBOX",
+                deliveryStatus:
+                  deliveryArtifact.deliveryMethod === "GOOGLE_DRIVE"
+                    ? "REMOTE_UPLOADED"
+                    : resolvedCloudinaryUrl
+                      ? "CLOUDINARY_UPLOADED"
+                      : "LOCAL_OUTBOX",
+                ...(deliveryArtifact.driveFileId ? { driveFileId: deliveryArtifact.driveFileId } : {}),
+                ...(deliveryArtifact.driveWebViewLink ? { driveWebViewLink: deliveryArtifact.driveWebViewLink } : {}),
+                ...(resolvedCloudinaryUrl ? { cloudinaryUrl: resolvedCloudinaryUrl } : {}),
+                ...(deliveryArtifact.cloudinaryPublicId ? { cloudinaryPublicId: deliveryArtifact.cloudinaryPublicId } : {}),
+              } as any);
+            } catch (manifestErr: any) {
+              console.warn(`[Overseer Delivery] Manifest update note: ${manifestErr?.message}`);
+            }
             await this.eventBus.publish("DELIVERY_COMPLETED", {
               jobId: targetJobId,
               deliveryArtifact,
@@ -2075,6 +2137,15 @@ export class OverseerControlPlane {
             });
           } catch (delErr: any) {
             console.warn(`[Overseer Delivery] Outbox delivery notice: ${delErr?.message}`);
+          } finally {
+            if (deliveryCleanup) {
+              await deliveryCleanup().catch(() => {});
+            }
+          }
+        }
+        } finally {
+          if (f07ResolvedCleanup) {
+            await f07ResolvedCleanup().catch(() => {});
           }
         }
 

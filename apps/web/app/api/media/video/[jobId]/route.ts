@@ -96,6 +96,41 @@ export async function GET(
 
   const videoPath = await getVideoPath(jobId);
   if (!videoPath || !fs.existsSync(videoPath)) {
+    try {
+      const { readJobManifest } = await import("@/lib/jobs-history");
+      const manifest = await readJobManifest(jobId);
+      const casUri =
+        manifest?.localVideoPath &&
+        (manifest.localVideoPath.startsWith("s3://") || manifest.localVideoPath.startsWith("cas://"))
+          ? manifest.localVideoPath
+          : manifest?.artifactSha256
+            ? `s3://${process.env.B2_BUCKET_NAME || "botkeep-storage"}/cas/${manifest.artifactSha256.substring(0, 2)}/${manifest.artifactSha256}.mp4`
+            : undefined;
+      if (casUri) {
+        const { S3CasDriver } = await import("@/factoryos/core/compute/cas/S3CasDriver");
+        const driver = new S3CasDriver();
+        const { key } = driver.parseUri(
+          casUri.startsWith("s3://")
+            ? casUri
+            : `s3://${process.env.B2_BUCKET_NAME || "botkeep-storage"}/${casUri.replace(/^cas:\/\//, "")}`,
+        );
+        const presigned = driver.getPresignedUrl("GET", key, 300);
+        const upstream = await fetch(presigned);
+        if (upstream.ok && upstream.body) {
+          const headers: Record<string, string> = {
+            "Content-Type": "video/mp4",
+            "Content-Disposition": "inline",
+            "Cache-Control": "public, max-age=0, must-revalidate",
+          };
+          const len = upstream.headers.get("content-length");
+          if (len) headers["Content-Length"] = len;
+          return new NextResponse(upstream.body as any, { status: 200, headers });
+        }
+      }
+      if ((manifest as any)?.cloudinaryUrl) {
+        return NextResponse.redirect((manifest as any).cloudinaryUrl, 302);
+      }
+    } catch {}
     return NextResponse.json(
       { error: "Video not found", jobId },
       { status: 404 }
