@@ -7,32 +7,46 @@
 import { AutonomousFactoryController } from "@/factoryos/core/controller/AutonomousFactoryController";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import * as os from "node:os";
 
 declare global {
   // eslint-disable-next-line no-var
   var __FACTORYOS_CONTROLLER_INSTANCE__: AutonomousFactoryController | undefined;
+  // eslint-disable-next-line no-var
+  var __FACTORYOS_CONTROLLER_BOOT_PROMISE__: Promise<AutonomousFactoryController> | undefined;
 }
 
 export async function getFactoryOSController(): Promise<AutonomousFactoryController> {
   if (global.__FACTORYOS_CONTROLLER_INSTANCE__) {
     return global.__FACTORYOS_CONTROLLER_INSTANCE__;
   }
-
-  const storagePath = path.join(process.cwd(), "data", "factoryos_presence_runtime");
-  if (!fs.existsSync(storagePath)) {
-    fs.mkdirSync(storagePath, { recursive: true });
+  if (global.__FACTORYOS_CONTROLLER_BOOT_PROMISE__) {
+    return global.__FACTORYOS_CONTROLLER_BOOT_PROMISE__;
   }
 
-  const controller = new AutonomousFactoryController({
-    storageType: "disk",
-    storagePath,
-    patrolIntervalMs: 3000,
-    supervisorIntervalMs: 4000,
-    watchdogIntervalMs: 10000,
-    autoStartSwarm: true,
+  global.__FACTORYOS_CONTROLLER_BOOT_PROMISE__ = (async () => {
+    const storagePath =
+      process.env.FACTORYOS_RUNTIME_DIR ||
+      path.join(os.tmpdir(), "shortforge-factoryos-runtime");
+    if (!fs.existsSync(storagePath)) {
+      fs.mkdirSync(storagePath, { recursive: true });
+    }
+
+    const controller = new AutonomousFactoryController({
+      storageType: "disk",
+      storagePath,
+      patrolIntervalMs: 3000,
+      supervisorIntervalMs: 4000,
+      watchdogIntervalMs: 10000,
+      autoStartSwarm: process.env.FACTORYOS_AUTONOMOUS_SWARM === "true",
+    });
+
+    await controller.boot();
+    global.__FACTORYOS_CONTROLLER_INSTANCE__ = controller;
+    return controller;
+  })().finally(() => {
+    global.__FACTORYOS_CONTROLLER_BOOT_PROMISE__ = undefined;
   });
 
-  await controller.boot();
-  global.__FACTORYOS_CONTROLLER_INSTANCE__ = controller;
-  return controller;
+  return global.__FACTORYOS_CONTROLLER_BOOT_PROMISE__;
 }
