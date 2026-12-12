@@ -214,7 +214,10 @@ class Floor02Pipeline:
             raise
         except Exception as exc:
             logger.error("floor02_pipeline_execution_failed", error=str(exc))
-            raise Floor02PipelineError(f"Floor 02 pipeline failed for request '{inp.request_id}'") from exc
+            detail = getattr(exc, "code", None) or str(exc)
+            raise Floor02PipelineError(
+                f"Floor 02 pipeline failed for request '{inp.request_id}': {detail}"
+            ) from exc
 
     def execute(self, inp: Floor02Input, strict_rejection: bool = True) -> Floor02HandoffPayload:
         payload, _ = self.execute_with_report(inp, strict_rejection=strict_rejection)

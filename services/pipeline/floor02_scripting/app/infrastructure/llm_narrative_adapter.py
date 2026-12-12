@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -20,6 +21,30 @@ from floors.floor02_scripting.app.domain.handoff import ExecutionMode
 from floors.floor02_scripting.app.domain.script_models import NarrativeFormat
 
 logger = structlog.get_logger(__name__)
+
+# A burst of concurrent floor calls can hit the provider's per-minute limit even
+# when the key is healthy. Retry only rate limits and transient transport
+# failures, with a bounded budget so the DAG never hangs on a provider.
+LLM_MAX_ATTEMPTS = int(os.getenv("FLOOR02_LLM_MAX_ATTEMPTS", "3"))
+LLM_BACKOFF_SECONDS = (2.0, 4.0)
+LLM_MAX_TOTAL_WAIT_SECONDS = float(os.getenv("FLOOR02_LLM_MAX_TOTAL_WAIT_SECONDS", "15"))
+RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
+class ProviderRateLimited(RuntimeError):
+    """Retry budget exhausted on a retryable provider response."""
+
+    code = "PROVIDER_RATE_LIMITED"
+
+
+def _retry_after_seconds(exc: urllib.error.HTTPError) -> Optional[float]:
+    headers = getattr(exc, "headers", None)
+    raw = headers.get("Retry-After") if headers else None
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return None
+
 
 
 class LLMNarrativeAdapter:
@@ -47,17 +72,62 @@ class LLMNarrativeAdapter:
 
     def _post_json(self, url: str, payload: Dict[str, Any], headers: Dict[str, str]) -> Dict[str, Any]:
         body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json", **headers},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=settings.REQUEST_TIMEOUT_SECONDS) as resp:
-            raw = resp.read(settings.MAX_RESPONSE_BYTES + 1)
-            if len(raw) > settings.MAX_RESPONSE_BYTES:
-                raise RuntimeError("LLM response exceeded configured size limit")
-            return json.loads(raw.decode("utf-8"))
+        waited = 0.0
+        for attempt in range(1, LLM_MAX_ATTEMPTS + 1):
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json", **headers},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=settings.REQUEST_TIMEOUT_SECONDS) as resp:
+                    raw = resp.read(settings.MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > settings.MAX_RESPONSE_BYTES:
+                        raise RuntimeError("LLM response exceeded configured size limit")
+                    return json.loads(raw.decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                # Contract errors (bad request, auth, unknown model) are not
+                # transient: retrying them only burns the budget.
+                if exc.code not in RETRYABLE_HTTP_STATUS:
+                    raise
+                if attempt >= LLM_MAX_ATTEMPTS:
+                    raise ProviderRateLimited(
+                        f"PROVIDER_RATE_LIMITED after {attempt} attempts (HTTP {exc.code})"
+                    ) from exc
+                retry_after = _retry_after_seconds(exc)
+                wait = (
+                    retry_after
+                    if retry_after is not None
+                    else LLM_BACKOFF_SECONDS[min(attempt - 1, len(LLM_BACKOFF_SECONDS) - 1)]
+                )
+                if waited + wait > LLM_MAX_TOTAL_WAIT_SECONDS:
+                    raise ProviderRateLimited(
+                        f"PROVIDER_RATE_LIMITED: retry after {wait:.0f}s exceeds the "
+                        f"{LLM_MAX_TOTAL_WAIT_SECONDS:.0f}s budget"
+                    ) from exc
+                logger.warning(
+                    "floor02_llm_retry_http", attempt=attempt, status=exc.code, wait_seconds=wait
+                )
+                time.sleep(wait)
+                waited += wait
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if attempt >= LLM_MAX_ATTEMPTS:
+                    raise ProviderRateLimited(
+                        f"PROVIDER_RATE_LIMITED: provider unreachable after {attempt} attempts ({exc})"
+                    ) from exc
+                wait = LLM_BACKOFF_SECONDS[min(attempt - 1, len(LLM_BACKOFF_SECONDS) - 1)]
+                if waited + wait > LLM_MAX_TOTAL_WAIT_SECONDS:
+                    raise ProviderRateLimited(
+                        f"PROVIDER_RATE_LIMITED: retry wait exceeds the "
+                        f"{LLM_MAX_TOTAL_WAIT_SECONDS:.0f}s budget ({exc})"
+                    ) from exc
+                logger.warning(
+                    "floor02_llm_retry_transport", attempt=attempt, error=str(exc), wait_seconds=wait
+                )
+                time.sleep(wait)
+                waited += wait
+        raise ProviderRateLimited("PROVIDER_RATE_LIMITED: retry budget exhausted")
 
     def _generate_json_model(self, prompt: str, system: str) -> Dict[str, Any]:
         if not self.is_available():
