@@ -599,9 +599,15 @@ export class OverseerControlPlane {
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
         const targetJobId = (mission?.scope as any)?.jobId;
         if (targetJobId) {
+          // A bare status tells the user nothing; surface the node that failed
+          // and its typed reason (e.g. VOICE_PROVIDER_TIMEOUT).
+          const failedNode = Object.values(completedDag.nodes).find((n) => n.status === "FAILED");
+          const detail = failedNode
+            ? ` — ${failedNode.taskId}: ${String(failedNode.error || "no reason reported").slice(0, 500)}`
+            : "";
           await saveJobManifest(targetJobId, {
             status: "failed",
-            error: `Autonomous DAG execution finished with status: ${completedDag.status}`,
+            error: `Autonomous DAG execution finished with status: ${completedDag.status}${detail}`,
           } as any);
         }
       } catch (err: any) {
@@ -963,7 +969,7 @@ export class OverseerControlPlane {
         }
 
         const f01Request = Floor01RuntimeAdapter.fromAnalystReport(
-          `f01_${missionId || "direct"}_${node.taskId}`,
+          `f01_${missionId || "direct"}_${runId || "run"}_${node.taskId}`,
           analystOutput,
           {
             targetAudience: scope.engineSnapshot?.effectiveConfig?.audience || "general_learners",

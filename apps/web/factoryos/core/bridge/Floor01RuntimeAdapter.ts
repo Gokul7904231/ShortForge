@@ -9,6 +9,57 @@
 import { ResearchRuntime } from "../research/ResearchRuntime";
 import type { AnalystReport } from "../contracts/ResearchPassportContracts";
 
+export type Floor01ErrorCategory =
+  | "UNCONFIGURED"
+  | "TIMEOUT"
+  | "UNREACHABLE"
+  | "REJECTED_4XX"
+  | "SERVER_5XX"
+  | "INVALID_RESPONSE"
+  | "CONTRACT_VIOLATION";
+
+export class Floor01ServiceError extends Error {
+  readonly category: Floor01ErrorCategory;
+  readonly targetUrl: string;
+  readonly httpStatus?: number;
+  readonly responseBody?: string;
+  readonly causeDetail?: string;
+
+  constructor(
+    message: string,
+    options: {
+      category: Floor01ErrorCategory;
+      targetUrl: string;
+      httpStatus?: number;
+      responseBody?: string;
+      causeDetail?: string;
+      cause?: unknown;
+    },
+  ) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "Floor01ServiceError";
+    this.category = options.category;
+    this.targetUrl = options.targetUrl;
+    this.httpStatus = options.httpStatus;
+    this.responseBody = options.responseBody;
+    this.causeDetail = options.causeDetail;
+  }
+}
+
+function clampField(value: string, maxLen: number): string {
+  const trimmed = value.trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function formatFetchCause(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = (error as Error & { cause?: unknown }).cause;
+  if (cause instanceof Error) {
+    return `${error.message} (${cause.message})`;
+  }
+  return cause !== undefined ? `${error.message} (${String(cause)})` : error.message;
+}
+
 export interface Floor01RuntimeRequest {
   request_id: string;
   topic_query: string;
@@ -71,12 +122,16 @@ export class Floor01RuntimeAdapter {
       });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
-        throw new Error(
-          "F01_SERVICE_TIMEOUT: canonical F01 service did not respond before the configured deadline.",
+        const causeDetail = `aborted after ${this.timeoutMs}ms`;
+        throw new Floor01ServiceError(
+          `F01_SERVICE_TIMEOUT: ${url} did not respond before the configured deadline (${causeDetail}).`,
+          { category: "TIMEOUT", targetUrl: url, causeDetail, cause: error },
         );
       }
-      throw new Error(
-        "F01_SERVICE_UNREACHABLE: canonical F01 service request failed.",
+      const causeDetail = formatFetchCause(error);
+      throw new Floor01ServiceError(
+        `F01_SERVICE_UNREACHABLE: request to ${url} failed (${causeDetail}).`,
+        { category: "UNREACHABLE", targetUrl: url, causeDetail, cause: error },
       );
     } finally {
       clearTimeout(timeout);
@@ -84,11 +139,32 @@ export class Floor01RuntimeAdapter {
 
     const raw = await response.text();
     if (raw.length > 1_000_000) {
-      throw new Error("F01_SERVICE_RESPONSE_TOO_LARGE: response exceeded the safety limit.");
+      throw new Floor01ServiceError(
+        `F01_SERVICE_RESPONSE_TOO_LARGE: response from ${url} exceeded the safety limit.`,
+        { category: "INVALID_RESPONSE", targetUrl: url, httpStatus: response.status },
+      );
     }
     if (!response.ok) {
-      throw new Error(
-        "F01_SERVICE_EXECUTION_FAILED: HTTP " + response.status + " " + raw.slice(0, 240),
+      const bodySnippet = raw.slice(0, 1000);
+      if (response.status >= 400 && response.status < 500) {
+        throw new Floor01ServiceError(
+          `F01_SERVICE_REJECTED: HTTP ${response.status} from ${url} — ${raw.slice(0, 400)}`,
+          {
+            category: "REJECTED_4XX",
+            targetUrl: url,
+            httpStatus: response.status,
+            responseBody: bodySnippet,
+          },
+        );
+      }
+      throw new Floor01ServiceError(
+        `F01_SERVICE_EXECUTION_FAILED: HTTP ${response.status} from ${url}`,
+        {
+          category: "SERVER_5XX",
+          targetUrl: url,
+          httpStatus: response.status,
+          responseBody: bodySnippet,
+        },
       );
     }
 
@@ -136,13 +212,13 @@ export class Floor01RuntimeAdapter {
     const integrity = ResearchRuntime.verifyResearchPassport(passport);
 
     return {
-      request_id: requestId,
-      topic_query: analystReport.topic,
-      target_audience: input.targetAudience || passport.researchContext?.audience || "general_learners",
-      platform: input.platform || "youtube_shorts",
-      content_format: input.contentFormat || "educational_short",
-      niche_context: input.nicheContext,
-      learning_level: input.learningLevel || "beginner",
+      request_id: clampField(requestId, 128),
+      topic_query: clampField(analystReport.topic, 250),
+      target_audience: clampField(input.targetAudience || passport.researchContext?.audience || "general_learners", 120),
+      platform: clampField(input.platform || "youtube_shorts", 64),
+      content_format: clampField(input.contentFormat || "educational_short", 120),
+      niche_context: input.nicheContext ? clampField(input.nicheContext, 200) : undefined,
+      learning_level: clampField(input.learningLevel || "beginner", 32),
       constraints: input.constraints || {},
       research_context: {
         passport_id: passport.passportId,

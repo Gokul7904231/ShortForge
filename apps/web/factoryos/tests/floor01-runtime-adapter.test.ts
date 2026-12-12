@@ -179,4 +179,81 @@ describe("Floor01RuntimeAdapter", () => {
       }),
     ).rejects.toThrow("F01_SERVICE_TIMEOUT");
   });
+
+  it("distinguishes unreachable network errors with target URL and cause", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 127.0.0.1:8101") });
+      }),
+    );
+
+    const adapter = new Floor01RuntimeAdapter("http://127.0.0.1:8101", "test-key");
+    await expect(
+      adapter.execute({
+        request_id: "req-unreachable",
+        topic_query: "Python decorators",
+        target_audience: "general_learners",
+        platform: "youtube_shorts",
+        content_format: "educational_short",
+      }),
+    ).rejects.toMatchObject({
+      name: "Floor01ServiceError",
+      category: "UNREACHABLE",
+      targetUrl: "http://127.0.0.1:8101/v1/plan",
+      message: expect.stringContaining("ECONNREFUSED"),
+    });
+  });
+
+  it("distinguishes 4xx rejections with target URL, status, and response body", async () => {
+    const body = JSON.stringify({
+      detail: {
+        error: "Aggregate strategy confidence 0.35 is below minimum required threshold 0.70",
+        retryable: true,
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 400, headers: { "content-type": "application/json" } })),
+    );
+
+    const adapter = new Floor01RuntimeAdapter("http://127.0.0.1:8101", "test-key");
+    await expect(
+      adapter.execute({
+        request_id: "req-400",
+        topic_query: "Python decorators",
+        target_audience: "general_learners",
+        platform: "youtube_shorts",
+        content_format: "educational_short",
+      }),
+    ).rejects.toMatchObject({
+      name: "Floor01ServiceError",
+      category: "REJECTED_4XX",
+      targetUrl: "http://127.0.0.1:8101/v1/plan",
+      httpStatus: 400,
+      responseBody: expect.stringContaining("0.35"),
+      message: expect.stringContaining("F01_SERVICE_REJECTED: HTTP 400"),
+    });
+  });
+
+  it("bounds fromAnalystReport fields to Floor01Input schema limits", () => {
+    const longTopic = "A".repeat(320);
+    const req = Floor01RuntimeAdapter.fromAnalystReport("req-bounds", {
+      topic: longTopic,
+      keyFindings: [],
+      hookIntelligence: { recommendedHook: "hook", hookArchetype: "curiosity" },
+      passport: {
+        passportId: "pp_1",
+        missionId: "mis_1",
+        question: "q",
+        confidence: 0.9,
+        sources: [],
+        claims: [],
+        unresolvedIssues: [],
+        provenance: { reachProvider: "test", floorId: "floor00" },
+      },
+    } as any);
+
+    expect(req.topic_query.length).toBeLessThanOrEqual(250);
+  });
 });
