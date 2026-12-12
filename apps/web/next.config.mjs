@@ -30,8 +30,6 @@ const nextConfig = {
     '@daytona/sdk',
     'firebase-admin',
     'googleapis',
-    'mongodb',
-    'bson',
     'cloudinary',
     'nodemailer',
     'sharp',
