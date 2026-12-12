@@ -256,4 +256,59 @@ describe("Floor01RuntimeAdapter", () => {
 
     expect(req.topic_query.length).toBeLessThanOrEqual(250);
   });
+
+  it("parses detail.retryable=false (DuplicateTopic) and detail.retryable=true (LowConfidence) on 4xx", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            detail: { error: "Topic rejected as duplicate", retryable: false },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+
+    const adapter = new Floor01RuntimeAdapter("http://127.0.0.1:8101", "test-key");
+    await expect(
+      adapter.execute({
+        request_id: "req-dup",
+        topic_query: "Python decorators",
+        target_audience: "general_learners",
+        platform: "youtube_shorts",
+        content_format: "educational_short",
+      }),
+    ).rejects.toMatchObject({
+      name: "Floor01ServiceError",
+      category: "REJECTED_4XX",
+      retryable: false,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            detail: { error: "Aggregate strategy confidence 0.35 is below 0.70", retryable: true },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+
+    await expect(
+      adapter.execute({
+        request_id: "req-lowconf",
+        topic_query: "Python decorators",
+        target_audience: "general_learners",
+        platform: "youtube_shorts",
+        content_format: "educational_short",
+      }),
+    ).rejects.toMatchObject({
+      name: "Floor01ServiceError",
+      category: "REJECTED_4XX",
+      retryable: true,
+    });
+  });
 });

@@ -18,16 +18,19 @@ interface FloorProbeTarget {
 }
 
 export async function checkFloorHealthPreflight(options: {
+  mode?: "admission" | "mission-start";
   timeoutMs?: number;
   force?: boolean;
   env?: Record<string, string | undefined>;
 } = {}): Promise<FloorHealthPreflightResult> {
+  const mode = options.mode ?? "admission";
   const env = options.env ?? process.env;
   const isProd = env.NODE_ENV === "production";
   const enforceFlag = env.FACTORYOS_ENFORCE_PREFLIGHT === "true";
 
-  // Keep production decoupled from local floor health probes unless explicitly enabled.
-  if (isProd && !enforceFlag) {
+  // Keep production admission (Vercel) decoupled from local floor health probes unless explicitly enabled.
+  // Mission-start preflight on box1 always checks configured floor URLs.
+  if (mode === "admission" && isProd && !enforceFlag) {
     return { ok: true, skipped: true, unhealthyFloors: [] };
   }
   // Skip in Vitest unless explicitly forced by a preflight test or env flag.

@@ -61,6 +61,7 @@ import { Floor02RuntimeAdapter } from "../adapters/Floor02RuntimeAdapter";
 import { LocalRenderAdapter, type LocalRenderIntent } from "../render/LocalRenderAdapter";
 import { DecisionEngine } from "../intelligence/decision/DecisionEngine";
 import { Floor01RuntimeAdapter } from "../bridge/Floor01RuntimeAdapter";
+import { checkFloorHealthPreflight } from "../bridge/FloorHealthPreflight";
 import { Floor03RuntimeAdapter } from "../bridge/Floor03RuntimeAdapter";
 import { Floor03DurableHandoffStore } from "../bridge/Floor03DurableHandoffStore";
 import { TemplateProductionPipeline } from "../templates/TemplateProductionPipeline";
@@ -549,6 +550,24 @@ export class OverseerControlPlane {
       }
     }
 
+    const preflight = await checkFloorHealthPreflight({ mode: "mission-start" });
+    if (!preflight.ok) {
+      const summary = preflight.unhealthyFloors
+        .map((f) => `${f.floor} (${f.url}: ${f.reason})`)
+        .join("; ");
+      const reason = `FLOOR_PREFLIGHT_FAILED: ${summary}`;
+      if (progressJobId) {
+        const { saveJobManifest } = await import("../../../lib/jobs-history");
+        await saveJobManifest(String(progressJobId), {
+          status: "failed",
+          error: reason,
+        } as any);
+      }
+      const err = new Error(reason) as Error & { retryable?: boolean };
+      err.retryable = false;
+      throw err;
+    }
+
     const executors = this.getTaskExecutorsForFloors(missionId, run.runId);
 
     // Execute Task DAG asynchronously across target floor executors
@@ -926,9 +945,13 @@ export class OverseerControlPlane {
           startedAt,
         });
 
-        let analystOutput = node.dependencyOutputs?.["task_f00_analyst"]?.output || scope.analystReport || sharedScope.analystReport;
+        const attempt = Math.max(1, Number((node as any).attemptCount || 1));
         const requiresUpstreamF00 =
           Array.isArray(node.dependencies) && node.dependencies.includes("task_f00_analyst");
+        let analystOutput =
+          attempt > 1 && !requiresUpstreamF00
+            ? undefined
+            : node.dependencyOutputs?.["task_f00_analyst"]?.output || scope.analystReport || sharedScope.analystReport;
         if (!analystOutput?.passport) {
           if (requiresUpstreamF00) {
             throw new Error("F01_UPSTREAM_RESEARCH_MISSING: Floor 01 requires F00 AnalystReport/ResearchPassport.");
@@ -947,6 +970,7 @@ export class OverseerControlPlane {
             productionSpec?.engine?.contracts?.research ??
             getCompatibilityEngineContracts(engineId).research;
           const researchContract = rawContract ? { engineId, ...rawContract } : undefined;
+          const baseMinSources = Math.max(1, Number(researchContract?.minSources ?? 1));
           const researchLoop = await new ResearchRuntime().executeResearchLoop(
             {
               missionId: missionId || "direct",
@@ -956,7 +980,7 @@ export class OverseerControlPlane {
                 productionSpec?.configuration?.content?.audience,
               methodology: "TREND_SCAN",
               researchContract,
-              targetSourceCount: researchContract?.minSources,
+              targetSourceCount: baseMinSources + (attempt - 1) * 2,
               intent:
                 researchContract?.sourcePolicy ??
                 "Floor 01 evidence acquisition for standard mission without F00.",
@@ -964,12 +988,19 @@ export class OverseerControlPlane {
             { maxIterations: 3, minVerifiedClaims: 1, minConfidence: 0.7 },
           );
           analystOutput = researchLoop.analystReport;
+          if (!analystOutput?.passport?.sources?.length) {
+            const err = new Error(
+              `INSUFFICIENT_RESEARCH_EVIDENCE: Reach returned 0 verified sources for "${topic}" (confidence=${analystOutput?.passport?.confidence ?? 0}).`,
+            ) as Error & { retryable?: boolean };
+            err.retryable = false;
+            throw err;
+          }
           scope.analystReport = analystOutput;
           sharedScope.analystReport = analystOutput;
         }
 
         const f01Request = Floor01RuntimeAdapter.fromAnalystReport(
-          `f01_${missionId || "direct"}_${runId || "run"}_${node.taskId}`,
+          `f01_${missionId || "direct"}_${runId || "run"}_${node.taskId}_a${attempt}`,
           analystOutput,
           {
             targetAudience: scope.engineSnapshot?.effectiveConfig?.audience || "general_learners",

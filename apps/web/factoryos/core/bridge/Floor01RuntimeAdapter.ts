@@ -24,6 +24,7 @@ export class Floor01ServiceError extends Error {
   readonly httpStatus?: number;
   readonly responseBody?: string;
   readonly causeDetail?: string;
+  readonly retryable?: boolean;
 
   constructor(
     message: string,
@@ -33,6 +34,7 @@ export class Floor01ServiceError extends Error {
       httpStatus?: number;
       responseBody?: string;
       causeDetail?: string;
+      retryable?: boolean;
       cause?: unknown;
     },
   ) {
@@ -43,6 +45,7 @@ export class Floor01ServiceError extends Error {
     this.httpStatus = options.httpStatus;
     this.responseBody = options.responseBody;
     this.causeDetail = options.causeDetail;
+    this.retryable = options.retryable;
   }
 }
 
@@ -147,6 +150,15 @@ export class Floor01RuntimeAdapter {
     if (!response.ok) {
       const bodySnippet = raw.slice(0, 1000);
       if (response.status >= 400 && response.status < 500) {
+        let parsedRetryable: boolean | undefined;
+        try {
+          const parsed = JSON.parse(raw) as { detail?: { retryable?: unknown } };
+          if (typeof parsed?.detail?.retryable === "boolean") {
+            parsedRetryable = parsed.detail.retryable;
+          }
+        } catch {
+          // Non-JSON 4xx body; leave retryable undefined.
+        }
         throw new Floor01ServiceError(
           `F01_SERVICE_REJECTED: HTTP ${response.status} from ${url} — ${raw.slice(0, 400)}`,
           {
@@ -154,6 +166,7 @@ export class Floor01RuntimeAdapter {
             targetUrl: url,
             httpStatus: response.status,
             responseBody: bodySnippet,
+            retryable: parsedRetryable,
           },
         );
       }

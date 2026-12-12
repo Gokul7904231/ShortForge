@@ -71,4 +71,25 @@ describe("FloorHealthPreflight", () => {
     expect(result.skipped).toBe(true);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it("enforces floor health at mission-start even in production when floor URLs are configured", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("down", { status: 503 })),
+    );
+
+    const result = await checkFloorHealthPreflight({
+      mode: "mission-start",
+      force: true,
+      env: {
+        NODE_ENV: "production",
+        FLOOR01_SERVICE_URL: "http://127.0.0.1:8101",
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.skipped).toBeUndefined();
+    expect(result.unhealthyFloors).toHaveLength(1);
+    expect(result.unhealthyFloors[0].floor).toBe("f01");
+  });
 });
