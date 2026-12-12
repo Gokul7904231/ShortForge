@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { canRetryJobFailure, classifyJobFailure } from "@/lib/job-failure";
 import {
   X,
   Play,
@@ -1698,7 +1699,14 @@ export default function QuickGenerateOverlay() {
                 (() => {
                   const pctRaw = jobStatus?.progress ?? jobStatus?.progress_percentage ?? null;
                   const pct = typeof pctRaw === "number" && Number.isFinite(pctRaw) ? Math.max(0, Math.min(100, Math.round(pctRaw))) : null;
-                  const isFailed = (jobStatus?.status || "").toLowerCase().includes("failed") || (jobStatus?.detailedStatus || "").toLowerCase().includes("failed");
+                  const failure = classifyJobFailure({
+                    status: jobStatus?.status,
+                    detailedStatus: jobStatus?.detailedStatus,
+                    error,
+                  });
+                  const isFailed = failure !== "none";
+                  const canRetry = canRetryJobFailure(failure);
+                  const isDuplicateTopic = failure === "duplicate_topic";
                   return (
                     <>
                       <div className={`w-16 h-16 rounded-3xl flex items-center justify-center ${isFailed ? "bg-red-500/10 text-red-500" : "bg-[#1677FF]/10 text-[#1677FF] animate-pulse"}`}>
@@ -1706,10 +1714,20 @@ export default function QuickGenerateOverlay() {
                       </div>
                       <div className="w-full max-w-sm space-y-3">
                         <h3 className="text-base font-bold text-[#111827] dark:text-[#F5F7FA]">
-                          {humanStageLabel(jobStatus?.status, jobStatus?.stage)}
+                          {isFailed
+                            ? isDuplicateTopic
+                              ? "Topic already created"
+                              : canRetry
+                                ? "Failed - retryable"
+                                : "Render failed"
+                            : humanStageLabel(jobStatus?.status, jobStatus?.stage)}
                         </h3>
                         <p className="text-xs text-[#667085] dark:text-[#A8B2C1]">
-                          {isFailed ? error || "Render failed — you can retry." : "Generating video assets, audio synthesis, and FFmpeg render..."}
+                          {isFailed
+                            ? isDuplicateTopic
+                              ? "Topic already created — choose a different topic."
+                              : error || "Render failed — you can retry."
+                            : "Generating video assets, audio synthesis, and FFmpeg render..."}
                         </p>
                         {/* Real progress only — indeterminate when null, never fake 45s */}
                         <div className="h-2 rounded-full bg-black/[0.06] dark:bg-white/[0.06] overflow-hidden">
@@ -1721,7 +1739,30 @@ export default function QuickGenerateOverlay() {
                         </div>
                         {pct !== null && <p className="text-[11px] font-mono text-[#667085]">{pct}% — real queue progress</p>}
                         {isFailed && (
-                          <button type="button" onClick={handleStartRender} className="mt-2 px-5 py-2.5 rounded-xl bg-[#1677FF] text-white text-xs font-bold cursor-pointer">Retry render</button>
+                          <div className="mt-2 flex items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="retry-render"
+                              onClick={handleStartRender}
+                              disabled={!canRetry}
+                              className="px-5 py-2.5 rounded-xl bg-[#1677FF] text-white text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              Retry render
+                            </button>
+                            {!canRetry && (
+                              <button
+                                type="button"
+                                data-testid="change-topic"
+                                onClick={() => {
+                                  setError("");
+                                  setStep("IDEA");
+                                }}
+                                className="px-5 py-2.5 rounded-xl border border-[#1677FF]/40 text-[#1677FF] text-xs font-bold cursor-pointer"
+                              >
+                                Change topic
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
 
