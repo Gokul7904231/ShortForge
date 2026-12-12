@@ -804,6 +804,21 @@ export class OverseerControlPlane {
     ];
   }
 
+  private resolveFloorResearchContract(scope: Record<string, any>) {
+    const productionSpec = scope.productionSpec as any;
+    const engineId = String(
+      scope.contentEngine ||
+        scope.engineSnapshot?.engineId ||
+        productionSpec?.engine?.engineId ||
+        "quiz",
+    ).trim();
+    const rawContract =
+      productionSpec?.engine?.contracts?.research ??
+      getCompatibilityEngineContracts(engineId).research;
+    const researchContract = rawContract ? { engineId, ...rawContract } : undefined;
+    return { productionSpec, researchContract };
+  }
+
   private getTaskExecutorsForFloors(missionId?: string, runId?: string) {
     const sharedScope: Record<string, any> = {};
 
@@ -850,9 +865,7 @@ export class OverseerControlPlane {
           );
         }
 
-        const productionSpec = scope.productionSpec as any;
-        const researchContract =
-          productionSpec?.engine?.contracts?.research ?? undefined;
+        const { productionSpec, researchContract } = this.resolveFloorResearchContract(scope);
 
         const researchRuntime = new ResearchRuntime();
         const researchLoop = await researchRuntime.executeResearchLoop(
@@ -959,17 +972,7 @@ export class OverseerControlPlane {
           const topic = String(
             scope.topic ?? node.payload?.topic ?? node.payload?.command ?? "Short Video",
           ).trim();
-          const productionSpec = scope.productionSpec as any;
-          const engineId = String(
-            scope.contentEngine ||
-              scope.engineSnapshot?.engineId ||
-              productionSpec?.engine?.engineId ||
-              "quiz",
-          ).trim();
-          const rawContract =
-            productionSpec?.engine?.contracts?.research ??
-            getCompatibilityEngineContracts(engineId).research;
-          const researchContract = rawContract ? { engineId, ...rawContract } : undefined;
+          const { productionSpec, researchContract } = this.resolveFloorResearchContract(scope);
           const baseMinSources = Math.max(1, Number(researchContract?.minSources ?? 1));
           const researchLoop = await new ResearchRuntime().executeResearchLoop(
             {
