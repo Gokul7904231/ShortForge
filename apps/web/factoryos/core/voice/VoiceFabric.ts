@@ -554,16 +554,56 @@ export class KokoroVoiceEngine implements IVoiceEngine {
     this.lastHealthTargetUrl = healthUrl;
     try {
       const res = await fetch(healthUrl, { signal: AbortSignal.timeout(5000) });
-      if (!res.ok) {
-        this.lastHealthError = `HTTP ${res.status}`;
-        return false;
+      if (res.ok) {
+        this.lastHealthError = undefined;
+        return true;
       }
-      this.lastHealthError = undefined;
-      return true;
+      this.lastHealthError = `HTTP ${res.status}`;
     } catch (err: any) {
       this.lastHealthError = err?.cause?.message || err?.message || String(err);
-      return false;
     }
+
+    // Optional dev-only lazy-start on first TTS request; production remains strictly decoupled.
+    if (
+      process.env.NODE_ENV !== "production" &&
+      process.env.KOKORO_LAZY_START === "true" &&
+      /^https?:\/\/(127\.0\.0\.1|localhost):8200$/i.test(base)
+    ) {
+      try {
+        const { spawn } = await import("node:child_process");
+        const repoRoot = path.resolve(process.cwd(), "..", "..");
+        const renderDir = fs.existsSync(path.join(repoRoot, "services", "rendering-engine"))
+          ? path.join(repoRoot, "services", "rendering-engine")
+          : path.join(process.cwd(), "services", "rendering-engine");
+        if (fs.existsSync(path.join(renderDir, "tts_api.py"))) {
+          const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+          const child = spawn(
+            python,
+            ["-m", "uvicorn", "tts_api:app", "--host", "127.0.0.1", "--port", "8200"],
+            {
+              cwd: renderDir,
+              env: { ...process.env, ORT_INTRA_OP_THREADS: process.env.ORT_INTRA_OP_THREADS || "2" },
+              detached: true,
+              stdio: "ignore",
+            },
+          );
+          child.unref();
+          for (let i = 0; i < 15; i += 1) {
+            await new Promise((r) => setTimeout(r, 1000));
+            try {
+              const probe = await fetch(healthUrl, { signal: AbortSignal.timeout(1500) });
+              if (probe.ok) {
+                this.lastHealthError = undefined;
+                return true;
+              }
+            } catch {}
+          }
+        }
+      } catch (lazyErr: any) {
+        this.lastHealthError = lazyErr?.message || String(lazyErr);
+      }
+    }
+    return false;
   }
 
   async synthesize(text: string, profile: VoiceProfile, outputDir?: string): Promise<VoiceArtifact> {

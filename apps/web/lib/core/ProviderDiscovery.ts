@@ -26,6 +26,15 @@ class ProviderDiscoveryClass implements RuntimeComponent {
       return;
     }
 
+    if (
+      process.env.NODE_ENV !== "production" &&
+      process.env.ENABLE_BOOT_PROVIDER_DISCOVERY !== "true"
+    ) {
+      this.initialized = true;
+      this.isReady = true;
+      return;
+    }
+
     if (this.initPromise) {
       return this.initPromise;
     }
