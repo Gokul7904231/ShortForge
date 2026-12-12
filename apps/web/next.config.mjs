@@ -65,6 +65,8 @@ const nextConfig = {
       './node_modules/google-gax/node_modules/gcp-metadata/**/*',
       './node_modules/json-bigint/**/*',
       './node_modules/bignumber.js/**/*',
+      './node_modules/bson/**/*',
+      './node_modules/mongodb/**/*',
     ],
   },
   outputFileTracingExcludes: {
