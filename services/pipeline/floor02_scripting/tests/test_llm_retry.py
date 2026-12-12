@@ -4,6 +4,7 @@ A burst of concurrent floor calls returns 429 from the provider; that must be
 absorbed rather than failing the DAG, while contract errors stay immediate.
 """
 
+import io
 import urllib.error
 
 import pytest
@@ -30,9 +31,9 @@ class _FakeResponse:
         return False
 
 
-def _http_error(status: int, retry_after: str | None = None) -> urllib.error.HTTPError:
+def _http_error(status: int, retry_after: str | None = None, body: bytes | None = None) -> urllib.error.HTTPError:
     headers = {"Retry-After": retry_after} if retry_after is not None else {}
-    return urllib.error.HTTPError("https://provider.invalid", status, "err", headers, None)
+    return urllib.error.HTTPError("https://provider.invalid", status, "err", headers, io.BytesIO(body or b""))
 
 
 @pytest.fixture
@@ -98,6 +99,42 @@ def test_retry_after_beyond_budget_fails_fast(adapter, monkeypatch):
         raise _http_error(429, retry_after="120")
 
     monkeypatch.setattr(adapter_module.urllib.request, "urlopen", slow_retry)
+
+    with pytest.raises(ProviderRateLimited):
+        _post(adapter)
+    assert len(calls) == 1
+
+
+def test_body_retry_delay_is_honoured(adapter, monkeypatch):
+    calls, waits = [], []
+    monkeypatch.setattr(adapter_module.time, "sleep", lambda s: waits.append(s))
+
+    def reset_window(_req, timeout=None):
+        calls.append(1)
+        if len(calls) == 1:
+            raise _http_error(
+                429,
+                body=(
+                    '{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":'
+                    '"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"13s"}]}}'
+                ).encode(),
+            )
+        return _FakeResponse(b'{"ok": true}')
+
+    monkeypatch.setattr(adapter_module.urllib.request, "urlopen", reset_window)
+
+    assert _post(adapter) == {"ok": True}
+    assert waits == [13.0]
+
+
+def test_body_retry_delay_beyond_budget_fails_fast(adapter, monkeypatch):
+    calls = []
+
+    def too_long(_req, timeout=None):
+        calls.append(1)
+        raise _http_error(429, body=b'{"error":{"details":[{"retryDelay":"90s"}]}}')
+
+    monkeypatch.setattr(adapter_module.urllib.request, "urlopen", too_long)
 
     with pytest.raises(ProviderRateLimited):
         _post(adapter)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -27,7 +28,9 @@ logger = structlog.get_logger(__name__)
 # failures, with a bounded budget so the DAG never hangs on a provider.
 LLM_MAX_ATTEMPTS = int(os.getenv("FLOOR02_LLM_MAX_ATTEMPTS", "3"))
 LLM_BACKOFF_SECONDS = (2.0, 4.0)
-LLM_MAX_TOTAL_WAIT_SECONDS = float(os.getenv("FLOOR02_LLM_MAX_TOTAL_WAIT_SECONDS", "15"))
+# Gemini's free tier counts requests per minute and reports the reset window, so
+# a burst that saturates the minute needs a wait that crosses it (up to 60 s).
+LLM_MAX_TOTAL_WAIT_SECONDS = float(os.getenv("FLOOR02_LLM_MAX_TOTAL_WAIT_SECONDS", "60"))
 RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
 
 
@@ -43,7 +46,17 @@ def _retry_after_seconds(exc: urllib.error.HTTPError) -> Optional[float]:
     try:
         return max(0.0, float(raw))
     except (TypeError, ValueError):
+        pass
+    # Providers that omit the header carry the wait in the body, e.g. Gemini's
+    # "retryDelay": "13s" or "Please try again in 13.32s".
+    try:
+        body = exc.read().decode("utf-8", "replace")
+    except Exception:
         return None
+    match = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body) or re.search(
+        r"try again in (\d+(?:\.\d+)?)\s*s", body, re.IGNORECASE
+    )
+    return float(match.group(1)) if match else None
 
 
 
