@@ -73,6 +73,7 @@ export interface Floor01RuntimeRequest {
   learning_level?: string;
   constraints?: Record<string, unknown>;
   research_context?: Record<string, unknown>;
+  topic_dedupe?: "allow" | "strict";
 }
 
 export class Floor01RuntimeAdapter {
@@ -219,6 +220,7 @@ export class Floor01RuntimeAdapter {
       nicheContext?: string;
       learningLevel?: string;
       constraints?: Record<string, unknown>;
+      topicDedupe?: "allow" | "strict";
     } = {},
   ): Floor01RuntimeRequest {
     const passport = analystReport.passport;
@@ -233,6 +235,7 @@ export class Floor01RuntimeAdapter {
       niche_context: input.nicheContext ? clampField(input.nicheContext, 200) : undefined,
       learning_level: clampField(input.learningLevel || "beginner", 32),
       constraints: input.constraints || {},
+      topic_dedupe: input.topicDedupe,
       research_context: {
         passport_id: passport.passportId,
         mission_id: passport.missionId,

@@ -61,6 +61,7 @@ import { Floor02RuntimeAdapter } from "../adapters/Floor02RuntimeAdapter";
 import { LocalRenderAdapter, type LocalRenderIntent } from "../render/LocalRenderAdapter";
 import { DecisionEngine } from "../intelligence/decision/DecisionEngine";
 import { Floor01RuntimeAdapter } from "../bridge/Floor01RuntimeAdapter";
+import { resolveTopicDedupe } from "@/lib/topic-dedupe";
 import { checkFloorHealthPreflight } from "../bridge/FloorHealthPreflight";
 import { Floor03RuntimeAdapter } from "../bridge/Floor03RuntimeAdapter";
 import { Floor03DurableHandoffStore } from "../bridge/Floor03DurableHandoffStore";
@@ -1029,6 +1030,10 @@ export class OverseerControlPlane {
             nicheContext: scope.productionSpec?.configuration?.content?.niche,
             learningLevel: scope.productionSpec?.configuration?.content?.learningLevel || "beginner",
             constraints: scope.productionSpec?.configuration?.content?.constraints || {},
+            topicDedupe: resolveTopicDedupe(
+              scope.contentType,
+              scope.productionSpec?.configuration?.content?.topicDedupe,
+            ),
           },
         );
 
