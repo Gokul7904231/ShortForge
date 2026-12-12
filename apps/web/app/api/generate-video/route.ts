@@ -3,7 +3,7 @@ import { z } from "zod";
 import crypto from "crypto";
 
 import { saveJobManifest } from "@/lib/jobs-history";
-import { enqueueMission } from "@/lib/mission-queue";
+import { admitMission } from "@/lib/mission-queue";
 import { handOffMission } from "@/lib/generate-video-mission";
 import { EngineRegistry } from "@/lib/core/EngineRegistry";
 import { compileProductionSpec } from "@/factoryos/core/engines/ProductionSpecCompiler";
@@ -11,6 +11,7 @@ import { EngineJobSnapshot } from "@/lib/core/EngineContracts";
 import { advancePointer, hasHardcodedCountry } from "@/lib/quiz/GeoRotationService";
 import { resolveTreasuryEntitlementTier } from "@/factoryos/core/treasury/TreasuryEntitlementPolicy";
 import { getUserQuota } from "@/lib/quota/quota-service";
+import { checkFloorHealthPreflight } from "@/factoryos/core/bridge/FloorHealthPreflight";
 
 const SceneInputSchema = z.object({
   id: z.union([z.number(), z.string()]).optional(),
@@ -76,6 +77,17 @@ export async function POST(req: Request) {
   let missionId = "";
   let userRole = "USER";
 
+  // Per-phase admission timing: the 202 must stay inside the control-plane
+  // budget, so each phase is attributable instead of one opaque number.
+  const startedAt = Date.now();
+  const timings: Record<string, number> = {};
+  let markAt = startedAt;
+  const mark = (label: string) => {
+    const now = Date.now();
+    timings[label] = now - markAt;
+    markAt = now;
+  };
+
   const deviceContext = extractDeviceContext(req);
   try {
     let authenticatedUser: any = null;
@@ -96,6 +108,7 @@ export async function POST(req: Request) {
     userId = authenticatedUser.uid;
     userRole = (authenticatedUser.role || "USER").toUpperCase();
     const tier = resolveTreasuryEntitlementTier(userRole);
+    mark("auth");
 
     const body = await req.json();
     const parsed = GenerateVideoRequestSchema.safeParse(body);
@@ -323,6 +336,7 @@ export async function POST(req: Request) {
     finalPayload.engineId = engineId;
     finalPayload.engineSnapshot = engineSnapshot;
     finalPayload.productionSpec = productionSpec;
+    mark("spec");
 
     // Execution token: strong crypto — never jobId fallback (const-time compared in callback)
     const executionToken = crypto.randomBytes(32).toString("hex");
@@ -333,15 +347,33 @@ export async function POST(req: Request) {
     finalPayload.missionId = missionId;
     finalPayload.executionAuthority = executionAuthority;
 
-    // Initialize document in Firestore as single source of truth
-    await saveJobManifest(jobId, finalPayload);
+    // Preflight floor health in non-production before admitting a 202 job.
+    const preflight = await checkFloorHealthPreflight();
+    if (!preflight.ok) {
+      const summary = preflight.unhealthyFloors
+        .map((f) => `${f.floor} (${f.url}: ${f.reason})`)
+        .join("; ");
+      return NextResponse.json(
+        {
+          error: `Floor preflight failed: ${summary}`,
+          code: "FLOOR_PREFLIGHT_FAILED",
+          unhealthyFloors: preflight.unhealthyFloors,
+        },
+        { status: 503 },
+      );
+    }
+
+    // One committed batch: the manifest and its queue request become durable
+    // before any 202 is returned, so a client can never poll a ghost job.
+    await admitMission({ jobId, missionId, manifest: finalPayload });
+    mark("persist");
 
     // FactoryOS is the sole execution authority. Admission persists the job and
     // hands the mission to the orchestrator; Treasury reserves the generation
     // slot inside that mission. The client polls /api/job-status, which reads
     // the manifest the orchestrator updates.
-    await enqueueMission({ jobId, missionId });
     const handOff = await handOffMission(jobId);
+    mark("handoff");
     if (!handOff.ok) {
       const reason = `Orchestrator hand-off failed: ${handOff.reason}`;
       await saveJobManifest(jobId, { status: "failed", error: reason });
@@ -351,6 +383,8 @@ export async function POST(req: Request) {
       );
     }
 
+    timings.total = Date.now() - startedAt;
+    console.log("[generate-video] admission timings", JSON.stringify(timings));
     return NextResponse.json(
       {
         jobId,
@@ -359,6 +393,7 @@ export async function POST(req: Request) {
         status: "queued",
         authority: "factoryos",
         execution: handOff.mode,
+        timingsMs: timings,
       },
       { status: 202 },
     );

@@ -40,6 +40,31 @@ export async function enqueueMission(input: {
   return record;
 }
 
+/**
+ * Durable admission: the job manifest and its queue request are committed in
+ * one batch, so a 202 can never point at a job that was not written.
+ */
+export async function admitMission(input: {
+  jobId: string;
+  missionId?: string;
+  manifest: Record<string, any>;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  // Firestore rejects undefined values; the manifest is plain JSON data.
+  const manifest = JSON.parse(JSON.stringify(input.manifest));
+  const batch = db.batch();
+  batch.set(db.collection("videos").doc(input.jobId), { ...manifest, updatedAt: now }, { merge: true });
+  const request: Record<string, any> = {
+    jobId: input.jobId,
+    status: "pending",
+    attempts: 0,
+    enqueuedAt: now,
+  };
+  if (input.missionId) request.missionId = input.missionId;
+  batch.set(db.collection(COLLECTION).doc(input.jobId), request, { merge: true });
+  await batch.commit();
+}
+
 export async function readMissionRequest(jobId: string): Promise<MissionRequest | null> {
   const snap: any = await db.collection(COLLECTION).doc(jobId).get();
   if (!snap?.exists) return null;
