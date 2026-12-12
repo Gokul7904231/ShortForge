@@ -60,6 +60,19 @@ describe("mission hand-off", () => {
     );
   });
 
+  it("admission never boots the FactoryOS controller", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const source = fs.readFileSync(
+      path.join(process.cwd(), "app", "api", "generate-video", "route.ts"),
+      "utf-8",
+    );
+    // Booting the controller mkdirs disk state, which is read-only on the
+    // control plane and used to fail every admission with ENOENT.
+    expect(source).not.toContain("getFactoryOSController");
+    expect(source).not.toContain("TreasuryQuotaAdmission");
+  });
+
   it("hand-off fails closed with a clear reason when the orchestrator is unreachable", async () => {
     process.env.ORCHESTRATOR_URL = "https://orchestrator.invalid";
     process.env.MISSION_INTAKE_SECRET = "test-secret";

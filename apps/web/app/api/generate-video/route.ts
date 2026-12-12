@@ -10,12 +10,7 @@ import { compileProductionSpec } from "@/factoryos/core/engines/ProductionSpecCo
 import { EngineJobSnapshot } from "@/lib/core/EngineContracts";
 import { advancePointer, hasHardcodedCountry } from "@/lib/quiz/GeoRotationService";
 import { resolveTreasuryEntitlementTier } from "@/factoryos/core/treasury/TreasuryEntitlementPolicy";
-import {
-  TreasuryQuotaAdmission,
-  type TreasuryQuotaReservationResult,
-} from "@/factoryos/core/treasury/TreasuryQuotaAdmission";
-import type { AutonomousFactoryController } from "@/factoryos/core/controller/AutonomousFactoryController";
-import type { TreasuryModelExecutionContext } from "@/ai/provider";
+import { getUserQuota } from "@/lib/quota/quota-service";
 
 const SceneInputSchema = z.object({
   id: z.union([z.number(), z.string()]).optional(),
@@ -80,28 +75,6 @@ export async function POST(req: Request) {
   let jobId = "";
   let missionId = "";
   let userRole = "USER";
-  let controller: AutonomousFactoryController | undefined;
-  let preparedEconomicCommand:
-    | { runId: string; overseerCommandId: string; missionId: string }
-    | undefined;
-  let treasuryQuotaAdmission: TreasuryQuotaAdmission | undefined;
-  let treasuryQuotaReservation: TreasuryQuotaReservationResult | undefined;
-
-  const releaseGenerationAdmission = async () => {
-    if (treasuryQuotaReservation?.reservation && treasuryQuotaAdmission) {
-      await treasuryQuotaAdmission.releaseGenerationSlot(
-        treasuryQuotaReservation.reservation.reservationId,
-        userId,
-        userRole,
-        jobId,
-      ).catch(() => {});
-      treasuryQuotaReservation = undefined;
-      return;
-    }
-    // No Treasury reservation exists to release. This can occur before
-    // admission is established; do not re-enter the legacy quota authority.
-    return;
-  };
 
   const deviceContext = extractDeviceContext(req);
   try {
@@ -138,7 +111,6 @@ export async function POST(req: Request) {
     missionId = `mis_${jobId.replace(/^job_/, "")}`;
     const executionAuthority =
       (process.env.EXECUTION_AUTHORITY || "factoryos").toLowerCase();
-    const production = process.env.NODE_ENV === "production";
 
     if (executionAuthority !== "factoryos") {
       throw new Error(
@@ -146,108 +118,20 @@ export async function POST(req: Request) {
       );
     }
 
-    const { getFactoryOSController } = await import("@/lib/overseer/factoryos-runtime");
-    controller = await getFactoryOSController();
-
-    if (!controller.overseer) {
-      throw new Error("[generate-video] Overseer control plane is unavailable");
-    }
-
-    preparedEconomicCommand =
-      controller.overseer.prepareEconomicCommand({
-        command: `Generate Video: ${parsed.data.topic}`,
-        missionId,
-        mode: "autonomous",
-      });
-
-    if (!controller.treasuryService) {
-      throw new Error(
-        "TreasuryService is unavailable; production generation requires the Treasury economic admission path.",
-      );
-    }
-
-    const factoryAccountId = process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos";
-    await controller.treasuryService.getLedger().atomic(async (tx) => {
-      const current = await tx.getAccount(factoryAccountId);
-      if (current && current.mode === "FROZEN") {
-        await tx.putAccount({
-          ...current,
-          mode: "OPEN",
-          version: current.version + 1,
-          updatedAt: new Date().toISOString(),
-        });
-      }
-    });
-
-    treasuryQuotaAdmission = new TreasuryQuotaAdmission(
-      controller.treasuryService,
-    );
-      try {
-        treasuryQuotaReservation =
-          await treasuryQuotaAdmission.reserveGenerationSlot({
-            userId,
-            role: userRole,
-            jobId,
-            missionId,
-            runId: preparedEconomicCommand.runId,
-            overseerCommandId: preparedEconomicCommand.overseerCommandId,
-            expiresAt: new Date(
-              Date.now() + 15 * 60 * 1000,
-            ).toISOString(),
-          });
-      } catch (quotaErr: any) {
-        if (
-          quotaErr?.name === "QuotaExceededError"
-        ) {
-          return NextResponse.json(
-            {
-              error: quotaErr.message,
-              quota: quotaErr.quotaInfo,
-              code: "QUOTA_EXCEEDED",
-            },
-            { status: 429 },
-          );
-        }
-        throw quotaErr;
-      }
-
-    const treasuryModelContext: TreasuryModelExecutionContext | undefined =
-      controller?.treasuryService && preparedEconomicCommand
-        ? {
-            treasuryService: controller.treasuryService,
-            accountId:
-              process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos",
-            overseerCommandId:
-              preparedEconomicCommand.overseerCommandId,
-            missionId,
-            runId: preparedEconomicCommand.runId,
-            floorId: "floor02_scripting",
-            taskId: jobId + ":model",
-            scopeFingerprint: crypto
-              .createHash("sha256")
-              .update(
-                JSON.stringify({
-                  jobId,
-                  missionId,
-                  topic: parsed.data.topic,
-                  contentType: parsed.data.contentType || "MOTIVATIONAL",
-                }),
-              )
-              .digest("hex"),
-            priority: "NORMAL",
-            maxRetries: 0,
-            maxCostUsd: Number(
-              process.env.FACTORYOS_MAX_INFERENCE_RESERVATION_USD || "0.10",
-            ),
-            preferredProviderId:
-              parsed.data.provider || parsed.data.providerOverride,
-            subtask: "content_generation",
-          }
-        : undefined;
-
-    if (production && !treasuryModelContext) {
-      throw new Error(
-        "[generate-video] Production model work requires a Treasury model execution context",
+    // Read-only quota precheck. Admission must not boot the controller or
+    // write local state on the control plane: Treasury owns the authoritative
+    // generation-slot reservation, and it runs inside the mission on the
+    // orchestrator. This projection-only read keeps an exhausted user from
+    // queueing a job the orchestrator would have to reject.
+    const quota = await getUserQuota(userId, userRole);
+    if (!quota.isUnlimited && quota.isExceeded) {
+      return NextResponse.json(
+        {
+          error: `Generation quota exhausted (used ${quota.totalUsed}/${quota.limit}).`,
+          quota,
+          code: "QUOTA_EXCEEDED",
+        },
+        { status: 429 },
       );
     }
 
@@ -259,7 +143,6 @@ export async function POST(req: Request) {
     const engineDef = await EngineRegistry.getEngine(engineId);
 
     if (!engineDef) {
-      await releaseGenerationAdmission();
       return NextResponse.json(
         { error: `Unknown Content Engine "${engineId}".`, code: "ENGINE_NOT_FOUND" },
         { status: 422 }
@@ -328,7 +211,6 @@ export async function POST(req: Request) {
         userConfig: filteredConfig,
       }).spec;
     } catch (specError: any) {
-      await releaseGenerationAdmission();
       return NextResponse.json(
         {
           error: specError?.message ?? "Invalid engine configuration",
@@ -450,22 +332,19 @@ export async function POST(req: Request) {
 
     finalPayload.missionId = missionId;
     finalPayload.executionAuthority = executionAuthority;
-    finalPayload.overseerCommandId = preparedEconomicCommand?.overseerCommandId;
-    finalPayload.treasuryQuotaReservationId =
-      treasuryQuotaReservation?.reservation?.reservationId;
 
     // Initialize document in Firestore as single source of truth
     await saveJobManifest(jobId, finalPayload);
 
-    // FactoryOS is the sole execution authority: admission reserves quota and
-    // persists the job, then hands the mission to the orchestrator. The client
-    // polls /api/job-status, which reads the manifest the orchestrator updates.
+    // FactoryOS is the sole execution authority. Admission persists the job and
+    // hands the mission to the orchestrator; Treasury reserves the generation
+    // slot inside that mission. The client polls /api/job-status, which reads
+    // the manifest the orchestrator updates.
     await enqueueMission({ jobId, missionId });
     const handOff = await handOffMission(jobId);
     if (!handOff.ok) {
       const reason = `Orchestrator hand-off failed: ${handOff.reason}`;
       await saveJobManifest(jobId, { status: "failed", error: reason });
-      await releaseGenerationAdmission().catch(() => {});
       return NextResponse.json(
         { error: reason, jobId, code: "ORCHESTRATOR_UNREACHABLE" },
         { status: 503 },
@@ -486,11 +365,6 @@ export async function POST(req: Request) {
 
   } catch (err: any) {
     console.error("[generate-video] admission failed:", err?.stack ?? err);
-    if (userId && jobId) {
-      try {
-        await releaseGenerationAdmission();
-      } catch {}
-    }
     return NextResponse.json(
       { error: err?.message ?? "Failed to generate video" },
       { status: 500 }

@@ -169,8 +169,16 @@ export async function runQueuedMission(jobId: string): Promise<{ missionId: stri
   if (!job) throw new Error(`[mission] Unknown job ${jobId}`);
 
   const { getFactoryOSController } = await import("./overseer/factoryos-runtime");
+  const { TreasuryQuotaAdmission } = await import(
+    "../factoryos/core/treasury/TreasuryQuotaAdmission"
+  );
   const controller = await getFactoryOSController();
   if (!controller?.overseer) throw new Error("[mission] Overseer control plane is unavailable");
+  if (!controller.treasuryService) {
+    throw new Error(
+      "[mission] TreasuryService is unavailable; generation requires the Treasury economic admission path",
+    );
+  }
 
   const missionId = job.missionId || `mis_${jobId.replace(/^job_/, "")}`;
   const prepared = controller.overseer.prepareEconomicCommand({
@@ -179,23 +187,55 @@ export async function runQueuedMission(jobId: string): Promise<{ missionId: stri
     mode: "autonomous",
   });
 
-  const treasuryContext =
-    controller.treasuryService && prepared
-      ? {
-          treasuryService: controller.treasuryService,
-          accountId: process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos",
-          overseerCommandId: prepared.overseerCommandId,
-          missionId,
-          runId: prepared.runId,
-          floorId: "floor02_scripting",
-          taskId: `${jobId}:model`,
-          scopeFingerprint: jobId,
-          priority: "NORMAL" as const,
-          maxRetries: 0,
-          maxCostUsd: Number(process.env.FACTORYOS_MAX_INFERENCE_RESERVATION_USD || "0.10"),
-          subtask: "content_generation",
-        }
-      : undefined;
+  // The orchestrator owns the economic gate: admission on the control plane
+  // only ran a read-only quota precheck. Re-open a frozen factory account the
+  // same way admission used to, so a freeze cannot wedge every job.
+  const factoryAccountId = process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos";
+  await controller.treasuryService.getLedger().atomic(async (tx) => {
+    const current = await tx.getAccount(factoryAccountId);
+    if (current && current.mode === "FROZEN") {
+      await tx.putAccount({
+        ...current,
+        mode: "OPEN",
+        version: current.version + 1,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  });
+
+  const quotaAdmission = new TreasuryQuotaAdmission(controller.treasuryService);
+  const quotaReservation = await quotaAdmission.reserveGenerationSlot({
+    userId: job.userId,
+    role: job.tier || "BASIC",
+    jobId,
+    missionId,
+    runId: prepared.runId,
+    overseerCommandId: prepared.overseerCommandId,
+    expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+  });
+
+  const admissionPatch: Record<string, any> = {
+    overseerCommandId: prepared.overseerCommandId,
+  };
+  if (quotaReservation.reservation?.reservationId) {
+    admissionPatch.treasuryQuotaReservationId = quotaReservation.reservation.reservationId;
+  }
+  await saveJobManifest(jobId, admissionPatch);
+
+  const treasuryContext = {
+    treasuryService: controller.treasuryService,
+    accountId: process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos",
+    overseerCommandId: prepared.overseerCommandId,
+    missionId,
+    runId: prepared.runId,
+    floorId: "floor02_scripting",
+    taskId: `${jobId}:model`,
+    scopeFingerprint: jobId,
+    priority: "NORMAL" as const,
+    maxRetries: 0,
+    maxCostUsd: Number(process.env.FACTORYOS_MAX_INFERENCE_RESERVATION_USD || "0.10"),
+    subtask: "content_generation",
+  };
 
   try {
     // The content phase is real work the user is waiting on; show it instead of
@@ -237,8 +277,10 @@ export async function runQueuedMission(jobId: string): Promise<{ missionId: stri
           script: content.script,
           scenes: content.scenes,
           engineSnapshot: job.engineSnapshot,
-          overseerCommandId: prepared?.overseerCommandId,
-          treasuryQuotaReservationId: job.treasuryQuotaReservationId,
+          overseerCommandId: prepared.overseerCommandId,
+          treasuryQuotaReservationId:
+            quotaReservation.reservation?.reservationId ||
+            job.treasuryQuotaReservationId,
         },
       },
       prepared,
@@ -248,6 +290,17 @@ export async function runQueuedMission(jobId: string): Promise<{ missionId: stri
     return { missionId };
   } catch (err: any) {
     const message = err?.message ?? "Mission execution failed";
+    // A mission that never settled must not consume the user's slot.
+    if (quotaReservation.reservation?.reservationId) {
+      await quotaAdmission
+        .releaseGenerationSlot(
+          quotaReservation.reservation.reservationId,
+          job.userId,
+          job.tier || "BASIC",
+          jobId,
+        )
+        .catch(() => {});
+    }
     await saveJobManifest(jobId, { status: "failed", error: message } as any).catch(() => {});
     await finishMissionRequest(jobId, "failed", message).catch(() => {});
     throw err;

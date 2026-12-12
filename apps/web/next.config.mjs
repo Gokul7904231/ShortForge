@@ -67,6 +67,9 @@ const nextConfig = {
       './node_modules/bignumber.js/**/*',
       './node_modules/bson/**/*',
       './node_modules/mongodb/**/*',
+      // EngineDiscovery scans this directory at request time; the control
+      // plane admits jobs on Vercel, where only traced files exist.
+      './content-engines/**/*',
     ],
   },
   outputFileTracingExcludes: {
