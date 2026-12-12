@@ -25,9 +25,12 @@ export async function getFactoryOSController(): Promise<AutonomousFactoryControl
   }
 
   global.__FACTORYOS_CONTROLLER_BOOT_PROMISE__ = (async () => {
+    // The orchestrator keeps its state on disk; a serverless host only has /tmp.
     const storagePath =
       process.env.FACTORYOS_RUNTIME_DIR ||
-      path.join(os.tmpdir(), "shortforge-factoryos-runtime");
+      (process.env.VERCEL
+        ? path.join(os.tmpdir(), "shortforge-factoryos-runtime")
+        : path.join(process.cwd(), "data", "factoryos_presence_runtime"));
     if (!fs.existsSync(storagePath)) {
       fs.mkdirSync(storagePath, { recursive: true });
     }
