@@ -163,4 +163,55 @@ describe("Kokoro TTS wiring", () => {
       /KOKORO_TTS_URL/
     );
   });
+
+  it("throws VOICE_SERVICE_UNREACHABLE (not credentials not configured) when KOKORO_TTS_URL is set but unreachable", async () => {
+    process.env.KOKORO_TTS_URL = "http://127.0.0.1:18999";
+    const fabric = new VoiceFabric();
+    await expect(
+      fabric.synthesize("unreachable kokoro", undefined, { outputDir, allowFallback: false }),
+    ).rejects.toMatchObject({
+      name: "VoiceServiceError",
+      category: "VOICE_SERVICE_UNREACHABLE",
+      targetUrl: "http://127.0.0.1:18999/health",
+      message: expect.stringContaining("LIVE_PROVIDER_REQUIRED"),
+    });
+  });
+
+  it("throws VOICE_SYNTH_FAILED with targetUrl and httpStatus when Kokoro /synthesize returns 500", async () => {
+    failMode = true;
+    const fabric = new VoiceFabric();
+    await expect(
+      fabric.synthesize("synth 500", undefined, { outputDir, allowFallback: false }),
+    ).rejects.toMatchObject({
+      name: "VoiceServiceError",
+      category: "VOICE_SYNTH_FAILED",
+      targetUrl: `${baseUrl}/synthesize`,
+      httpStatus: 500,
+    });
+  });
+
+  it("throws VOICE_ENGINE_UNCONFIGURED when explicit KOKORO profile is used without KOKORO_TTS_URL", async () => {
+    delete process.env.KOKORO_TTS_URL;
+    const fabric = new VoiceFabric();
+    await expect(
+      fabric.synthesize(
+        "no kokoro url",
+        {
+          profileId: "kokoro_only",
+          name: "Kokoro Only",
+          gender: "MALE",
+          language: "en-US",
+          pitch: 0,
+          speed: 1,
+          tone: "NEUTRAL",
+          preferredEngine: "KOKORO",
+        },
+        { outputDir, allowFallback: false },
+      ),
+    ).rejects.toMatchObject({
+      name: "VoiceServiceError",
+      category: "VOICE_ENGINE_UNCONFIGURED",
+      message: expect.stringContaining("LIVE_PROVIDER_REQUIRED"),
+    });
+  });
 });

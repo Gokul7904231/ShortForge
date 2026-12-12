@@ -14,6 +14,39 @@ import { randomUUID } from "node:crypto";
 
 export type CredentialState = "MISSING" | "PRESENT" | "INVALID_SHAPE" | "INVALID" | "UNKNOWN";
 
+export type VoiceErrorCategory =
+  | "VOICE_ENGINE_UNCONFIGURED"
+  | "VOICE_SERVICE_UNREACHABLE"
+  | "VOICE_SYNTH_FAILED";
+
+export class VoiceServiceError extends Error {
+  readonly category: VoiceErrorCategory;
+  readonly providerId: string;
+  readonly targetUrl?: string;
+  readonly httpStatus?: number;
+  readonly causeDetail?: string;
+
+  constructor(
+    message: string,
+    options: {
+      category: VoiceErrorCategory;
+      providerId: string;
+      targetUrl?: string;
+      httpStatus?: number;
+      causeDetail?: string;
+      cause?: unknown;
+    },
+  ) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "VoiceServiceError";
+    this.category = options.category;
+    this.providerId = options.providerId;
+    this.targetUrl = options.targetUrl;
+    this.httpStatus = options.httpStatus;
+    this.causeDetail = options.causeDetail;
+  }
+}
+
 export function detectCredentialState(key?: string): "MISSING" | "PRESENT" | "INVALID_SHAPE" {
   if (!key || key.trim() === "") return "MISSING";
   const trimmed = key.trim();
@@ -498,6 +531,8 @@ export class KokoroVoiceEngine implements IVoiceEngine {
   readonly isProductionReady = true;
   readonly isPrimaryRoutable = true;
   readonly isEmergencyFallback = false;
+  lastHealthTargetUrl?: string;
+  lastHealthError?: string;
 
   private baseUrl(): string | undefined {
     const raw = process.env.KOKORO_TTS_URL?.trim();
@@ -510,11 +545,23 @@ export class KokoroVoiceEngine implements IVoiceEngine {
 
   async isAvailable(): Promise<boolean> {
     const base = this.baseUrl();
-    if (!base) return false;
+    if (!base) {
+      this.lastHealthTargetUrl = undefined;
+      this.lastHealthError = "KOKORO_TTS_URL is not set";
+      return false;
+    }
+    const healthUrl = `${base}/health`;
+    this.lastHealthTargetUrl = healthUrl;
     try {
-      const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
-      return res.ok;
-    } catch {
+      const res = await fetch(healthUrl, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) {
+        this.lastHealthError = `HTTP ${res.status}`;
+        return false;
+      }
+      this.lastHealthError = undefined;
+      return true;
+    } catch (err: any) {
+      this.lastHealthError = err?.cause?.message || err?.message || String(err);
       return false;
     }
   }
@@ -522,8 +569,9 @@ export class KokoroVoiceEngine implements IVoiceEngine {
   async synthesize(text: string, profile: VoiceProfile, outputDir?: string): Promise<VoiceArtifact> {
     const base = this.baseUrl();
     if (!base) {
-      throw new Error(
-        "[KokoroVoiceEngine] LIVE_PROVIDER_REQUIRED: KOKORO_TTS_URL is not configured (Kokoro service not running)."
+      throw new VoiceServiceError(
+        "[KokoroVoiceEngine] LIVE_PROVIDER_REQUIRED: VOICE_ENGINE_UNCONFIGURED: KOKORO_TTS_URL is not configured (Kokoro service not running).",
+        { category: "VOICE_ENGINE_UNCONFIGURED", providerId: "KOKORO" },
       );
     }
 
@@ -531,21 +579,59 @@ export class KokoroVoiceEngine implements IVoiceEngine {
     const voice =
       profile.gender === "FEMALE" ? "af_heart" : profile.tone === "DRAMATIC" ? "am_michael" : "am_puck";
     const speed = Math.min(3, Math.max(0.5, profile.speed || 1));
+    const synthUrl = `${base}/synthesize`;
 
-    let payload: any;
+    let res: Response;
     try {
-      const res = await fetch(`${base}/synthesize`, {
+      res = await fetch(synthUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, voice, lang: "en-us", speed }),
         signal: AbortSignal.timeout(180_000),
       });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-      }
+    } catch (err: any) {
+      const causeDetail = err?.cause?.message || err?.message || String(err);
+      throw new VoiceServiceError(
+        `[KokoroVoiceEngine] KOKORO_TTS_FAILED: VOICE_SERVICE_UNREACHABLE at ${synthUrl} (${causeDetail})`,
+        {
+          category: "VOICE_SERVICE_UNREACHABLE",
+          providerId: "KOKORO",
+          targetUrl: synthUrl,
+          causeDetail,
+          cause: err,
+        },
+      );
+    }
+
+    if (!res.ok) {
+      const body = (await res.text()).slice(0, 300);
+      throw new VoiceServiceError(
+        `[KokoroVoiceEngine] KOKORO_TTS_FAILED: HTTP ${res.status} from ${synthUrl}: ${body}`,
+        {
+          category: "VOICE_SYNTH_FAILED",
+          providerId: "KOKORO",
+          targetUrl: synthUrl,
+          httpStatus: res.status,
+          causeDetail: body,
+        },
+      );
+    }
+
+    let payload: any;
+    try {
       payload = await res.json();
     } catch (err: any) {
-      throw new Error(`[KokoroVoiceEngine] KOKORO_TTS_FAILED: ${err.message}`);
+      throw new VoiceServiceError(
+        `[KokoroVoiceEngine] KOKORO_TTS_FAILED: invalid JSON from ${synthUrl}: ${err?.message}`,
+        {
+          category: "VOICE_SYNTH_FAILED",
+          providerId: "KOKORO",
+          targetUrl: synthUrl,
+          httpStatus: res.status,
+          causeDetail: err?.message,
+          cause: err,
+        },
+      );
     }
 
     const wavB64 = payload?.wav_b64;
@@ -1389,9 +1475,29 @@ export class VoiceFabric {
         if (await primaryEngine.isAvailable()) {
           return await primaryEngine.synthesize(text, profile, options.outputDir);
         } else {
-          primaryFailure = new Error(
-            `[VoiceFabric] LIVE_PROVIDER_REQUIRED: Primary engine ${preferredId} credentials not configured (state: ${primaryEngine.getCredentialState()})`
-          );
+          const credState = primaryEngine.getCredentialState();
+          const targetUrl = (primaryEngine as KokoroVoiceEngine).lastHealthTargetUrl;
+          const healthErr = (primaryEngine as KokoroVoiceEngine).lastHealthError;
+          if (credState === "PRESENT") {
+            primaryFailure = new VoiceServiceError(
+              `[VoiceFabric] VOICE_SERVICE_UNREACHABLE: Primary engine ${preferredId} is configured (state: PRESENT) but unreachable${targetUrl ? ` at ${targetUrl}` : ""}${healthErr ? ` (${healthErr})` : ""}`,
+              {
+                category: "VOICE_SERVICE_UNREACHABLE",
+                providerId: preferredId,
+                targetUrl,
+                causeDetail: healthErr,
+              },
+            );
+          } else {
+            primaryFailure = new VoiceServiceError(
+              `[VoiceFabric] LIVE_PROVIDER_REQUIRED: VOICE_ENGINE_UNCONFIGURED: Primary engine ${preferredId} credentials not configured (state: ${credState})`,
+              {
+                category: "VOICE_ENGINE_UNCONFIGURED",
+                providerId: preferredId,
+                causeDetail: `credential state: ${credState}`,
+              },
+            );
+          }
         }
       } catch (err: any) {
         primaryFailure = err;
@@ -1401,6 +1507,19 @@ export class VoiceFabric {
 
     // Production paths strictly refuse any degraded fallback
     if (options.allowFallback === false || options.isProduction === true) {
+      if (primaryFailure instanceof VoiceServiceError) {
+        throw new VoiceServiceError(
+          `[VoiceFabric:LIVE_PROVIDER_REQUIRED] ${primaryFailure.message} (silent fallback is disabled on production synthesis path).`,
+          {
+            category: primaryFailure.category,
+            providerId: primaryFailure.providerId,
+            targetUrl: primaryFailure.targetUrl,
+            httpStatus: primaryFailure.httpStatus,
+            causeDetail: primaryFailure.causeDetail,
+            cause: primaryFailure,
+          },
+        );
+      }
       const detail = primaryFailure ? primaryFailure.message : `Primary engine ${preferredId} credentials not configured`;
       throw new Error(
         `[VoiceFabric:LIVE_PROVIDER_REQUIRED] ${detail} (silent fallback is disabled on production synthesis path).`
