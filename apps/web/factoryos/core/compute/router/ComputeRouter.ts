@@ -598,9 +598,15 @@ export class ComputeRouter {
       }
     }
 
-    throw new Error(
+    const allPhysicalRejections =
+      failovers.length > 0 && failovers.every((f) => f.includes("failed physical verification"));
+    const err = new Error(
       `[ComputeRouter] All compute provider attempts failed for job ${job.jobId}. Failovers: ${failovers.join(" | ")}. Last error: ${lastError?.message}`
-    );
+    ) as Error & { retryable?: boolean };
+    if (allPhysicalRejections) {
+      err.retryable = false;
+    }
+    throw err;
   }
 }
 

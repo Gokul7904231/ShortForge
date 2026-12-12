@@ -5,7 +5,7 @@ Respects 9:16 safe areas and renders typography, shapes, cards, and captions.
 """
 
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, NamedTuple, Optional, Tuple
 import math
 from factoryos_render.components.registry import calculate_auto_font_size
 
@@ -16,6 +16,63 @@ from factoryos_render.components.registry import calculate_auto_font_size
 WATERMARK_SIZE = 88
 WATERMARK_ORIGIN = (864, 1500)
 
+# Content must stay inside the same safe area the verifier enforces.
+SAFE_TOP_PX = 160
+SAFE_BOTTOM_PX = 320
+SAFE_RIGHT_PX = 120
+SAFE_LEFT_PX = 40
+CARD_BOTTOM_LIMIT = 1920 - SAFE_BOTTOM_PX - 40
+
+
+class SafeAreaRect(NamedTuple):
+    """Canonical inclusive safe-area rectangle for all foreground overlays."""
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+    @property
+    def width(self) -> int:
+        return max(1, self.right - self.left + 1)
+
+    @property
+    def height(self) -> int:
+        return max(1, self.bottom - self.top + 1)
+
+
+def compute_safe_area_rect(
+    width: int,
+    height: int,
+    safe_top: int = SAFE_TOP_PX,
+    safe_bottom: int = SAFE_BOTTOM_PX,
+    safe_right: int = SAFE_RIGHT_PX,
+    safe_left: int = SAFE_LEFT_PX,
+) -> SafeAreaRect:
+    """Derive one canonical inclusive SafeAreaRect from G12 restricted bands."""
+    scale_x = width / 1080.0
+    scale_y = height / 1920.0
+    top = max(0, int(round(safe_top * scale_y)))
+    bottom_band = max(0, int(round(safe_bottom * scale_y)))
+    right_band = max(0, int(round(safe_right * scale_x)))
+    left = max(1, int(round(safe_left * scale_x)))
+    right = max(left, width - right_band - 1)
+    bottom = max(top, height - bottom_band - 1)
+    return SafeAreaRect(left=left, top=top, right=right, bottom=bottom)
+
+
+def clamp_box_to_safe_area(
+    box: Tuple[int, int, int, int],
+    safe_rect: SafeAreaRect,
+) -> Tuple[int, int, int, int]:
+    """Clamp an [x1, y1, x2, y2] box to lie inclusively inside safe_rect."""
+    x1, y1, x2, y2 = box
+    x1 = max(safe_rect.left, min(x1, safe_rect.right))
+    y1 = max(safe_rect.top, min(y1, safe_rect.bottom))
+    x2 = max(x1, min(x2, safe_rect.right))
+    y2 = max(y1, min(y2, safe_rect.bottom))
+    return (x1, y1, x2, y2)
+
+
 class NativeFrameCompositor:
     def __init__(self, width: int = 1080, height: int = 1920):
         self.width = width
@@ -23,6 +80,7 @@ class NativeFrameCompositor:
         self._font_cache: Dict[int, ImageFont.ImageFont] = {}
         self._watermark_cache: Optional[Image.Image] = None
         self._design_pack_cache: Dict[str, Dict[str, Image.Image]] = {}
+        self._active_safe_rect: SafeAreaRect = compute_safe_area_rect(width, height)
 
     def _get_design_pack_layer(self, pack_id: str, role: str) -> Optional[Image.Image]:
         if not pack_id:
@@ -289,10 +347,18 @@ class NativeFrameCompositor:
             cx, cy = self.width // 2, self.height // 2
             draw.ellipse([cx - orb_r, cy - orb_r, cx + orb_r, cy + orb_r], fill=(99, 102, 241, 18))
 
-        # Safe area bounds
-        left_margin = 80
-        right_margin = self.width - 80
-        content_width = right_margin - left_margin
+        # Safe area bounds derived from canonical G12 SafeAreaRect.
+        safe_rect = compute_safe_area_rect(self.width, self.height, safe_top=safe_top, safe_bottom=safe_bottom)
+        self._active_safe_rect = safe_rect
+        overlay = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+
+        scale_x = self.width / 1080.0
+        scale_y = self.height / 1920.0
+        left_margin = max(safe_rect.left, int(round(80 * scale_x)))
+        right_margin = min(safe_rect.right, self.width - int(round(SAFE_RIGHT_PX * scale_x)) - int(round(40 * scale_x)))
+        content_width = max(100, right_margin - left_margin)
+        effective_card_bottom = min(safe_rect.bottom, safe_rect.bottom - int(round(40 * scale_y)))
 
         # Render Header / Headline
         raw_headline = shot_props.get("headline") or shot_props.get("title") or scene_props.get("scene_title") or ""
@@ -447,7 +513,7 @@ class NativeFrameCompositor:
             accent_rgb, _ = self._get_quiz_theme(shot_props, scene_props)
 
             card_top = 280
-            card_bottom = 1680
+            card_bottom = CARD_BOTTOM_LIMIT
 
             # 1. Frosted glass blur effect on question card canvas
             card_region = img.crop((left_margin, card_top, right_margin, card_bottom))
@@ -520,7 +586,7 @@ class NativeFrameCompositor:
             accent_rgb, _ = self._get_quiz_theme(shot_props, scene_props)
 
             card_top = 280
-            card_bottom = 1680
+            card_bottom = CARD_BOTTOM_LIMIT
 
             # 1. Frosted glass blur effect on countdown card
             card_region = img.crop((left_margin, card_top, right_margin, card_bottom))
@@ -599,7 +665,7 @@ class NativeFrameCompositor:
             explanation = str(shot_props.get("explanation") or shot_props.get("caption") or "")
 
             card_top = 280
-            card_bottom = 1680
+            card_bottom = CARD_BOTTOM_LIMIT
 
             # 1. Frosted glass blur effect on answer reveal card
             card_region = img.crop((left_margin, card_top, right_margin, card_bottom))
@@ -768,12 +834,15 @@ class NativeFrameCompositor:
                     has_rendered_image = True
 
             if not has_rendered_image:
-                card_top = center_y - 160
-                card_bottom = center_y + 160
+                card_top, card_bottom = clamp_box_to_safe_area(
+                    (left_margin, center_y - 160, right_margin, center_y + 160),
+                    safe_rect,
+                )[1::2]
                 draw.rounded_rectangle([left_margin, card_top, right_margin, card_bottom], radius=24, fill=(30, 41, 59, 200), outline=(71, 85, 105, 255), width=2)
                 sub_text = shot_props.get("caption") or scene_props.get("narration_text") or "Production Scene Beat"
                 font_body = self._get_font(42)
-                self._draw_wrapped_text(draw, sub_text, self.width // 2, center_y, content_width - 80, font_body, (241, 245, 249, 255), "mm")
+                card_bounds = SafeAreaRect(left_margin + 24, card_top + 16, right_margin - 24, card_bottom - 16)
+                self._draw_wrapped_text(draw, sub_text, self.width // 2, (card_top + card_bottom) // 2, content_width - 80, font_body, (241, 245, 249, 255), "mm", bounds=card_bounds)
 
         # Render Captions / Subtitles in Lower Third with dedicated high-contrast background pill
         # Suppress captions for quiz card recipes — the text is already rendered in the card body.
@@ -781,15 +850,31 @@ class NativeFrameCompositor:
         suppress_caption = shot_recipe in ("QUESTION_CARD", "COUNTDOWN", "ANSWER_REVEAL", "KINETIC_HOOK", "OUTRO_CTA")
         family = str(scene_props.get("format_family") or scene_props.get("content_engine") or shot_props.get("visual_family") or "").upper()
         if "QUIZ" in family or "QUESTION" in shot_recipe or "COUNTDOWN" in shot_recipe or "ANSWER" in shot_recipe:
-            caption_y = 1490
+            caption_y = effective_card_bottom - int(round(70 * scale_y))
         else:
-            caption_y = self.height - safe_bottom - 60
+            caption_y = min(safe_rect.bottom - int(round(60 * scale_y)), effective_card_bottom - int(round(70 * scale_y)))
         if caption_text and not suppress_caption:
-            font_cap = self._get_font(48)
             cleaned_caption = self._sanitize_unicode(caption_text)
-            cap_lines = self._wrap_text(cleaned_caption, font_cap, content_width - 80)
+            # Captions auto-fit: a long narration must not spill into the bottom
+            # platform band (G12) or collide with the brand layer.
+            caption_ceiling = min(safe_rect.bottom, int(round(WATERMARK_ORIGIN[1] * scale_y)) - 12)
+            available_height = max(40, caption_ceiling - safe_rect.top)
+            for size in (48, 44, 40, 36, 32, 28, 24, 20):
+                font_cap = self._get_font(size)
+                cap_lines = self._wrap_text(cleaned_caption, font_cap, content_width - 80)
+                if not cap_lines:
+                    break
+                line_height = int(size * 1.2)
+                box_height = len(cap_lines) * line_height + 28
+                if box_height <= available_height:
+                    break
             if cap_lines:
-                line_height = 58
+                line_height = int(getattr(font_cap, "size", 20) * 1.2)
+                max_cap_lines = max(1, (available_height - 28) // max(1, line_height))
+                if len(cap_lines) > max_cap_lines:
+                    cap_lines = cap_lines[:max_cap_lines]
+                    if len(cap_lines[-1]) > 3:
+                        cap_lines[-1] = cap_lines[-1][:-3].rstrip() + "..."
                 box_height = len(cap_lines) * line_height + 28
                 max_line_w = 0
                 for line in cap_lines:
@@ -799,16 +884,24 @@ class NativeFrameCompositor:
                         max_line_w = lw
                 box_width = min(content_width, max_line_w + 64)
                 box_left = (self.width - box_width) // 2
-                box_top = caption_y - (box_height // 2)
+                box_top = min(
+                    caption_y - (box_height // 2),
+                    caption_ceiling - box_height,
+                )
+                box_top = max(safe_rect.top, box_top)
+                box_rect = clamp_box_to_safe_area(
+                    (box_left, box_top, box_left + box_width, box_top + box_height),
+                    safe_rect,
+                )
 
                 draw.rounded_rectangle(
-                    [box_left, box_top, box_left + box_width, box_top + box_height],
+                    list(box_rect),
                     radius=16,
                     fill=(5, 10, 20, 225),
                     outline=(255, 255, 255, 60),
                     width=2,
                 )
-                start_text_y = box_top + 14 + (line_height // 2)
+                start_text_y = box_rect[1] + 14 + (line_height // 2)
                 for i, line in enumerate(cap_lines):
                     y_pos = start_text_y + (i * line_height)
                     draw.text((self.width // 2, y_pos), line, fill=(254, 240, 138, 255), font=font_cap, anchor="mm", stroke_width=2, stroke_fill=(0, 0, 0, 255))
@@ -817,8 +910,16 @@ class NativeFrameCompositor:
         if not scene_props.get("transparent"):
             wm = self._get_watermark()
             if wm:
-                img.paste(wm, WATERMARK_ORIGIN, wm)
+                wm_x = min(int(round(WATERMARK_ORIGIN[0] * scale_x)), safe_rect.right - wm.width + 1)
+                wm_y = min(int(round(WATERMARK_ORIGIN[1] * scale_y)), safe_rect.bottom - wm.height + 1)
+                wm_x = max(safe_rect.left, wm_x)
+                wm_y = max(safe_rect.top, wm_y)
+                overlay.paste(wm, (wm_x, wm_y), wm)
 
+        # Hard G12 invariant: composite ONLY pixels inside the canonical SafeAreaRect.
+        crop_box = (safe_rect.left, safe_rect.top, safe_rect.right + 1, safe_rect.bottom + 1)
+        safe_overlay = overlay.crop(crop_box)
+        img.alpha_composite(safe_overlay, (safe_rect.left, safe_rect.top))
         return img
 
     def _wrap_text(self, text: str, font: ImageFont.ImageFont, max_width: int) -> List[str]:
@@ -847,15 +948,38 @@ class NativeFrameCompositor:
         max_width: int,
         font: ImageFont.ImageFont,
         fill: Tuple[int, int, int, int],
-        anchor: str = "mm"
+        anchor: str = "mm",
+        bounds: Optional[SafeAreaRect] = None,
     ):
         clean_text = self._sanitize_display_text(text)
-        lines = self._wrap_text(clean_text, font, max_width)
+        active_bounds = bounds or self._active_safe_rect
+        effective_width = min(max_width, active_bounds.width)
+        max_height = active_bounds.height
+
+        cur_font = font
+        lines = self._wrap_text(clean_text, cur_font, effective_width)
         if not lines:
             return
-        line_height = int(font.size * 1.35)
-        total_h = len(lines) * line_height
 
+        # Auto-fit font size down to 20px before truncating lines to stay within bounds.
+        base_size = getattr(font, "size", 32)
+        for trial_size in [base_size, 34, 28, 24, 20]:
+            if trial_size > base_size:
+                continue
+            cur_font = font if trial_size == base_size else self._get_font(trial_size)
+            lines = self._wrap_text(clean_text, cur_font, effective_width)
+            line_height = int(getattr(cur_font, "size", trial_size) * 1.35)
+            if len(lines) * line_height <= max_height:
+                break
+
+        line_height = int(getattr(cur_font, "size", base_size) * 1.35)
+        max_lines = max(1, max_height // max(1, line_height))
+        if len(lines) > max_lines:
+            lines = lines[:max_lines]
+            if lines[-1]:
+                lines[-1] = (lines[-1][:-3].rstrip() + "...") if len(lines[-1]) > 3 else "..."
+
+        total_h = len(lines) * line_height
         h_anchor = anchor[0] if len(anchor) >= 1 else 'm'
         v_anchor = anchor[1] if len(anchor) >= 2 else ('m' if len(anchor) == 1 and anchor[0] == 'm' else 't')
 
@@ -866,10 +990,12 @@ class NativeFrameCompositor:
         else:
             start_y = y
 
+        start_y = max(active_bounds.top, min(start_y, active_bounds.bottom - total_h + 1))
+
         for i, line in enumerate(lines):
             line_top = start_y + (i * line_height)
             if v_anchor == 'm':
                 line_center_y = line_top + (line_height // 2)
-                draw.text((x, line_center_y), line, fill=fill, font=font, anchor=f"{h_anchor}m")
+                draw.text((x, line_center_y), line, fill=fill, font=cur_font, anchor=f"{h_anchor}m")
             else:
-                draw.text((x, line_top), line, fill=fill, font=font, anchor=f"{h_anchor}t")
+                draw.text((x, line_top), line, fill=fill, font=cur_font, anchor=f"{h_anchor}t")

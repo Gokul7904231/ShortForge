@@ -78,3 +78,130 @@ def test_watermark_geometry_is_inside_content_safe_area():
     assert x > 0 and y >= TOP_BAND
     assert x + WATERMARK_SIZE <= FRAME_WIDTH - RIGHT_BAND
     assert y + WATERMARK_SIZE <= FRAME_HEIGHT - BOTTOM_BAND
+
+
+def _luma(rgb):
+    return (rgb[0] * 299 + rgb[1] * 587 + rgb[2] * 114) / 1000
+
+
+def _band_edge_count(image):
+    """Mirror RenderArtifactVerifier.verifySafeArea (luma edge >= 80)."""
+    pixels = image.convert("RGBA").load()
+    bottom_start = FRAME_HEIGHT - BOTTOM_BAND
+    right_start = FRAME_WIDTH - RIGHT_BAND
+    count = 0
+    for y in range(1, FRAME_HEIGHT):
+        in_vertical_band = y < TOP_BAND or y >= bottom_start
+        for x in range(1 if in_vertical_band else right_start, FRAME_WIDTH):
+            luma = _luma(pixels[x, y])
+            if (
+                abs(luma - _luma(pixels[x - 1, y])) >= 80
+                or abs(luma - _luma(pixels[x, y - 1])) >= 80
+            ):
+                count += 1
+    return count
+
+
+@pytest.mark.parametrize("recipe", RECIPES)
+@pytest.mark.parametrize("progress", [0.2, 0.5, 0.9])
+def test_content_layer_never_touches_platform_ui_bands(recipe, progress):
+    """Real rejects came from the content layer, not the watermark:
+
+        G12 safe-area violation at t=0.20s (y=720, x=980)
+
+    A HEADLINE_CARD outline drawn to width-80 sat inside the 120px right band.
+    """
+    props = {
+        "background": {"kind": "GRADIENT", "value": {
+            "start": "#334155", "end": "#1e293b", "direction": "VERTICAL",
+        }},
+        "scene_title": "The Loudest Sound in History",
+        "headline": "The Loudest Sound in History",
+        "subtitle": "Krakatoa, 1883",
+        "tag": "HISTORY",
+        "author": "u/krakatoa",
+        "source": "Royal Society",
+        "category": "Science",
+        "question": "How far was Krakatoa heard?",
+        "options": ["100 km", "4,800 km", "Australia", "Nowhere"],
+        "answer": "4,800 km",
+    }
+    compositor = NativeFrameCompositor()
+    frame = compositor.render_frame(
+        props, recipe, props, progress,
+        caption_text=(
+            "The loudest sound in human history was a volcano, and it was heard "
+            "almost five thousand kilometres away across open ocean, which is "
+            "roughly the distance from Boston to Lisbon."
+        ),
+    )
+    edges = _band_edge_count(frame)
+    assert edges <= 20, (
+        f"{recipe} drew {edges} high-contrast pixels into the G12 bands at progress {progress}"
+    )
+
+
+def test_long_kokoro_narration_fallback_never_touches_bottom_band_or_y1600():
+    """Exact regression for: G12 safe-area violation at t=0.20s (y=1600, x=257)."""
+    long_narration = " ".join(
+        [
+            "Bioluminescent ocean creatures produce cold light through luciferin oxidation."
+        ]
+        * 18
+    )
+    scene_props = {
+        "background": {"kind": "SOLID", "value": "#0f172a"},
+        "scene_title": "Bioluminescent Ocean Creatures",
+        "narration_text": long_narration,
+    }
+    compositor = NativeFrameCompositor(width=1080, height=1920)
+    frame = compositor.render_frame(
+        scene_props,
+        "DEFAULT_BEAT",
+        {},
+        0.20,
+        caption_text=long_narration,
+    )
+    edges = _band_edge_count(frame)
+    assert edges <= 20, f"Long narration fallback leaked {edges} edge pixels into G12 bands"
+
+
+@pytest.mark.parametrize("width,height", [(1080, 1920), (720, 1280)])
+def test_canonical_safe_area_rect_and_all_four_bands_across_resolutions(width, height):
+    from factoryos_render.backends.image import compute_safe_area_rect
+
+    rect = compute_safe_area_rect(width, height)
+    assert rect.left >= 0
+    assert rect.top >= int(round(160 * (height / 1920.0)))
+    assert rect.right < width - int(round(120 * (width / 1080.0)))
+    assert rect.bottom < height - int(round(320 * (height / 1920.0)))
+
+    long_text = "Word " * 120
+    scene_props = {
+        "background": {"kind": "SOLID", "value": "#0f172a"},
+        "scene_title": "X " * 40,
+        "narration_text": long_text,
+    }
+    compositor = NativeFrameCompositor(width=width, height=height)
+    frame = compositor.render_frame(
+        scene_props,
+        "DEFAULT_BEAT",
+        {"headline": "Y " * 40},
+        0.5,
+        caption_text=long_text,
+    ).convert("RGBA")
+
+    # No pixel outside canonical safe rect may differ from solid background (#0f172a)
+    bg_rgb = (15, 23, 42, 255)
+    px = frame.load()
+    leaked = []
+    for y in range(height):
+        for x in range(width):
+            if x < rect.left or x > rect.right or y < rect.top or y > rect.bottom:
+                if px[x, y] != bg_rgb:
+                    leaked.append((x, y))
+                    if len(leaked) >= 5:
+                        break
+        if len(leaked) >= 5:
+            break
+    assert leaked == [], f"Overlay drew outside canonical safe rect at {width}x{height}: {leaked}"
