@@ -8,6 +8,7 @@ import { StorageQueue } from "@/storage/upload-queue";
 import { PublisherQueue } from "@/publishing/publisher-queue";
 import { verifySession } from "@/lib/auth/auth";
 import { isAdminUser } from "@/lib/auth/roles";
+import { getFactoryOSController } from "@/lib/overseer/factoryos-runtime";
 import os from "os";
 
 export const dynamic = "force-dynamic";
@@ -123,7 +124,9 @@ async function getAggregateState(req?: NextRequest) {
 
   let factoryOSProjection: any = null;
   try {
-    const controller = (global as any).__factoryOSController;
+    const controller =
+      (global as any).__FACTORYOS_CONTROLLER_INSTANCE__ ||
+      (global as any).__factoryOSController;
     if (controller?.projectionService) {
       factoryOSProjection = await controller.projectionService.getRealtimeProjection();
     }
@@ -165,23 +168,67 @@ export async function GET(req: NextRequest) {
   const writer = responseStream.writable.getWriter();
   const encoder = new TextEncoder();
 
-  // Initial event immediately — pass request for userId scoping (IDOR guard)
+  const writeFrame = async (frame: string) => {
+    try {
+      await writer.write(encoder.encode(frame));
+    } catch {
+      /* client gone */
+    }
+  };
+
+  // Initial factory-state event immediately — pass request for userId scoping (IDOR guard)
   try {
     const data = await getAggregateState(req);
-    await writer.write(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+    await writeFrame(`data: ${JSON.stringify(data)}\n\n`);
   } catch {}
 
+  // Overseer presence rides THIS SAME connection — one stream, not two.
+  // Set up asynchronously so the first factory-state frame is not delayed by
+  // controller boot.
+  let aborted = false;
+  let presenceUnsub: (() => void) | null = null;
+  const lastSeqParam = parseInt(
+    req.nextUrl.searchParams.get("lastEventId") || req.headers.get("last-event-id") || "0",
+    10
+  );
+  void (async () => {
+    try {
+      const controller = await getFactoryOSController();
+      const presenceEngine = controller.overseer.getPresenceEngine();
+      const { current, replay } = presenceEngine.getSnapshot(Number.isNaN(lastSeqParam) ? 0 : lastSeqParam);
+      await writeFrame(`event: snapshot\ndata: ${JSON.stringify(current)}\n\n`);
+      for (const item of replay) {
+        await writeFrame(`event: presence\ndata: ${JSON.stringify(item)}\n\n`);
+      }
+      const unsub = controller.eventBus.subscribe("OVERSEER_PRESENCE_STATE", (event: any) => {
+        const envelope = event?.payload || event;
+        void writeFrame(`event: presence\ndata: ${JSON.stringify(envelope)}\n\n`);
+      });
+      if (aborted) unsub();
+      else presenceUnsub = unsub;
+    } catch (e: any) {
+      console.warn("[SSE] presence frames unavailable:", e?.message);
+    }
+  })();
+
+  let tickInFlight = false;
   const intervalId = setInterval(async () => {
+    if (tickInFlight) return;
+    tickInFlight = true;
     try {
       const data = await getAggregateState(req);
-      await writer.write(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+      await writeFrame(`data: ${JSON.stringify(data)}\n\n`);
     } catch (e: any) {
       console.warn("[SSE] write failed, client connection likely closed:", e.message);
+    } finally {
+      tickInFlight = false;
     }
   }, 4000);
 
   req.signal.addEventListener("abort", () => {
+    aborted = true;
     clearInterval(intervalId);
+    if (presenceUnsub) presenceUnsub();
     writer.close();
   });
 
@@ -189,7 +236,7 @@ export async function GET(req: NextRequest) {
     headers: {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
-      "Connection": "keep-alive",
+      Connection: "keep-alive",
     },
   });
 }

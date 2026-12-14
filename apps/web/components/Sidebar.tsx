@@ -46,7 +46,7 @@ export default function Sidebar() {
   const selectedAvatar = useOSStore((state) => state.selectedAvatar);
 
   const activeEngines = useFactoryStore((state) => state.activeEngines);
-  const initSSE = useFactoryStore((state) => state.initSSE);
+  const fetchState = useFactoryStore((state) => state.fetchState);
 
   const displayAvatar = user?.photoURL || selectedAvatar || "/avatars/factory-avatar-01.png";
   const effectiveRole = user?.role || "VIEWER";
@@ -54,8 +54,10 @@ export default function Sidebar() {
   const roleBadge = effectiveRole === "EDITOR" ? "CREATOR" : effectiveRole;
 
   useEffect(() => {
-    initSSE();
-  }, [initSSE]);
+    // Engines for the nav come from a one-shot REST read, never a held stream:
+    // the global sidebar must not open factory telemetry SSE on every page.
+    fetchState();
+  }, [fetchState]);
 
   const visibleSections = getNavigationForRole(effectiveRole);
   const creatorSections = visibleSections.filter((s) => s.surface === "creator");

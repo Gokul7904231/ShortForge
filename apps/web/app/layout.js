@@ -23,7 +23,7 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" className="dark" data-theme="dark" suppressHydrationWarning>
+    <html lang="en" className="dark" data-theme="dark" data-deploy-target={process.env.VERCEL ? "serverless" : "box1"} suppressHydrationWarning>
       <head>
         <link rel="icon" href="/favicon-black.png" media="(prefers-color-scheme: light)" />
         <link rel="icon" href="/favicon-white.png" media="(prefers-color-scheme: dark)" />

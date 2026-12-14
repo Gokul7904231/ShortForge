@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { useOSStore } from "./os-store";
+import { subscribeOsStream } from "./sse/os-stream";
 
 export type SubsystemStatus = "loading" | "live" | "stale" | "error" | "offline" | "unavailable";
 
@@ -70,9 +70,46 @@ export interface FactoryState {
   closeSSE: () => void;
 }
 
-export const useFactoryStore = create<FactoryState>((set, get) => {
-  let sseSource: EventSource | null = null;
-  let pollTimer: NodeJS.Timeout | null = null;
+/**
+ * Project an aggregate factory-state payload (from the shared stream or the
+ * REST endpoint — they share a shape) into a store patch.
+ */
+function applyAggregate(data: any, source: string): Partial<FactoryState> {
+  const now = new Date().toISOString();
+  return {
+    system: {
+      containerCpuPct: data.system?.cpuUsagePct ?? 0,
+      containerMemPct: data.system?.memUsagePct ?? 0,
+      diskUsagePct: data.system?.diskUsagePct ?? 0,
+      healthPct: data.system?.healthPct ?? 100,
+      hardware: data.system?.hardware ?? null,
+      provenance: { source, measuredAt: now },
+    },
+    subsystems: {
+      providers: data.activeProviders?.length > 0 ? "live" : "unavailable",
+      queue: "live",
+      database: "live",
+      scheduler: "live",
+      storage: "live",
+      drive: "live",
+      renderer: "live",
+      auth: "live",
+      runtime: "live",
+    },
+    jobsSummary: data.jobsSummary || { total: 0, completed: 0, failed: 0, running: 0, queued: 0 },
+    jobs: data.jobs || [],
+    queues: data.queues || { storageQueue: [], storageDead: [], publisherQueue: [], publisherDead: [] },
+    activeProviders: data.activeProviders || [],
+    activeEngines: data.activeEngines || [],
+    events: data.events || [],
+    isLoading: false,
+    lastUpdated: now,
+    error: null,
+  };
+}
+
+export const useFactoryStore = create<FactoryState>((set) => {
+  let unsubscribeOs: (() => void) | null = null;
   let fetchInFlight = false;
 
   return {
@@ -124,41 +161,7 @@ export const useFactoryStore = create<FactoryState>((set, get) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load factory state`);
         const data = await res.json();
         if (!data.success) throw new Error(data.error || "Failed to parse factory state");
-
-        const now = new Date().toISOString();
-        set({
-          system: {
-            containerCpuPct: data.system?.cpuUsagePct ?? 0,
-            containerMemPct: data.system?.memUsagePct ?? 0,
-            diskUsagePct: data.system?.diskUsagePct ?? 0,
-            healthPct: data.system?.healthPct ?? 100,
-            hardware: data.system?.hardware ?? null,
-            provenance: {
-              source: "/api/factory-state",
-              measuredAt: now,
-            },
-          },
-          subsystems: {
-            providers: data.activeProviders?.length > 0 ? "live" : "unavailable",
-            queue: "live",
-            database: "live",
-            scheduler: "live",
-            storage: "live",
-            drive: "live",
-            renderer: "live",
-            auth: "live",
-            runtime: "live",
-          },
-          jobsSummary: data.jobsSummary || { total: 0, completed: 0, failed: 0, running: 0, queued: 0 },
-          jobs: data.jobs || [],
-          queues: data.queues || { storageQueue: [], storageDead: [], publisherQueue: [], publisherDead: [] },
-          activeProviders: data.activeProviders || [],
-          activeEngines: data.activeEngines || [],
-          events: data.events || [],
-          isLoading: false,
-          lastUpdated: now,
-          error: null,
-        });
+        set(applyAggregate(data, "/api/factory-state"));
       } catch (err: any) {
         set({
           error: err.message,
@@ -180,87 +183,23 @@ export const useFactoryStore = create<FactoryState>((set, get) => {
       }
     },
 
+    // Subscribe to the one shared OS stream. Idempotent: the first call opens
+    // the transport, later calls attach nothing new. The stream owns polling
+    // fallback (serverless) and lifecycle teardown (pagehide/beforeunload).
     initSSE: () => {
-      if (typeof window === "undefined" || get().sseConnected || sseSource !== null) return;
-
-      try {
-        sseSource = new EventSource("/api/factory-state/sse");
-        set({ sseConnected: true });
-
-        sseSource.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data);
-            const now = new Date().toISOString();
-
-            set({
-              system: {
-                containerCpuPct: data.system?.cpuUsagePct ?? 0,
-                containerMemPct: data.system?.memUsagePct ?? 0,
-                diskUsagePct: data.system?.diskUsagePct ?? 0,
-                healthPct: data.system?.healthPct ?? 100,
-                hardware: data.system?.hardware ?? null,
-                provenance: {
-                  source: "/api/factory-state/sse",
-                  measuredAt: now,
-                },
-              },
-              subsystems: {
-                providers: data.activeProviders?.length > 0 ? "live" : "unavailable",
-                queue: "live",
-                database: "live",
-                scheduler: "live",
-                storage: "live",
-                drive: "live",
-                renderer: "live",
-                auth: "live",
-                runtime: "live",
-              },
-              jobsSummary: data.jobsSummary || { total: 0, completed: 0, failed: 0, running: 0, queued: 0 },
-              jobs: data.jobs || [],
-              queues: data.queues || { storageQueue: [], storageDead: [], publisherQueue: [], publisherDead: [] },
-              activeProviders: data.activeProviders || [],
-              activeEngines: data.activeEngines || [],
-              events: data.events || [],
-              isLoading: false,
-              lastUpdated: now,
-              error: null,
-            });
-          } catch (e: any) {
-            console.warn("[SSE Parse Warning]:", e.message);
-          }
-        };
-
-        sseSource.onerror = () => {
-          if (sseSource) {
-            sseSource.close();
-            sseSource = null;
-          }
-          set({ sseConnected: false });
-
-          // Start fallback polling if SSE disconnects
-          if (!pollTimer) {
-            get().fetchState();
-            pollTimer = setInterval(() => {
-              if (useOSStore.getState().quickGenerateOpen) return;
-              if (typeof document !== "undefined" && document.hidden) return;
-              get().fetchState();
-            }, 5000);
-          }
-        };
-      } catch (err: any) {
-        set({ sseConnected: false });
-        get().fetchState();
-      }
+      if (typeof window === "undefined") return;
+      if (unsubscribeOs) return;
+      unsubscribeOs = subscribeOsStream({
+        onFactoryState: (data) => set(applyAggregate(data, "/api/factory-state/sse")),
+        onOpen: () => set({ sseConnected: true }),
+        onError: () => set({ sseConnected: false }),
+      });
     },
 
     closeSSE: () => {
-      if (sseSource) {
-        sseSource.close();
-        sseSource = null;
-      }
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
+      if (unsubscribeOs) {
+        unsubscribeOs();
+        unsubscribeOs = null;
       }
       set({ sseConnected: false });
     },

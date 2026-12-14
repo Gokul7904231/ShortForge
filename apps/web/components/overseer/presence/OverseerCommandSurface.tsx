@@ -20,6 +20,7 @@ import type { ChatMessage, OverseerMode } from "./OverseerChat";
 import { Activity, Layers, ShieldCheck, Bot } from "lucide-react";
 import { useAuth } from "@/lib/auth/hooks";
 import { useOSStore } from "@/lib/os-store";
+import { subscribeOsStream } from "@/lib/sse/os-stream";
 import { MissionRoomPanel } from "../collaboration/MissionRoomPanel";
 import { AgentWorkforcePanel } from "../collaboration/AgentWorkforcePanel";
 import { FleetOrchestrationPanel } from "../collaboration/FleetOrchestrationPanel";
@@ -144,66 +145,28 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
     return () => clearInterval(interval);
   }, [fetchOperationalState, quickGenerateOpen]);
 
-  // SSE Stream Connection with Singleton Guard (paused while Create Video modal is open)
+  // Presence now arrives over the ONE shared OS stream — no second EventSource.
+  // The stream owns reconnect backoff and pagehide/unmount teardown; we only
+  // gate strictly-newer sequences into local state.
   useEffect(() => {
     if (quickGenerateOpen) {
       setIsConnected(false);
       return;
     }
-    let eventSource: EventSource | null = null;
-    let reconnectTimeout: NodeJS.Timeout | null = null;
 
-    const connectSSE = () => {
-      const url = `/api/overseer/presence/events?lastEventId=${lastSequenceRef.current}`;
-      eventSource = new EventSource(url);
-
-      eventSource.onopen = () => {
-        setIsConnected(true);
-      };
-
-      const handlePresenceEvent = (event: MessageEvent) => {
-        try {
-          const envelope: OverseerPresenceEnvelope = JSON.parse(event.data);
-          if (envelope.sequence && envelope.sequence > lastSequenceRef.current) {
-            lastSequenceRef.current = envelope.sequence;
-            setPresence(envelope);
-          }
-        } catch (e) {
-          console.error("[OverseerCommandSurface] Error parsing presence SSE envelope:", e);
+    const unsubscribe = subscribeOsStream({
+      onOpen: () => setIsConnected(true),
+      onError: () => setIsConnected(false),
+      onPresence: (envelope) => {
+        if (envelope?.sequence && envelope.sequence > lastSequenceRef.current) {
+          lastSequenceRef.current = envelope.sequence;
+          setPresence(envelope as OverseerPresenceEnvelope);
         }
-      };
+      },
+    });
 
-      eventSource.addEventListener("snapshot", handlePresenceEvent);
-      eventSource.addEventListener("presence", handlePresenceEvent);
-      eventSource.addEventListener("overseer.presence", handlePresenceEvent);
-
-      eventSource.addEventListener("factory.state", (event) => {
-        try {
-          const stateUpdate = JSON.parse(event.data);
-          if (stateUpdate.metrics) {
-            setMetrics(stateUpdate.metrics);
-          }
-        } catch (e) {
-          console.error("[OverseerCommandSurface] Error parsing factory state SSE:", e);
-        }
-      });
-
-      eventSource.onerror = () => {
-        setIsConnected(false);
-        if (eventSource) {
-          eventSource.close();
-        }
-        reconnectTimeout = setTimeout(connectSSE, 4000);
-      };
-    };
-
-    connectSSE();
-
-    return () => {
-      if (eventSource) eventSource.close();
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-    };
-  }, []);
+    return () => unsubscribe();
+  }, [quickGenerateOpen]);
 
   // Command Dispatch with strict Text vs. Voice distinction
   const handleSendCommand = async (
