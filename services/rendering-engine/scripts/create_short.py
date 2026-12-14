@@ -66,6 +66,22 @@ _TTS_TIMEOUT_SECONDS: float | None = None
 _DEFAULT_TTS_REQUEST_TIMEOUT_SECONDS = 30.0
 
 
+def _resolve_tts_timeout(job: dict) -> float | None:
+    """Return the mission-runner-supplied TTS stage timeout (seconds), or None.
+
+    The mission runner is the single source of truth: it computes the value and
+    ships it on the dispatched job as ``ttsTimeoutSeconds``. We only parse it —
+    never re-derive a budget here.
+    """
+    value = job.get("ttsTimeoutSeconds")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"invalid ttsTimeoutSeconds: {value!r}") from None
+
+
 def _rate_to_speed(rate: str | None) -> float:
     """Convert an edge-tts rate string (e.g. '+20%') into a Kokoro speed multiplier."""
     if not rate:
@@ -2253,9 +2269,9 @@ def main() -> None:
     # Mission runner is the single source of truth for the TTS stage deadline.
     # It passes the value across the boundary as `ttsTimeoutSeconds`; we use it
     # verbatim and do not re-derive it from content length here.
-    _passed_tts_timeout = job.get("ttsTimeoutSeconds")
-    if _passed_tts_timeout is not None:
-        _TTS_TIMEOUT_SECONDS = float(_passed_tts_timeout)
+    _resolved_tts_timeout = _resolve_tts_timeout(job)
+    if _resolved_tts_timeout is not None:
+        _TTS_TIMEOUT_SECONDS = _resolved_tts_timeout
 
     resolved_voice = resolve_voice(job.get("voiceId"))
     _ACTIVE_VOICE_ID = str(resolved_voice.get("voice_id") or resolved_voice.get("id"))

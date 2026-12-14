@@ -12,6 +12,7 @@ import { validateContent } from "./content-pipeline";
 import { validateQuizContent } from "./quiz/validate-quiz-content";
 import { finishMissionRequest } from "./mission-queue";
 import { wakeMachine } from "./instabox/wake";
+import { stageTtsTimeoutSeconds } from "./tts-stage-deadline";
 
 // The content phase used to sit in the HTTP request and could burn minutes in
 // provider backoff. Cap it: past the budget the best-so-far draft proceeds.
@@ -276,6 +277,8 @@ export async function runQueuedMission(jobId: string): Promise<{ missionId: stri
           quizData: content.quizData ?? job.quizData,
           script: content.script,
           scenes: content.scenes,
+          // Single source of truth: the TTS stage deadline Python uses verbatim.
+          ttsTimeoutSeconds: stageTtsTimeoutSeconds(content.script, CONTENT_BUDGET_MS),
           engineSnapshot: job.engineSnapshot,
           overseerCommandId: prepared.overseerCommandId,
           treasuryQuotaReservationId:
