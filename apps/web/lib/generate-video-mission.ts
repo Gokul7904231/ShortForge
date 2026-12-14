@@ -278,7 +278,7 @@ export async function runQueuedMission(jobId: string): Promise<{ missionId: stri
           script: content.script,
           scenes: content.scenes,
           // Single source of truth: the TTS stage deadline Python uses verbatim.
-          ttsTimeoutSeconds: stageTtsTimeoutSeconds(content.script, CONTENT_BUDGET_MS),
+          ttsTimeoutSeconds: stageTtsTimeoutSeconds(content.script, "kokoro", CONTENT_BUDGET_MS),
           engineSnapshot: job.engineSnapshot,
           overseerCommandId: prepared.overseerCommandId,
           treasuryQuotaReservationId:
