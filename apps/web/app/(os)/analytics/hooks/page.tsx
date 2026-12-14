@@ -21,7 +21,7 @@ export default function HooksPage() {
     queryFn: async () => {
       return {
         hooks: [
-          { hookText: "This single Javascript method will blow your mind...", engine: "coding", ctrPct: 14.8, retentionFirst3sPct: 92.1, averageCost: 0.002 },
+          { hookText: "This single Javascript method will blow your mind...", engine: "facts", ctrPct: 14.8, retentionFirst3sPct: 92.1, averageCost: 0.002 },
           { hookText: "Why do SREs wake up at 3 AM? Here's the truth...", engine: "motivation", ctrPct: 12.2, retentionFirst3sPct: 88.5, averageCost: 0.003 },
           { hookText: "Test your general knowledge with these 3 questions...", engine: "gk", ctrPct: 9.5, retentionFirst3sPct: 81.4, averageCost: 0.001 },
           { hookText: "Did you know that in 1983, a single computer glitch...", engine: "history", ctrPct: 11.1, retentionFirst3sPct: 85.0, averageCost: 0.002 },

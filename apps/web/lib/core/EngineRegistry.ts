@@ -84,17 +84,6 @@ const SYSTEM_ENGINES_METADATA: Record<
       supportsGeoMode: false,
     },
   },
-  story: {
-    name: "Story Engine",
-    description: "Engaging narrative storytelling with suspenseful retention hooks.",
-    category: "STORY",
-    capabilities: {
-      supportsDraftReview: true,
-      supportsQuestionEditing: false,
-      supportsMultipleTopics: false,
-      supportsGeoMode: false,
-    },
-  },
   reddit: {
     name: "Reddit Engine",
     description: "Community anecdotes, top stories, and social commentary shorts.",
@@ -106,13 +95,13 @@ const SYSTEM_ENGINES_METADATA: Record<
       supportsGeoMode: false,
     },
   },
-  coding: {
-    name: "Coding Engine",
-    description: "Developer tips, programming trivia, and software engineering insights.",
-    category: "EDUCATION",
+  news: {
+    name: "News Engine",
+    description: "Breaking stories and news digest shorts.",
+    category: "OTHER",
     capabilities: {
       supportsDraftReview: true,
-      supportsQuestionEditing: true,
+      supportsQuestionEditing: false,
       supportsMultipleTopics: false,
       supportsGeoMode: false,
     },
@@ -121,6 +110,28 @@ const SYSTEM_ENGINES_METADATA: Record<
     name: "Psychology Engine",
     description: "Cognitive biases, mind tricks, and behavioral psychology breakdowns.",
     category: "EXPLAINER",
+    capabilities: {
+      supportsDraftReview: true,
+      supportsQuestionEditing: false,
+      supportsMultipleTopics: false,
+      supportsGeoMode: false,
+    },
+  },
+  "guess-flag": {
+    name: "Guess Flag Engine",
+    description: "Progressive clue reveal leading to a dramatic country flag answer.",
+    category: "GUESS_FLAG",
+    capabilities: {
+      supportsDraftReview: true,
+      supportsQuestionEditing: false,
+      supportsMultipleTopics: false,
+      supportsGeoMode: true,
+    },
+  },
+  "guess-logo": {
+    name: "Guess Logo Engine",
+    description: "Blur-reveal brand guessing rounds with valuation clues.",
+    category: "GUESS_LOGO",
     capabilities: {
       supportsDraftReview: true,
       supportsQuestionEditing: false,

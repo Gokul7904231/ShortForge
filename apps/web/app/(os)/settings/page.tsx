@@ -462,7 +462,6 @@ export default function SettingsPage() {
               {[
                 { id: "quiz", name: "Quiz Engine Renders", hours: 0.5 },
                 { id: "news", name: "News Engine Renders", hours: 0.5 },
-                { id: "story", name: "Story Engine Renders", hours: 0.5 },
                 { id: "permanent", name: "Permanent Assets (B2 permanent/)", hours: 0 },
               ].map((policy) => (
                 <div key={policy.id} className="bg-zinc-950/20 border border-zinc-800/40 rounded-lg p-3 flex justify-between items-center text-xs font-mono">

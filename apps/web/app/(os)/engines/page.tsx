@@ -4,8 +4,8 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { 
-  HelpCircle, BookOpen, History, Code, Flame, Brain, 
-  MessageSquare, BookOpenText, Flag, ImageIcon, Clock, 
+  HelpCircle, BookOpen, History, Flame, Brain, 
+  MessageSquare, BookOpenText, Flag, ImageIcon, Activity, Clock, 
   CheckCircle, Plus, X, Trash2 
 } from "lucide-react";
 import CreatorEmptyState from "@/components/creator/CreatorEmptyState";
@@ -28,17 +28,16 @@ interface EngineMeta {
   autoPublish: string[];
 }
 
-const OFFICIAL_IDS = ["quiz", "facts", "history", "coding", "motivation", "psychology", "reddit", "story", "guess-flag", "guess-logo"];
+const OFFICIAL_IDS = ["quiz", "facts", "history", "motivation", "news", "psychology", "reddit", "guess-flag", "guess-logo"];
 
 const ICON_MAP: Record<string, any> = {
   quiz: HelpCircle,
   facts: BookOpen,
   history: History,
-  coding: Code,
   motivation: Flame,
+  news: Activity,
   psychology: Brain,
   reddit: MessageSquare,
-  story: BookOpenText,
   "guess-flag": Flag,
   "guess-logo": ImageIcon,
 };
@@ -47,11 +46,10 @@ const COLOR_MAP: Record<string, string> = {
   quiz: "text-blue-400 border-blue-500/20",
   facts: "text-purple-400 border-purple-500/20",
   history: "text-amber-400 border-amber-500/20",
-  coding: "text-emerald-400 border-emerald-500/20",
   motivation: "text-rose-400 border-rose-500/20",
+  news: "text-sky-400 border-sky-500/20",
   psychology: "text-indigo-400 border-indigo-500/20",
   reddit: "text-orange-400 border-orange-500/20",
-  story: "text-teal-400 border-teal-500/20",
   "guess-flag": "text-pink-400 border-pink-500/20",
   "guess-logo": "text-yellow-400 border-yellow-500/20",
 };
@@ -111,13 +109,10 @@ export default function EnginesGalleryPage() {
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-bold text-zinc-50">Content Engines Gallery</h1>
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold tracking-wider"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> QUIZ — LIVE NOW</span>
-            {!isAdmin && (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-[10px] font-bold tracking-wider">OTHER ENGINES — COMING SOON</span>
-            )}
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold tracking-wider"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> ALL ENGINES LIVE</span>
           </div>
           <p className="text-xs text-zinc-500 mt-1">
-            <span className="text-zinc-300 font-semibold">Quiz Shorts is live.</span> {isAdmin ? "All engines are fully unlocked for Admin." : "Other engines are coming soon — same pipeline, new formats."}
+            Every content engine is available to every account.
           </p>
         </div>
         <button
@@ -127,7 +122,7 @@ export default function EnginesGalleryPage() {
               ? "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shadow"
               : "bg-zinc-800 hover:bg-zinc-700 text-zinc-400 cursor-not-allowed opacity-60"
           }`}
-          title={!isAdmin ? "Coming soon — Quiz Shorts is live now" : undefined}
+          title={!isAdmin ? "Admin only" : undefined}
           disabled={!isAdmin}
         >
           <Plus className="w-3.5 h-3.5" /> New Engine Wizard
@@ -151,25 +146,12 @@ export default function EnginesGalleryPage() {
             const Icon = ICON_MAP[e.id] || BookOpenText;
             const colorClass = COLOR_MAP[e.id] || "text-emerald-400 border-emerald-500/20";
             const isOfficial = OFFICIAL_IDS.includes(e.id);
-            const isLive = isAdmin || e.id === "quiz";
-            const comingSoon = !isLive;
 
             return (
-              <div
-                key={e.id}
-                className={`relative group ${comingSoon ? "opacity-60" : ""}`}
-                title={comingSoon ? "Coming soon — Quiz Shorts is live now" : undefined}
-              >
+              <div key={e.id} className="relative group">
                 <Link
                   href={`/engines/${e.id}`}
-                  aria-disabled={comingSoon}
-                  tabIndex={comingSoon ? -1 : 0}
-                  onClick={(ev) => { if (comingSoon) ev.preventDefault(); }}
-                  className={`border rounded-xl p-5 transition-all flex flex-col justify-between h-full ${
-                    comingSoon
-                      ? "bg-zinc-900/30 border-zinc-800/60 cursor-not-allowed"
-                      : "bg-zinc-900/60 border-zinc-800/80 hover:border-zinc-700 cursor-pointer hover:shadow-lg"
-                  }`}
+                  className="border rounded-xl p-5 transition-all flex flex-col justify-between h-full bg-zinc-900/60 border-zinc-800/80 hover:border-zinc-700 cursor-pointer hover:shadow-lg"
                 >
                   <div className="space-y-4">
                     <div className="flex justify-between items-start">
@@ -177,12 +159,8 @@ export default function EnginesGalleryPage() {
                         <Icon className="w-4.5 h-4.5" />
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded font-mono uppercase ${
-                          isLive
-                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                            : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                        }`}>
-                          {isLive ? "LIVE" : "COMING SOON"}
+                        <span className="text-[8px] font-bold px-1.5 py-0.5 rounded font-mono uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                          LIVE
                         </span>
                         <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded font-mono uppercase ${
                           e.status === "active"

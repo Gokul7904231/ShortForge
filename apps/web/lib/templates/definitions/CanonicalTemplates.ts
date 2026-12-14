@@ -303,61 +303,6 @@ export const CANONICAL_TEMPLATES: TemplateDefinition[] = [
     statusReason: 'Production qualified with Reach RSS feeds, headline cards, and source citations.'
   },
 
-  // 6. Coding - Syntax Highlighted Explainer
-  {
-    identity: {
-      id: 'coding.code-explainer.v1',
-      version: '1.0.0',
-      name: 'Code Snippet Explainer',
-      slug: 'code-explainer',
-      author: 'FactoryOS Core',
-      isSystem: true
-    },
-    category: 'CODING',
-    formatFamily: 'Developer Tutorial',
-    description: 'Clean syntax highlighted terminal and IDE breakdown explaining subtle bugs or elegant modern patterns',
-    tags: ['coding', 'programming', 'developer', 'software', 'tutorial'],
-    storyStructure: [
-      { stepName: 'Problem Hook', purpose: 'Show terrible or broken code snippet', shotRecipeId: 'KINETIC_HOOK', recommendedDurationSeconds: 3.0 },
-      { stepName: 'Code Walkthrough', purpose: 'Syntax highlighted code reveal with line focus', shotRecipeId: 'CODE_REVEAL', recommendedDurationSeconds: 5.0 },
-      { stepName: 'Terminal Execution', purpose: 'Show console error or benchmark output', shotRecipeId: 'TERMINAL_SCREEN', recommendedDurationSeconds: 4.0 },
-      { stepName: 'Solution Code', purpose: 'Syntax highlighted modern one-liner or fix', shotRecipeId: 'CODE_REVEAL', recommendedDurationSeconds: 5.0 },
-      { stepName: 'Key Rule', purpose: 'Summary quote card on programming best practice', shotRecipeId: 'QUOTE_CARD', recommendedDurationSeconds: 3.5 },
-      { stepName: 'Outro', purpose: 'Next trick call to action', shotRecipeId: 'OUTRO_CTA', recommendedDurationSeconds: 2.5 }
-    ],
-    inputContract: {
-      variables: [
-        { name: 'language', type: 'string', label: 'Programming Language', required: true, default: 'typescript', description: 'e.g. python, typescript, rust' },
-        { name: 'concept', type: 'string', label: 'Concept / Bug', required: true, description: 'e.g. Memory Leaks with useEffect, Rust Ownership in 30 Seconds' }
-      ],
-      promptSeed: 'Explain {concept} in {language} with broken code vs elegant idiomatic solution, step-by-step.'
-    },
-    visualPolicy: {
-      colorPalette: ['#0D1117', '#161B22', '#30363D', '#58A6FF', '#3FB950'],
-      typography: { headerFont: 'JetBrainsMono-Bold', bodyFont: 'JetBrainsMono-Regular', accentColor: '#58A6FF' },
-      motionIntensity: 'MEDIUM'
-    },
-    captionPolicy: {
-      style: 'CodeSubtitles',
-      defaultPosition: 'TOP',
-      maxWordsPerLine: 4,
-      highlightColor: '#3FB950'
-    },
-    voicePolicy: {
-      paceMultiplier: 1.05,
-      tone: 'crisp, pragmatic senior developer',
-      suggestedVoices: ['en-US-Neural2-D', 'en-US-Journey-F']
-    },
-    outputPolicy: {
-      width: 1080,
-      height: 1920,
-      fps: 30,
-      targetDurationRange: [30, 50]
-    },
-    capabilityStatus: 'READY',
-    statusReason: 'Production qualified with deterministic syntax highlighter and terminal simulator.'
-  },
-
   // 7. Guess Flag - Progressive Reveal
   {
     identity: {
@@ -821,59 +766,6 @@ export const CANONICAL_TEMPLATES: TemplateDefinition[] = [
     },
     capabilityStatus: 'READY',
     statusReason: 'Production qualified with 8-question game-show composition, countdown, and explanation cards.'
-  },
-
-  // 11. Story - Micro Horror Twist
-  {
-    identity: {
-      id: 'story.micro-horror.v1',
-      version: '1.0.0',
-      name: 'Micro Horror Twist',
-      slug: 'micro-horror',
-      author: 'FactoryOS Core',
-      isSystem: true
-    },
-    category: 'STORY',
-    formatFamily: 'Narrative Fiction',
-    description: 'Suspenseful two-sentence horror or psychological thriller culminating in an unsettling climax',
-    tags: ['horror', 'story', 'fiction', 'creepy', 'twist'],
-    storyStructure: [
-      { stepName: 'Unsettling Premise', purpose: 'A normal scene with one terrifying detail', shotRecipeId: 'KINETIC_HOOK', recommendedDurationSeconds: 3.0 },
-      { stepName: 'Creeping Dread', purpose: 'Atmospheric slow pan over eerie imagery', shotRecipeId: 'FULL_BLEED_IMAGE', recommendedDurationSeconds: 4.5 },
-      { stepName: 'Audio Tension', purpose: 'Reactive waveform visualizer in dark silence', shotRecipeId: 'AUDIO_WAVEFORM', recommendedDurationSeconds: 4.0 },
-      { stepName: 'The Twist Climax', purpose: 'Final horrifying realization', shotRecipeId: 'IMAGE_WITH_CAPTION', recommendedDurationSeconds: 5.0 },
-      { stepName: 'Outro', purpose: 'Leave viewer alone in the dark', shotRecipeId: 'OUTRO_CTA', recommendedDurationSeconds: 2.5 }
-    ],
-    inputContract: {
-      variables: [
-        { name: 'scenario', type: 'string', label: 'Horror Scenario', required: true, description: 'e.g. Baby monitor in an empty house, Reflection that moves 1 second late' }
-      ],
-      promptSeed: 'Write an intense 40-second psychological horror story based on {scenario} with a devastating twist ending.'
-    },
-    visualPolicy: {
-      colorPalette: ['#000000', '#0A0A0A', '#7F1D1D', '#DC2626', '#E5E5E5'],
-      typography: { headerFont: 'Creepster-Regular', bodyFont: 'Inter-Medium', accentColor: '#DC2626' },
-      motionIntensity: 'LOW'
-    },
-    captionPolicy: {
-      style: 'TensionSubtitles',
-      defaultPosition: 'CENTER',
-      maxWordsPerLine: 3,
-      highlightColor: '#DC2626'
-    },
-    voicePolicy: {
-      paceMultiplier: 0.90,
-      tone: 'whispered, dread-filled, slow suspenseful cadence',
-      suggestedVoices: ['en-US-Neural2-D', 'en-US-Studio-M']
-    },
-    outputPolicy: {
-      width: 1080,
-      height: 1920,
-      fps: 30,
-      targetDurationRange: [25, 45]
-    },
-    capabilityStatus: 'READY',
-    statusReason: 'Production qualified with atmospheric audio waveforms and dark contrast composition.'
   },
 
   // 12. Quantum Trivia - Science Mind-Bender
