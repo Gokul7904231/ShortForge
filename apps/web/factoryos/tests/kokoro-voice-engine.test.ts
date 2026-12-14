@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { VoiceFabric } from "../core/voice/VoiceFabric";
+import { KOKORO_NARRATOR_VOICES } from "@/lib/kokoro-voices";
 
 /** Minimal 24 kHz mono PCM16 WAV with a short audible tone. */
 function makeWav(durationSeconds = 1.0, sampleRate = 24000): Buffer {
@@ -213,5 +214,62 @@ describe("Kokoro TTS wiring", () => {
       category: "VOICE_ENGINE_UNCONFIGURED",
       message: expect.stringContaining("LIVE_PROVIDER_REQUIRED"),
     });
+  });
+
+  it("narrates only with the selected Kokoro narrator voices", async () => {
+    const cases = [
+      { gender: "FEMALE", tone: "DRAMATIC", expected: "af_heart" },
+      { gender: "FEMALE", tone: "CURIOUS", expected: "af_bella" },
+      { gender: "FEMALE", tone: "CALM", expected: "bf_emma" },
+      { gender: "MALE", tone: "DRAMATIC", expected: "am_michael" },
+      { gender: "MALE", tone: "AUTHORITATIVE", expected: "bm_fable" },
+    ] as const;
+
+    const fabric = new VoiceFabric();
+    const used: string[] = [];
+
+    for (const [index, spec] of cases.entries()) {
+      rec.paths.length = 0;
+      rec.bodies.length = 0;
+      const artifact = await fabric.synthesize(
+        `Narrator voice probe ${index}`,
+        {
+          profileId: `narrator_probe_${index}`,
+          name: "Narrator Probe",
+          gender: spec.gender,
+          language: "en-US",
+          pitch: 0,
+          speed: 1,
+          tone: spec.tone,
+          preferredEngine: "KOKORO",
+        },
+        outputDir,
+      );
+      expect(artifact.provider).toBe("KOKORO");
+
+      const synthIndex = rec.paths.indexOf("/synthesize");
+      expect(synthIndex).toBeGreaterThanOrEqual(0);
+      const body = JSON.parse(rec.bodies[synthIndex]);
+      used.push(body.voice);
+      expect(body.voice).toBe(spec.expected);
+    }
+
+    expect(new Set(used).size).toBe(KOKORO_NARRATOR_VOICES.length);
+    for (const voice of used) {
+      expect(KOKORO_NARRATOR_VOICES).toContain(voice);
+    }
+  });
+
+  it("keeps the default narrator and educator profiles inside the selected voices", async () => {
+    const fabric = new VoiceFabric();
+    for (const profileId of ["profile_narrator_dramatic", "profile_curious_educator"] as const) {
+      rec.paths.length = 0;
+      rec.bodies.length = 0;
+      await fabric.synthesize(`Default profile probe ${profileId}`, profileId, outputDir);
+      const synthIndex = rec.paths.indexOf("/synthesize");
+      expect(synthIndex).toBeGreaterThanOrEqual(0);
+      const body = JSON.parse(rec.bodies[synthIndex]);
+      expect(KOKORO_NARRATOR_VOICES).toContain(body.voice);
+    }
   });
 });

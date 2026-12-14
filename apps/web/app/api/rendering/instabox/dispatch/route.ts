@@ -19,8 +19,9 @@ import {
   type InstaBoxWorkerNodeId,
 } from "@/factoryos/core/compute/instabox/InstaBoxContracts";
 import { ensureWorkerCapacity } from "@/factoryos/core/compute/instabox/workerWake";
+import { KOKORO_NARRATOR_VOICES } from "@/lib/kokoro-voices";
 
-const ALLOWED_VOICES = new Set(["af_heart", "af_bella"]);
+const ALLOWED_VOICES = new Set<string>(KOKORO_NARRATOR_VOICES);
 const DEFAULT_VOICE_ID = "af_heart";
 
 function computeInstaBoxRenderSettlement(

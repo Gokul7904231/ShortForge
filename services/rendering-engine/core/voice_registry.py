@@ -18,6 +18,21 @@ VOICES: dict[str, dict[str, Any]] = {
         "license": "Apache-2.0",
         "enabled": True,
     },
+    "am_michael": {
+        "id": "am_michael",
+        "license": "Apache-2.0",
+        "enabled": True,
+    },
+    "bf_emma": {
+        "id": "bf_emma",
+        "license": "Apache-2.0",
+        "enabled": True,
+    },
+    "bm_fable": {
+        "id": "bm_fable",
+        "license": "Apache-2.0",
+        "enabled": True,
+    },
 }
 
 

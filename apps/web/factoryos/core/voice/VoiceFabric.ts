@@ -12,6 +12,8 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { randomUUID } from "node:crypto";
 
+import type { KokoroNarratorVoice } from "../../../lib/kokoro-voices";
+
 export type CredentialState = "MISSING" | "PRESENT" | "INVALID_SHAPE" | "INVALID" | "UNKNOWN";
 
 export type VoiceErrorCategory =
@@ -525,8 +527,21 @@ export class EdgeVoiceEngine implements IVoiceEngine {
  * Kokoro-82M served locally by services/rendering-engine/tts_api.py.
  * Local model inference, so F04 voice is independent of hosted TTS quotas.
  */
-export class KokoroVoiceEngine implements IVoiceEngine {
-  readonly id = "KOKORO";
+// Deterministic narrator voice per profile, always inside KOKORO_NARRATOR_VOICES:
+// dramatic voices are the American pair, everything else the British pair.
+function selectKokoroNarratorVoice(profile: VoiceProfile): KokoroNarratorVoice {
+  if (profile.gender === "FEMALE") {
+    if (profile.tone === "DRAMATIC") return "af_heart";
+    if (profile.tone === "CURIOUS") return "af_bella";
+    return "bf_emma";
+  }
+  if (profile.gender === "MALE") {
+    return profile.tone === "DRAMATIC" ? "am_michael" : "bm_fable";
+  }
+  return "af_heart";
+}
+
+export class KokoroVoiceEngine implements IVoiceEngine {  readonly id = "KOKORO";
   readonly name = "Kokoro-82M local ONNX TTS";
   readonly isProductionReady = true;
   readonly isPrimaryRoutable = true;
@@ -616,8 +631,7 @@ export class KokoroVoiceEngine implements IVoiceEngine {
     }
 
     const startTime = Date.now();
-    const voice =
-      profile.gender === "FEMALE" ? "af_heart" : profile.tone === "DRAMATIC" ? "am_michael" : "am_puck";
+    const voice = selectKokoroNarratorVoice(profile);
     const speed = Math.min(3, Math.max(0.5, profile.speed || 1));
     const synthUrl = `${base}/synthesize`;
 
