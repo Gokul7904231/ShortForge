@@ -16,6 +16,11 @@ import type {
   ArtifactRef,
   ArtifactVerificationEvidence,
 } from "../../compute/contracts/ComputeContracts";
+import {
+  computeSafeRect,
+  isPixelInsideSafeRect,
+  type SafeZonePlatform,
+} from "./safe-zones";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,6 +34,8 @@ export interface RenderArtifactVerificationExpectation {
   videoCodec: string;
   audioCodec: string;
   requireAudio: boolean;
+  /** Target platform whose measured safe zone G12 enforces. Defaults to the strict union. */
+  platform?: SafeZonePlatform;
 }
 
 export interface RenderArtifactVerificationRequest {
@@ -80,9 +87,6 @@ const DOCTRINE_MAX_AV_DRIFT_SEC = 1 / DOCTRINE_FPS + 1e-4; // 33.3ms (F07 thresh
 const DOCTRINE_TARGET_LUFS = -14.0;
 const DOCTRINE_LUFS_TOLERANCE = 1.0;
 const DOCTRINE_MAX_TRUE_PEAK_DBTP = -1.0;
-const SAFE_AREA_TOP_PX = 160;
-const SAFE_AREA_BOTTOM_PX = 320;
-const SAFE_AREA_RIGHT_PX = 120;
 const SAFE_AREA_EDGE_THRESHOLD = 80;
 const SAFE_AREA_MAX_EDGE_PIXELS = 20;
 
@@ -317,8 +321,12 @@ export class RenderArtifactVerifier {
       }
       checks.push("G7_TRUE_PEAK");
 
-      // G12: safe-area (no text pixels in top 160 / bottom 320 / right 120 bands)
-      await this.verifySafeArea(artifactPath, videoDuration);
+      // G12: per-platform measured safe zone (union by default)
+      await this.verifySafeArea(
+        artifactPath,
+        videoDuration,
+        request.expected.platform || "union",
+      );
       checks.push("G12_SAFE_AREA");
 
       checks.push("FFPROBE_STREAM_METRIC");
@@ -449,7 +457,11 @@ export class RenderArtifactVerifier {
     return { inputI, inputTp };
   }
 
-  private async verifySafeArea(filePath: string, durationSeconds: number): Promise<void> {
+  private async verifySafeArea(
+    filePath: string,
+    durationSeconds: number,
+    platform: SafeZonePlatform,
+  ): Promise<void> {
     const sampleTimes = [
       Math.min(0.2, durationSeconds * 0.25),
       durationSeconds * 0.5,
@@ -488,16 +500,14 @@ export class RenderArtifactVerifier {
 
       let edgePixels = 0;
       const stride = DOCTRINE_WIDTH * 3;
-      const bottomStartY = DOCTRINE_HEIGHT - SAFE_AREA_BOTTOM_PX;
-      const rightStartX = DOCTRINE_WIDTH - SAFE_AREA_RIGHT_PX;
+      const safeRect = computeSafeRect(DOCTRINE_WIDTH, DOCTRINE_HEIGHT, platform);
 
       for (let y = 1; y < DOCTRINE_HEIGHT; y += 1) {
-        const inVertMargin = y < SAFE_AREA_TOP_PX || y >= bottomStartY;
-        const xStart = inVertMargin ? 1 : rightStartX;
         const rowOffset = y * stride;
         const prevRowOffset = (y - 1) * stride;
 
-        for (let x = xStart; x < DOCTRINE_WIDTH; x += 1) {
+        for (let x = 1; x < DOCTRINE_WIDTH; x += 1) {
+          if (isPixelInsideSafeRect(x, y, safeRect)) continue;
           const idx = rowOffset + x * 3;
           const leftIdx = idx - 3;
           const upIdx = prevRowOffset + x * 3;

@@ -284,7 +284,8 @@ class Renderer:
                 scene=scene,
                 output_mp4_path=scene_tmp_path,
                 safe_top=intent.safe_area.top,
-                safe_bottom=intent.safe_area.bottom
+                safe_bottom=intent.safe_area.bottom,
+                platform=intent.platform,
             )
 
             # Store in cache

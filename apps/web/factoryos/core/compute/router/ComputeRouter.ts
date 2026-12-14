@@ -19,6 +19,7 @@ import {
 } from "../contracts/ComputeContracts";
 import { IComputeProvider } from "../providers/ComputeProvider";
 import { RenderArtifactVerifier } from "../../fabric/verification/RenderArtifactVerifier";
+import { normalizeSafeZonePlatform } from "../../fabric/verification/safe-zones";
 import { resolveCasArtifactForVerification } from "../cas/artifactResolution";
 import { GlideWorkerSelectionAdvisor, type GlideWorkerSelectionAdvice } from "./GlideWorkerSelectionAdvisor";
 import type { ComputePool } from "../pool";
@@ -514,6 +515,11 @@ export class ComputeRouter {
                   videoCodec: normalizeCodec(String(output.video_codec || "h264")),
                   audioCodec: normalizeCodec(String(output.audio_codec || "aac")),
                   requireAudio: output.audio_codec !== "",
+                  platform: normalizeSafeZonePlatform(
+                    (localIntent?.platform as string) ||
+                      (output.platform as string) ||
+                      ((job.manifest as any)?.platform as string),
+                  ),
                 },
               });
             } finally {

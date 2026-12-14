@@ -5,72 +5,30 @@ Respects 9:16 safe areas and renders typography, shapes, cards, and captions.
 """
 
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps
-from typing import Dict, Any, List, NamedTuple, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 import math
 from factoryos_render.components.registry import calculate_auto_font_size
+from factoryos_render.backends.safe_areas import (
+    SafeAreaRect,
+    clamp_box_to_safe_area,
+    compute_safe_area_rect,
+    union_margins,
+)
 
-# F06 G12 treats the top 160px, bottom 320px and right 120px as platform-UI
-# bands that must stay free of high-contrast overlay pixels. The brand layer
-# therefore sits in the bottom-right of the *content* safe area, not the frame
-# corner (docs/design/global-brand.md §4).
+# The brand layer sits in the bottom-right of the *content* safe area, not the
+# frame corner (docs/design/global-brand.md §4). The compositor clamps it to
+# SafeAreaRect at draw time, so these are preferred positions, not limits.
 WATERMARK_SIZE = 88
 WATERMARK_ORIGIN = (864, 1500)
 
-# Content must stay inside the same safe area the verifier enforces.
-SAFE_TOP_PX = 160
-SAFE_BOTTOM_PX = 320
-SAFE_RIGHT_PX = 120
-SAFE_LEFT_PX = 40
+# Content must stay inside the same safe area the verifier enforces: the
+# per-platform union, which is the strictest measured box.
+_UNION_MARGINS = union_margins()
+SAFE_TOP_PX = _UNION_MARGINS.top
+SAFE_BOTTOM_PX = _UNION_MARGINS.bottom
+SAFE_RIGHT_PX = _UNION_MARGINS.right
+SAFE_LEFT_PX = _UNION_MARGINS.left
 CARD_BOTTOM_LIMIT = 1920 - SAFE_BOTTOM_PX - 40
-
-
-class SafeAreaRect(NamedTuple):
-    """Canonical inclusive safe-area rectangle for all foreground overlays."""
-    left: int
-    top: int
-    right: int
-    bottom: int
-
-    @property
-    def width(self) -> int:
-        return max(1, self.right - self.left + 1)
-
-    @property
-    def height(self) -> int:
-        return max(1, self.bottom - self.top + 1)
-
-
-def compute_safe_area_rect(
-    width: int,
-    height: int,
-    safe_top: int = SAFE_TOP_PX,
-    safe_bottom: int = SAFE_BOTTOM_PX,
-    safe_right: int = SAFE_RIGHT_PX,
-    safe_left: int = SAFE_LEFT_PX,
-) -> SafeAreaRect:
-    """Derive one canonical inclusive SafeAreaRect from G12 restricted bands."""
-    scale_x = width / 1080.0
-    scale_y = height / 1920.0
-    top = max(0, int(round(safe_top * scale_y)))
-    bottom_band = max(0, int(round(safe_bottom * scale_y)))
-    right_band = max(0, int(round(safe_right * scale_x)))
-    left = max(1, int(round(safe_left * scale_x)))
-    right = max(left, width - right_band - 1)
-    bottom = max(top, height - bottom_band - 1)
-    return SafeAreaRect(left=left, top=top, right=right, bottom=bottom)
-
-
-def clamp_box_to_safe_area(
-    box: Tuple[int, int, int, int],
-    safe_rect: SafeAreaRect,
-) -> Tuple[int, int, int, int]:
-    """Clamp an [x1, y1, x2, y2] box to lie inclusively inside safe_rect."""
-    x1, y1, x2, y2 = box
-    x1 = max(safe_rect.left, min(x1, safe_rect.right))
-    y1 = max(safe_rect.top, min(y1, safe_rect.bottom))
-    x2 = max(x1, min(x2, safe_rect.right))
-    y2 = max(y1, min(y2, safe_rect.bottom))
-    return (x1, y1, x2, y2)
 
 
 class NativeFrameCompositor:
@@ -230,7 +188,8 @@ class NativeFrameCompositor:
         caption_text: str = "",
         highlight_word: str = "",
         safe_top: int = 160,
-        safe_bottom: int = 320
+        safe_bottom: int = 320,
+        platform: str = "union",
     ) -> Image.Image:
         """
         Renders a complete RGBA frame deterministically based on normalized progress p in [0, 1].
@@ -349,7 +308,9 @@ class NativeFrameCompositor:
             draw.ellipse([cx - orb_r, cy - orb_r, cx + orb_r, cy + orb_r], fill=(99, 102, 241, 18))
 
         # Safe area bounds derived from canonical G12 SafeAreaRect.
-        safe_rect = compute_safe_area_rect(self.width, self.height, safe_top=safe_top, safe_bottom=safe_bottom)
+        safe_rect = compute_safe_area_rect(
+            self.width, self.height, platform, safe_top=safe_top, safe_bottom=safe_bottom
+        )
         self._active_safe_rect = safe_rect
         self._active_progress = max(0.0, min(1.0, float(progress)))
         overlay = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
@@ -860,7 +821,11 @@ class NativeFrameCompositor:
             # Captions auto-fit: a long narration must not spill into the bottom
             # platform band (G12) or collide with the brand layer.
             caption_ceiling = min(safe_rect.bottom, int(round(WATERMARK_ORIGIN[1] * scale_y)) - 12)
-            available_height = max(40, caption_ceiling - safe_rect.top)
+            # Captions live in the lower third of the safe box. Without this cap a
+            # long narration grows the pill upward and paints over the central
+            # card, hiding it; instead the text paginates inside the band.
+            caption_zone_top = safe_rect.top + int(round(0.65 * safe_rect.height))
+            available_height = max(40, min(caption_ceiling - safe_rect.top, safe_rect.bottom - caption_zone_top))
             for size in (48, 44, 40, 36, 32, 28, 24, 20):
                 font_cap = self._get_font(size)
                 cap_lines = self._wrap_text(cleaned_caption, font_cap, content_width - 80)
