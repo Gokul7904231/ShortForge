@@ -248,6 +248,7 @@ export async function runQueuedMission(jobId: string): Promise<{ missionId: stri
       script: content.script,
       scenes: content.scenes,
       quizData: content.quizData ?? job.quizData,
+      ttsTimeoutSeconds: stageTtsTimeoutSeconds(content.script, "kokoro", CONTENT_BUDGET_MS),
       status: "processing",
       progress: 6,
     } as any);

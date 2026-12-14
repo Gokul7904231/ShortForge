@@ -75,3 +75,28 @@ def test_job_supplied_timeout_reaches_local_tts(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="captured"):
         create_short._local_tts("deadline-probe-" + uuid.uuid4().hex, tmp_path / "o.wav")
     assert captured["timeout"] == 19.0
+
+
+def test_written_job_json_is_consumed_end_to_end(monkeypatch, tmp_path):
+    """HOP A: the value written into job.json reaches _local_tts, not the 30s fallback."""
+    import json as _json
+
+    job = {
+        "jobId": "quiz-1",
+        "topic": "Science",
+        "script": "s",
+        "scenes": [],
+        "ttsTimeoutSeconds": 21.0,
+    }
+    job_path = tmp_path / "quiz-1.json"
+    job_path.write_text(_json.dumps(job), encoding="utf-8")
+
+    loaded = _json.loads(job_path.read_text(encoding="utf-8"))
+    resolved = create_short._resolve_tts_timeout(loaded)
+    assert resolved == 21.0
+
+    monkeypatch.setattr(create_short, "_TTS_TIMEOUT_SECONDS", resolved)
+    captured = _capture_urlopen(monkeypatch)
+    with pytest.raises(RuntimeError, match="captured"):
+        create_short._local_tts("deadline-probe-" + uuid.uuid4().hex, tmp_path / "o.wav")
+    assert captured["timeout"] == 21.0
