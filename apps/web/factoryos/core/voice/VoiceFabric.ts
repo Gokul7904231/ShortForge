@@ -1566,6 +1566,29 @@ export class VoiceFabric {
       );
     }
 
+    // A configured-but-unreachable primary must not be answered with silence while a
+    // real engine is healthy. Production never reaches this point (fallback is off).
+    for (const candidateId of ["GEMINI", "EDGE", "KOKORO"]) {
+      if (candidateId === preferredId) continue;
+      const candidate = this.engines.get(candidateId);
+      if (!candidate || !(await candidate.isAvailable())) continue;
+      try {
+        const substituted = await candidate.synthesize(text, profile, options.outputDir);
+        VoiceFabric.assertAudibleAudio(substituted.localPath);
+        console.warn(
+          `[VoiceFabric] VOICE_PROVIDER_SUBSTITUTED: primary ${preferredId} unavailable (${primaryFailure?.message || "not routable"}); narration produced by ${candidateId}.`,
+        );
+        return {
+          ...substituted,
+          qualityClass: "FALLBACK",
+          isFallback: true,
+          fallbackReason: primaryFailure?.message || `Primary engine ${preferredId} unavailable`,
+        };
+      } catch (substituteErr: any) {
+        console.warn(`[VoiceFabric] Substitute engine ${candidateId} failed: ${substituteErr.message}`);
+      }
+    }
+
     // Optional system speech fallback if explicitly requested
     if (options.allowSystemFallback === true) {
       const systemEngine = this.engines.get("SYSTEM");

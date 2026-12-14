@@ -1389,7 +1389,13 @@ export class OverseerControlPlane {
 
         const voiceFabric = new VoiceFabric();
         const scriptToNarrate = scope.script || sharedScope.script || "Narrative script narration";
-        const synthRes = await voiceFabric.synthesize(scriptToNarrate);
+        // Production must never substitute or degrade narration; local runs may use
+        // another reachable engine so a stopped dev service does not kill the mission.
+        const isProductionSynthesis = process.env.NODE_ENV === "production";
+        const synthRes = await voiceFabric.synthesize(scriptToNarrate, undefined, {
+          allowFallback: !isProductionSynthesis,
+          isProduction: isProductionSynthesis,
+        });
         scope.voiceUrl = synthRes.localPath;
         scope.voiceArtifact = synthRes;
         sharedScope.voiceUrl = synthRes.localPath;
