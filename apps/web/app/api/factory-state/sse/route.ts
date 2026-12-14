@@ -164,79 +164,96 @@ async function getAggregateState(req?: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
-  const responseStream = new TransformStream();
-  const writer = responseStream.writable.getWriter();
   const encoder = new TextEncoder();
 
-  const writeFrame = async (frame: string) => {
-    try {
-      await writer.write(encoder.encode(frame));
-    } catch {
-      /* client gone */
-    }
-  };
-
-  // Initial factory-state event immediately — pass request for userId scoping (IDOR guard)
-  try {
-    const data = await getAggregateState(req);
-    await writeFrame(`data: ${JSON.stringify(data)}\n\n`);
-  } catch {}
-
-  // Overseer presence rides THIS SAME connection — one stream, not two.
-  // Set up asynchronously so the first factory-state frame is not delayed by
-  // controller boot.
-  let aborted = false;
-  let presenceUnsub: (() => void) | null = null;
+  // The presence replay cursor rides in on the request so a reconnect resumes.
   const lastSeqParam = parseInt(
     req.nextUrl.searchParams.get("lastEventId") || req.headers.get("last-event-id") || "0",
     10
   );
-  void (async () => {
-    try {
-      const controller = await getFactoryOSController();
-      const presenceEngine = controller.overseer.getPresenceEngine();
-      const { current, replay } = presenceEngine.getSnapshot(Number.isNaN(lastSeqParam) ? 0 : lastSeqParam);
-      await writeFrame(`event: snapshot\ndata: ${JSON.stringify(current)}\n\n`);
-      for (const item of replay) {
-        await writeFrame(`event: presence\ndata: ${JSON.stringify(item)}\n\n`);
-      }
-      const unsub = controller.eventBus.subscribe("OVERSEER_PRESENCE_STATE", (event: any) => {
-        const envelope = event?.payload || event;
-        void writeFrame(`event: presence\ndata: ${JSON.stringify(envelope)}\n\n`);
+
+  const stream = new ReadableStream({
+    start(controller) {
+      let closed = false;
+      let presenceUnsub: (() => void) | null = null;
+      let tickId: ReturnType<typeof setInterval> | null = null;
+
+      const send = (frame: string) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(frame));
+        } catch {
+          closed = true;
+        }
+      };
+
+      // Flush immediately with an SSE comment so the client gets a live stream
+      // even if the first state projection is slow or a dependency is down.
+      send(`: os-stream connected\n\n`);
+
+      // Factory-state frames.
+      void (async () => {
+        try {
+          const data = await getAggregateState(req);
+          send(`data: ${JSON.stringify(data)}\n\n`);
+        } catch {}
+        let tickInFlight = false;
+        tickId = setInterval(async () => {
+          if (tickInFlight || closed) return;
+          tickInFlight = true;
+          try {
+            const data = await getAggregateState(req);
+            send(`data: ${JSON.stringify(data)}\n\n`);
+          } catch (e: any) {
+            console.warn("[SSE] write failed, client connection likely closed:", e.message);
+          } finally {
+            tickInFlight = false;
+          }
+        }, 4000);
+      })();
+
+      // Overseer presence rides THIS SAME connection — one stream, not two.
+      void (async () => {
+        try {
+          const controller2 = await getFactoryOSController();
+          const presenceEngine = controller2.overseer.getPresenceEngine();
+          const { current, replay } = presenceEngine.getSnapshot(Number.isNaN(lastSeqParam) ? 0 : lastSeqParam);
+          send(`event: snapshot\ndata: ${JSON.stringify(current)}\n\n`);
+          for (const item of replay) {
+            send(`event: presence\ndata: ${JSON.stringify(item)}\n\n`);
+          }
+          const unsub = controller2.eventBus.subscribe("OVERSEER_PRESENCE_STATE", (event: any) => {
+            const envelope = event?.payload || event;
+            send(`event: presence\ndata: ${JSON.stringify(envelope)}\n\n`);
+          });
+          if (closed) unsub();
+          else presenceUnsub = unsub;
+        } catch (e: any) {
+          console.warn("[SSE] presence frames unavailable:", e?.message);
+        }
+      })();
+
+      // Keepalive comment keeps the socket warm across slow periods.
+      const keepaliveId = setInterval(() => send(`: keepalive\n\n`), 15000);
+
+      req.signal.addEventListener("abort", () => {
+        closed = true;
+        clearInterval(keepaliveId);
+        if (tickId) clearInterval(tickId);
+        if (presenceUnsub) presenceUnsub();
+        try {
+          controller.close();
+        } catch {}
       });
-      if (aborted) unsub();
-      else presenceUnsub = unsub;
-    } catch (e: any) {
-      console.warn("[SSE] presence frames unavailable:", e?.message);
-    }
-  })();
-
-  let tickInFlight = false;
-  const intervalId = setInterval(async () => {
-    if (tickInFlight) return;
-    tickInFlight = true;
-    try {
-      const data = await getAggregateState(req);
-      await writeFrame(`data: ${JSON.stringify(data)}\n\n`);
-    } catch (e: any) {
-      console.warn("[SSE] write failed, client connection likely closed:", e.message);
-    } finally {
-      tickInFlight = false;
-    }
-  }, 4000);
-
-  req.signal.addEventListener("abort", () => {
-    aborted = true;
-    clearInterval(intervalId);
-    if (presenceUnsub) presenceUnsub();
-    writer.close();
+    },
   });
 
-  return new Response(responseStream.readable, {
+  return new Response(stream, {
     headers: {
-      "Content-Type": "text/event-stream",
+      "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     },
   });
 }
