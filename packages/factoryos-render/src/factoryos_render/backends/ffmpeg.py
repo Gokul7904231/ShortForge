@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
 from ..contracts.receipt import RenderValidationResult
+from ..captions.burn import subtitle_filter_args
 
 # -4 dBFS ceiling keeps inter-sample true peaks under the -1 dBTP gate.
 LOUDNESS_LIMIT = 0.631
@@ -64,15 +65,26 @@ class FFmpegBackend:
             pass
         return "Unknown FFmpeg"
 
-    def _video_encode_args(self, preset: str = "fast", crf: int = 20) -> List[str]:
+    def _video_encode_args(
+        self, preset: str = "fast", crf: int = 20, ass_path: Optional[str] = None
+    ) -> List[str]:
         """
         Build the video encoder portion of the FFmpeg command.
 
         Default remains libx264. Remote AMD workers can opt into VAAPI with:
           FACTORYOS_VIDEO_ENCODER=h264_vaapi
           FACTORYOS_VAAPI_DEVICE=/dev/dri/renderD128
+
+        ``ass_path`` burns an ASS karaoke file via libass on the libx264 path;
+        hardware encoders fail closed because their ``-vf format=...,hwupload``
+        chain cannot host the subtitle filter without a separate pass.
         """
         encoder = os.environ.get("FACTORYOS_VIDEO_ENCODER", "libx264").strip()
+        if ass_path and encoder != "libx264":
+            raise ValueError(
+                f"ASS caption burn-in requires the libx264 encoder; "
+                f"{encoder!r} cannot combine with -vf ass."
+            )
         if encoder == "h264_vaapi":
             device = os.environ.get(
                 "FACTORYOS_VAAPI_DEVICE",
@@ -92,6 +104,7 @@ class FFmpegBackend:
 
         if encoder == "libx264":
             return [
+                *subtitle_filter_args(ass_path),
                 "-c:v",
                 "libx264",
                 "-pix_fmt",
@@ -347,6 +360,7 @@ class FFmpegBackend:
         duration_seconds: Optional[float] = None,
         audio_start_seconds: float = 0.0,
         audio_tracks: Optional[List[Dict[str, Any]]] = None,
+        captions_ass_path: Optional[str] = None,
     ) -> subprocess.Popen:
         """
         Spawns ffmpeg process that accepts raw RGBA frames over stdin.
@@ -372,7 +386,7 @@ class FFmpegBackend:
             duration_seconds=duration,
             fps=fps,
         )
-        cmd.extend(self._video_encode_args(preset=preset, crf=crf) + [
+        cmd.extend(self._video_encode_args(preset=preset, crf=crf, ass_path=captions_ass_path) + [
             "-c:a", "aac",
             "-b:a", "192k",
             "-ar", "48000",
@@ -400,7 +414,8 @@ class FFmpegBackend:
         audio_start_seconds: float = 0.0,
         audio_tracks: Optional[List[Dict[str, Any]]] = None,
         crf: int = 20,
-        preset: str = "fast"
+        preset: str = "fast",
+        captions_ass_path: Optional[str] = None
     ) -> None:
         """
         Fast-path static scene encoder. Audio uses the same timing lowering as dynamic renders.
@@ -421,7 +436,7 @@ class FFmpegBackend:
             duration_seconds=duration,
             fps=fps,
         )
-        cmd.extend(self._video_encode_args(preset=preset, crf=crf) + [
+        cmd.extend(self._video_encode_args(preset=preset, crf=crf, ass_path=captions_ass_path) + [
             "-r", str(fps),
             "-c:a", "aac",
             "-b:a", "192k",
