@@ -27,7 +27,6 @@ export default function RootLayout({ children }) {
       <head>
         <link rel="icon" href="/favicon-black.png" media="(prefers-color-scheme: light)" />
         <link rel="icon" href="/favicon-white.png" media="(prefers-color-scheme: dark)" />
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
         <Script
           id="theme-favicon-resolver"
           strategy="beforeInteractive"
