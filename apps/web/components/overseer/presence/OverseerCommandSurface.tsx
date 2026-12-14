@@ -19,6 +19,7 @@ import type { FactoryMetrics } from "./OverseerMetricsHUD";
 import type { ChatMessage, OverseerMode } from "./OverseerChat";
 import { Activity, Layers, ShieldCheck, Bot } from "lucide-react";
 import { useAuth } from "@/lib/auth/hooks";
+import { useOSStore } from "@/lib/os-store";
 import { MissionRoomPanel } from "../collaboration/MissionRoomPanel";
 import { AgentWorkforcePanel } from "../collaboration/AgentWorkforcePanel";
 import { FleetOrchestrationPanel } from "../collaboration/FleetOrchestrationPanel";
@@ -67,22 +68,10 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
   const [isConnected, setIsConnected] = useState(false);
   const [activePanel, setActivePanel] = useState<DisclosurePanel | null>(null);
   const [stateData, setStateData] = useState<OperationalStateData | undefined>(undefined);
-  const [sessionUser, setSessionUser] = useState<any>(null);
 
   const { user } = useAuth();
 
-  useEffect(() => {
-    fetch("/api/auth/session")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.authenticated && data?.user) {
-          setSessionUser(data.user);
-        }
-      })
-      .catch(() => {});
-  }, [user]);
-
-  const activeUser = user || sessionUser;
+  const activeUser = user;
   const activeUserName = activeUser?.name || (activeUser?.email ? activeUser.email.split("@")[0] : "");
 
   // New vs returning — sole, server-grounded distinction (no localStorage).
@@ -120,8 +109,13 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
   const [isLoading, setIsLoading] = useState(false);
   const lastSequenceRef = useRef<number>(presence.sequence || 0);
 
+  const quickGenerateOpen = useOSStore((s) => s.quickGenerateOpen);
+  const stateInFlightRef = useRef(false);
+
   // Fetch Authoritative Operational State
   const fetchOperationalState = useCallback(async () => {
+    if (stateInFlightRef.current) return;
+    stateInFlightRef.current = true;
     try {
       const res = await fetch("/api/overseer/presence/state");
       if (res.ok) {
@@ -135,17 +129,27 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
       }
     } catch (err) {
       console.warn("[OverseerCommandSurface] Failed to fetch state:", err);
+    } finally {
+      stateInFlightRef.current = false;
     }
   }, []);
 
   useEffect(() => {
+    if (quickGenerateOpen) return;
     fetchOperationalState();
-    const interval = setInterval(fetchOperationalState, 8000);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      fetchOperationalState();
+    }, 8000);
     return () => clearInterval(interval);
-  }, [fetchOperationalState]);
+  }, [fetchOperationalState, quickGenerateOpen]);
 
-  // SSE Stream Connection with Singleton Guard
+  // SSE Stream Connection with Singleton Guard (paused while Create Video modal is open)
   useEffect(() => {
+    if (quickGenerateOpen) {
+      setIsConnected(false);
+      return;
+    }
     let eventSource: EventSource | null = null;
     let reconnectTimeout: NodeJS.Timeout | null = null;
 
@@ -157,7 +161,7 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
         setIsConnected(true);
       };
 
-      eventSource.addEventListener("overseer.presence", (event) => {
+      const handlePresenceEvent = (event: MessageEvent) => {
         try {
           const envelope: OverseerPresenceEnvelope = JSON.parse(event.data);
           if (envelope.sequence && envelope.sequence > lastSequenceRef.current) {
@@ -167,7 +171,11 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
         } catch (e) {
           console.error("[OverseerCommandSurface] Error parsing presence SSE envelope:", e);
         }
-      });
+      };
+
+      eventSource.addEventListener("snapshot", handlePresenceEvent);
+      eventSource.addEventListener("presence", handlePresenceEvent);
+      eventSource.addEventListener("overseer.presence", handlePresenceEvent);
 
       eventSource.addEventListener("factory.state", (event) => {
         try {

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useOSStore } from "./os-store";
 
 export type SubsystemStatus = "loading" | "live" | "stale" | "error" | "offline" | "unavailable";
 
@@ -72,6 +73,7 @@ export interface FactoryState {
 export const useFactoryStore = create<FactoryState>((set, get) => {
   let sseSource: EventSource | null = null;
   let pollTimer: NodeJS.Timeout | null = null;
+  let fetchInFlight = false;
 
   return {
     system: {
@@ -115,6 +117,8 @@ export const useFactoryStore = create<FactoryState>((set, get) => {
     error: null,
 
     fetchState: async () => {
+      if (fetchInFlight) return;
+      fetchInFlight = true;
       try {
         const res = await fetch("/api/factory-state");
         if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load factory state`);
@@ -171,6 +175,8 @@ export const useFactoryStore = create<FactoryState>((set, get) => {
             runtime: "offline",
           },
         });
+      } finally {
+        fetchInFlight = false;
       }
     },
 
@@ -234,7 +240,11 @@ export const useFactoryStore = create<FactoryState>((set, get) => {
           // Start fallback polling if SSE disconnects
           if (!pollTimer) {
             get().fetchState();
-            pollTimer = setInterval(() => get().fetchState(), 5000);
+            pollTimer = setInterval(() => {
+              if (useOSStore.getState().quickGenerateOpen) return;
+              if (typeof document !== "undefined" && document.hidden) return;
+              get().fetchState();
+            }, 5000);
           }
         };
       } catch (err: any) {

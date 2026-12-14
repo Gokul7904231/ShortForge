@@ -6,16 +6,6 @@ import TopNav from "@/components/TopNav";
 import { Providers } from "../providers";
 import GlobalOverlays from "@/components/GlobalOverlays";
 import MobileBottomNav from "@/components/MobileBottomNav";
-// ServiceRegistryInit pulls sharp, better-sqlite3, and firebase-admin transitively.
-// Skip during production build, under Cloudflare Workers, and on Vercel edge proxy (where /api/* proxies to box1).
-if (
-  process.env.NEXT_PHASE !== 'phase-production-build' &&
-  process.env.STORAGE_DRIVER !== 'cloudflare-worker' &&
-  process.env.VERCEL !== '1'
-) {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  require("@/lib/core/ServiceRegistryInit");
-}
 
 export default function OSLayout({
   children,
