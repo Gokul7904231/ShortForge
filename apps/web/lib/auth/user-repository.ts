@@ -8,7 +8,10 @@
 import { db } from "./firebase-admin";
 import { UserAccount, SafeUser, UserRole, UserStatus } from "./types";
 import { ALLOWED_BOOTSTRAP_OWNER_EMAIL } from "./constants";
+import { DependencyUnavailableError } from "./errors";
 import crypto from "crypto";
+
+export { DependencyUnavailableError };
 
 // Fallback in-memory / persistent mock store for dev & test suites
 const localUsersStore = new Map<string, UserAccount>();
@@ -92,7 +95,12 @@ export class UserRepository {
         }
       } catch (err: any) {
         console.error("[UserRepository] Firestore lookup error:", err.message);
+        if (process.env.NODE_ENV === "production") {
+          throw new DependencyUnavailableError("Authentication data store temporarily unavailable");
+        }
       }
+    } else if (process.env.NODE_ENV === "production") {
+      throw new DependencyUnavailableError("Authentication data store temporarily unavailable");
     }
 
     // Fallback in-memory lookup
@@ -137,7 +145,12 @@ export class UserRepository {
         }
       } catch (err: any) {
         console.error("[UserRepository] Firestore findById error:", err.message);
+        if (process.env.NODE_ENV === "production") {
+          throw new DependencyUnavailableError("Authentication data store temporarily unavailable");
+        }
       }
+    } else if (process.env.NODE_ENV === "production") {
+      throw new DependencyUnavailableError("Authentication data store temporarily unavailable");
     }
 
     const localUser = localUsersStore.get(id);

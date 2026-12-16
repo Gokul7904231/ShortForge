@@ -1898,8 +1898,14 @@ export class OverseerControlPlane {
         let deliveryArtifact: any;
         let f07ResolvedCleanup: (() => Promise<void>) | undefined;
         let f07LocalMediaPath = videoUrl;
+        const hasPhysicalProof = Boolean(
+          verificationReport.verified &&
+            (verificationReport as { physicalProof?: boolean }).physicalProof !== false &&
+            verificationReport.hardGates?.artifactExists &&
+            verificationReport.hardGates?.decodeSmokePassed,
+        );
         try {
-        if (treasuryReservationId && this.treasuryService && verificationReport.verified) {
+        if (treasuryReservationId && this.treasuryService && hasPhysicalProof) {
           if (videoUrl && (videoUrl.startsWith("s3://") || videoUrl.startsWith("cas://"))) {
             const { ArtifactResolver } = await import("../rendering/ArtifactResolver");
             const resolved = await new ArtifactResolver().resolve(

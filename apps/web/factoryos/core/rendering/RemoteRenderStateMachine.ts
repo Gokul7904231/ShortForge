@@ -157,17 +157,33 @@ export class RemoteRenderStateMachine {
       };
     }
 
-    const effectiveIncomingAttempt = incomingAttemptId ?? job.attemptId;
-
-    // 1. Strict Monotonicity: Reject stale attempts
-    if (effectiveIncomingAttempt < job.attemptId) {
+    if (incomingAttemptId === undefined || incomingAttemptId === null || !Number.isFinite(incomingAttemptId)) {
       return {
         accepted: false,
-        reason: `STALE_ATTEMPT: Callback attempt (${effectiveIncomingAttempt}) is older than active attempt (${job.attemptId})`,
+        reason: "MISSING_ATTEMPT_ID: Callback must include a valid numeric attemptId",
         currentAttempt: job.attemptId,
-        incomingAttemptId: effectiveIncomingAttempt,
       };
     }
+
+    // 1. Strict Monotonicity: Reject stale (<) AND unregistered future (>) attempts
+    if (incomingAttemptId < job.attemptId) {
+      return {
+        accepted: false,
+        reason: `STALE_ATTEMPT: Callback attempt (${incomingAttemptId}) is older than active attempt (${job.attemptId})`,
+        currentAttempt: job.attemptId,
+        incomingAttemptId,
+      };
+    }
+    if (incomingAttemptId > job.attemptId) {
+      return {
+        accepted: false,
+        reason: `FUTURE_ATTEMPT: Callback attempt (${incomingAttemptId}) exceeds active attempt (${job.attemptId})`,
+        currentAttempt: job.attemptId,
+        incomingAttemptId,
+      };
+    }
+
+    const effectiveIncomingAttempt = incomingAttemptId;
 
     // 2. Idempotency Check: Terminal completed state
     if (job.state === "COMPLETED") {

@@ -30,6 +30,7 @@ import threading
 import subprocess
 import urllib.request
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
 
@@ -80,6 +81,8 @@ IDLE_POLL_INTERVAL_SECONDS = float(os.environ.get("IDLE_POLL_INTERVAL_SECONDS", 
 ACTIVE_POLL_INTERVAL_SECONDS = float(os.environ.get("ACTIVE_POLL_INTERVAL_SECONDS", "3.0"))
 POLL_INTERVAL_SECONDS = IDLE_POLL_INTERVAL_SECONDS
 MAX_JOB_DURATION_SECONDS = int(os.environ.get("MAX_JOB_DURATION_SECONDS", "1800"))
+MAX_RENDER_SECONDS = min(MAX_JOB_DURATION_SECONDS, int(os.environ.get("MAX_RENDER_SECONDS", "180")))
+MAX_ASSET_BYTES = int(os.environ.get("MAX_ASSET_BYTES", str(25 * 1024 * 1024)))
 MIN_DISK_AVAILABLE_MB = int(os.environ.get("MIN_DISK_AVAILABLE_MB", "2048"))
 MAX_BACKOFF_SECONDS = float(os.environ.get("MAX_BACKOFF_SECONDS", "15.0"))
 HEARTBEAT_TIMEOUT_SECONDS = float(os.environ.get("HEARTBEAT_TIMEOUT_SECONDS", "5.0"))
@@ -220,8 +223,10 @@ def is_ssrf_safe_ip(ip_str: str) -> bool:
         return False
 
 
-def download_asset_safe(url: str, dest_path: Path, max_bytes: int = 100 * 1024 * 1024) -> Path:
-    """Download external asset with strict SSRF protection and bounded transfer size."""
+def _validate_ssrf_url(url: str) -> None:
+    """Validate URL scheme and resolve all A/AAAA records to block private/metadata IPs."""
+    if not ALLOW_INSECURE_HTTP_TEST and not url.startswith("https://"):
+        raise ValueError(f"Insecure asset URL scheme rejected in production (HTTPS required): {url}")
     if not url.startswith("http://") and not url.startswith("https://"):
         raise ValueError(f"Unsupported asset URL scheme: {url}")
 
@@ -239,8 +244,23 @@ def download_asset_safe(url: str, dest_path: Path, max_bytes: int = 100 * 1024 *
         except socket.gaierror as e:
             raise ConnectionError(f"Failed to resolve asset host {host}: {e}")
 
+
+class _SSRFValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validates every 3xx redirect hop against SSRF rules before following."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_url = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_ssrf_url(resolved_url)
+        return super().redirect_request(req, fp, code, msg, headers, resolved_url)
+
+
+def download_asset_safe(url: str, dest_path: Path, max_bytes: int = MAX_ASSET_BYTES) -> Path:
+    """Download external asset with strict SSRF protection (including redirects) and bounded transfer size."""
+    _validate_ssrf_url(url)
+
+    opener = urllib.request.build_opener(_SSRFValidatingRedirectHandler())
     req = urllib.request.Request(url, headers={"User-Agent": "ShortForge-InstaBox-Worker/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as resp, open(dest_path, "wb") as out:
+    with opener.open(req, timeout=30) as resp, open(dest_path, "wb") as out:
         total_read = 0
         while chunk := resp.read(65536):
             total_read += len(chunk)
@@ -324,7 +344,7 @@ def claim_job() -> Optional[Dict[str, Any]]:
         return None
 
 
-def report_progress(job_id: str, execution_token: str, percent: int, message: str) -> bool:
+def report_progress(job_id: str, execution_token: str, percent: int, message: str) -> Tuple[bool, Optional[int]]:
     url = f"{CONTROL_PLANE_URL}/api/rendering/instabox/progress"
     headers = {
         "Content-Type": "application/json",
@@ -349,10 +369,13 @@ def report_progress(job_id: str, execution_token: str, percent: int, message: st
         )
         with urllib.request.urlopen(req, timeout=PROGRESS_TIMEOUT_SECONDS) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            return data.get("acknowledged", False)
+            return bool(data.get("acknowledged", False)), resp.status
+    except urllib.error.HTTPError as e:
+        log("Progress", f"Progress HTTP {e.code} for {job_id}: {e}")
+        return False, e.code
     except Exception as e:
         log("Progress", f"Failed to report progress for {job_id}: {e}")
-        return False
+        return False, None
 
 
 class BackgroundLeaseRenewer:
@@ -363,6 +386,7 @@ class BackgroundLeaseRenewer:
         self.execution_token = execution_token
         self.interval = interval_seconds
         self.stop_event = threading.Event()
+        self.revoked_event = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self.current_percent = 20
         self.current_message = "Rendering in progress"
@@ -384,7 +408,7 @@ class BackgroundLeaseRenewer:
     def _run(self):
         consecutive_failures = 0
         while not self.stop_event.wait(self.interval):
-            success = report_progress(
+            success, status_code = report_progress(
                 self.job_id,
                 self.execution_token,
                 self.current_percent,
@@ -392,12 +416,18 @@ class BackgroundLeaseRenewer:
             )
             if success:
                 consecutive_failures = 0
+            elif status_code in (401, 403, 409):
+                log("Lease", f"ERROR: Lease rejected with HTTP {status_code} for {self.job_id}. Marking revoked immediately.")
+                self.revoked = True
+                self.revoked_event.set()
+                break
             else:
                 consecutive_failures += 1
                 log("Lease", f"Warning: Lease renewal missed for {self.job_id} ({consecutive_failures} failures)")
                 if consecutive_failures >= 5:
                     log("Lease", f"ERROR: Lease renewal rejected 5 consecutive times for {self.job_id}. Marking revoked.")
                     self.revoked = True
+                    self.revoked_event.set()
                     break
 
 
@@ -710,6 +740,8 @@ def execute_render_job(job_claim: Dict[str, Any]):
 
     lease_renewer = BackgroundLeaseRenewer(job_id, execution_token, interval_seconds=10.0)
     lease_renewer.start()
+    callback_ok = False
+    should_cleanup_workspace = True
 
     try:
         report_progress(job_id, execution_token, 10, "Initializing workspace and resolving ShortForge render intent")
@@ -718,16 +750,72 @@ def execute_render_job(job_claim: Dict[str, Any]):
         # 1. Resolve and compile genuine ShortForge RenderIntent
         intent = resolve_render_intent(manifest, output_mp4, workspace)
 
-        # 2. Execute genuine ShortForge rendering via factoryos_render
+        # 2. Execute genuine ShortForge rendering via factoryos_render in an isolated process group
         report_progress(job_id, execution_token, 30, "Executing factoryos-render composition and FFmpeg compilation")
         lease_renewer.update(45, "Encoding ShortForge frames and audio tracks")
 
         render_start = time.time()
         job_cache_dir = str(workspace / ".factoryos_render_cache")
         os.makedirs(job_cache_dir, exist_ok=True)
-        os.environ["HOME"] = str(workspace)
-        os.environ["CACHE_DIR"] = job_cache_dir
-        receipt = fo_render(intent, ffmpeg_path="ffmpeg", cache_dir=job_cache_dir)
+        intent_json_path = workspace / "render_intent.json"
+        receipt_json_path = workspace / "render_receipt.json"
+        with open(intent_json_path, "w", encoding="utf-8") as f:
+            json.dump(intent.to_dict() if hasattr(intent, "to_dict") else vars(intent), f)
+
+        child_env = os.environ.copy()
+        child_env["HOME"] = str(workspace)
+        child_env["CACHE_DIR"] = job_cache_dir
+        if BUNDLED_RENDER_SRC.is_dir():
+            existing_pp = child_env.get("PYTHONPATH", "")
+            child_env["PYTHONPATH"] = f"{BUNDLED_RENDER_SRC}{os.pathsep}{existing_pp}" if existing_pp else str(BUNDLED_RENDER_SRC)
+
+        runner_code = (
+            "import json, sys; "
+            "from factoryos_render.contracts.render_intent import RenderIntent; "
+            "from factoryos_render.api import render as fo_render; "
+            "intent_data = json.load(open(sys.argv[1], 'r', encoding='utf-8')); "
+            "receipt = fo_render(RenderIntent.from_dict(intent_data), ffmpeg_path='ffmpeg', cache_dir=sys.argv[2]); "
+            "json.dump({'total_frames': getattr(receipt, 'total_frames', 0), 'renderer_version': getattr(receipt, 'renderer_version', 'unknown')}, open(sys.argv[3], 'w', encoding='utf-8'))"
+        )
+        popen_kwargs: Dict[str, Any] = {
+            "env": child_env,
+            "cwd": str(workspace),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        else:
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", runner_code, str(intent_json_path), job_cache_dir, str(receipt_json_path)],
+            **popen_kwargs,
+        )
+
+        while proc.poll() is None:
+            elapsed = time.time() - render_start
+            if elapsed > MAX_RENDER_SECONDS or lease_renewer.revoked_event.is_set():
+                reason = "lease revoked" if lease_renewer.revoked_event.is_set() else f"render deadline {MAX_RENDER_SECONDS}s exceeded"
+                log("Render", f"Killing render process group for {job_id}: {reason}")
+                try:
+                    if os.name == "posix":
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    else:
+                        proc.kill()
+                except Exception:
+                    pass
+                proc.wait(timeout=5)
+                if lease_renewer.revoked_event.is_set():
+                    return
+                raise subprocess.TimeoutExpired(cmd="fo_render", timeout=MAX_RENDER_SECONDS)
+            time.sleep(0.5)
+
+        if proc.returncode != 0:
+            stderr_out = (proc.stderr.read() or b"").decode("utf-8", errors="replace") if proc.stderr else ""
+            raise RuntimeError(f"Render subprocess exited with code {proc.returncode}: {stderr_out[-1000:]}")
+
+        receipt_data = json.loads(receipt_json_path.read_text(encoding="utf-8")) if receipt_json_path.exists() else {}
         render_duration_ms = int((time.time() - render_start) * 1000)
 
         if lease_renewer.revoked:
@@ -792,13 +880,14 @@ def execute_render_job(job_claim: Dict[str, Any]):
                 "transferTimeMs": transfer_duration_ms,
                 "totalTimeMs": total_time_ms,
             },
-            stdout_snippet=f"Rendered {receipt.total_frames} frames via {receipt.renderer_version}",
+            stdout_snippet=f"Rendered {receipt_data.get('total_frames', 0)} frames via {receipt_data.get('renderer_version', 'factoryos-render')}",
         )
 
         if callback_ok:
             log("Render", f"Successfully completed job {job_id} in {total_time_ms / 1000:.2f}s (CAS: {cas_uri})")
         else:
-            log("Render", f"CRITICAL: Job {job_id} rendered and uploaded, but callback acknowledgment failed after retries.")
+            should_cleanup_workspace = False
+            log("Render", f"CRITICAL: Job {job_id} rendered and uploaded, but callback acknowledgment failed after retries. Preserving workspace for reconciliation.")
 
     except subprocess.TimeoutExpired:
         log("Render", f"Render timed out after {MAX_JOB_DURATION_SECONDS}s")
@@ -828,7 +917,7 @@ def execute_render_job(job_claim: Dict[str, Any]):
         except Exception:
             pass
         try:
-            if workspace.exists():
+            if should_cleanup_workspace and workspace.exists():
                 shutil.rmtree(workspace)
                 log("Cleanup", f"Workspace {workspace} removed.")
         except Exception as e:

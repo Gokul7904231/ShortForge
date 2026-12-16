@@ -40,7 +40,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
 
     // 🔒 Enforce User Data Isolation & Ownership Barrier
-    const isOwner = job.userId === user.uid;
+    const isOwner = Boolean(job.userId) && job.userId === user.uid;
     const isAdmin = isAdminUser(user.role);
 
     if (!isOwner && !isAdmin) {

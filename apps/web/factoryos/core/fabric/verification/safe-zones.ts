@@ -8,7 +8,12 @@
  * Replaces the single G12 band set (top 160 / bottom 320 / right 120).
  */
 
-export type SafeZonePlatform = "youtube_shorts" | "reels_stories" | "tiktok" | "union";
+export type SafeZonePlatform =
+  | "youtube_shorts"
+  | "reels_stories"
+  | "tiktok"
+  | "shortforge_symmetric"
+  | "union";
 
 export interface SafeMargins {
   top: number;
@@ -33,6 +38,7 @@ export const SAFE_ZONE_PLATFORMS: SafeZonePlatform[] = [
   "youtube_shorts",
   "reels_stories",
   "tiktok",
+  "shortforge_symmetric",
   "union",
 ];
 
@@ -43,10 +49,15 @@ export const PLATFORM_SAFE_MARGINS: Record<
   youtube_shorts: { top: 288, bottom: 672, left: 48, right: 192 },
   reels_stories: { top: 269, bottom: 672, left: 65, right: 65 },
   tiktok: { top: 240, bottom: 660, left: 120, right: 300 },
+  shortforge_symmetric: { top: 50, bottom: 50, left: 50, right: 50 },
 };
 
 export function unionSafeMargins(): SafeMargins {
-  const items = Object.values(PLATFORM_SAFE_MARGINS);
+  const items = [
+    PLATFORM_SAFE_MARGINS.youtube_shorts,
+    PLATFORM_SAFE_MARGINS.reels_stories,
+    PLATFORM_SAFE_MARGINS.tiktok,
+  ];
   return {
     top: Math.max(...items.map((m) => m.top)),
     bottom: Math.max(...items.map((m) => m.bottom)),
@@ -63,6 +74,7 @@ const PLATFORM_ALIASES: Record<string, SafeZonePlatform> = {
   instagram: "reels_stories",
   reels_stories: "reels_stories",
   tiktok: "tiktok",
+  shortforge_symmetric: "shortforge_symmetric",
   union: "union",
 };
 

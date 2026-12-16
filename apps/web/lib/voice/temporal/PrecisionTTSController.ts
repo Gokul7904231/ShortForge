@@ -15,6 +15,13 @@ export class TemporalTimingUnsatisfiedError extends Error {
   }
 }
 
+export class VoiceSynthesisSilenceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VoiceSynthesisSilenceError";
+  }
+}
+
 export interface PrecisionTTSResult {
   audioBuffer: Buffer;
   metadata: AudioMetadata;
@@ -216,6 +223,26 @@ export class PrecisionTTSController {
       metadata: finalMetadata,
       evidence,
     };
+  }
+
+  /**
+   * Concurrent storybeat synthesis via Promise.all with zero-byte / silent-track rejection.
+   */
+  static async synthesizeBatch(
+    items: Array<Parameters<typeof PrecisionTTSController.synthesizeAndVerify>[0]>,
+  ): Promise<PrecisionTTSResult[]> {
+    const results = await Promise.all(
+      items.map(async (item) => {
+        const res = await PrecisionTTSController.synthesizeAndVerify(item);
+        if (!res.audioBuffer || res.audioBuffer.length === 0 || res.evidence.actualDurationMs <= 0) {
+          throw new VoiceSynthesisSilenceError(
+            `[PrecisionTTSController] Empty or zero-duration audio for job ${item.jobId}`,
+          );
+        }
+        return res;
+      }),
+    );
+    return results;
   }
 }
 

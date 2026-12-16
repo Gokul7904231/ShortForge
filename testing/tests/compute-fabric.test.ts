@@ -9,7 +9,6 @@ import {
   LocalComputeProvider,
   KaggleComputeProvider,
   LightningComputeProvider,
-  PersistentWorkerComputeProvider,
   ComputeJob,
   ComputePolicy,
   DEFAULT_COMPUTE_POLICY,
@@ -89,17 +88,15 @@ describe('FactoryOS Distributed Compute Fabric', () => {
   });
 
   describe('Provider Capabilities & Health Models', () => {
-    it('exposes accurate capability profiles across all 4 canonical providers', async () => {
+    it('exposes accurate capability profiles across canonical providers', async () => {
       const local = new LocalComputeProvider();
       const kaggle = new KaggleComputeProvider();
       const lightning = new LightningComputeProvider();
-      const persistent = new PersistentWorkerComputeProvider();
 
-      const [capLocal, capKaggle, capLightning, capPersistent] = await Promise.all([
+      const [capLocal, capKaggle, capLightning] = await Promise.all([
         local.getCapability(),
         kaggle.getCapability(),
         lightning.getCapability(),
-        persistent.getCapability(),
       ]);
 
       // Local
@@ -122,10 +119,6 @@ describe('FactoryOS Distributed Compute Fabric', () => {
       expect(capLightning.gpuAvailable).toBe(true);
       expect(capLightning.gpuType).toContain('NVIDIA A10G');
       expect(capLightning.isCredentialConfigured).toBe(false);
-
-      // Persistent Worker
-      expect(capPersistent.providerType).toBe('PERSISTENT_WORKER');
-      expect(capPersistent.executionModel).toBe('PERSISTENT_WORKER');
     });
 
     it('reports nuanced health states beyond simple online/offline', async () => {
@@ -220,7 +213,7 @@ describe('FactoryOS Distributed Compute Fabric', () => {
       // Mock a custom provider to verify contract provenance separation
       class MockCloudProvider extends BaseComputeProvider {
         readonly id = 'provider_mock_cloud';
-        readonly type = 'LIGHTNING' as const;
+        readonly type = 'INSTABOX' as const;
         readonly executionModel = 'CLOUD_JOB' as const;
 
         async getCapability(): Promise<ProviderCapability> {
@@ -232,7 +225,7 @@ describe('FactoryOS Distributed Compute Fabric', () => {
             memoryMb: 32768,
             gpuAvailable: true,
             operatingSystem: 'Linux',
-            supportedWorkloads: ['RENDER'],
+            supportedWorkloads: ['INFERENCE'],
             estimatedStartupSeconds: 5,
             transferBandwidthMbps: 500,
             maxConcurrency: 4,
@@ -257,7 +250,7 @@ describe('FactoryOS Distributed Compute Fabric', () => {
         }
 
         async executeJob(job: ComputeJob): Promise<ExecutionReceipt> {
-          const providerExecutionId = `lightning_cloud_run_${Date.now()}`;
+          const providerExecutionId = `instabox_cloud_run_${Date.now()}`;
           return {
             receiptId: `rcpt_${providerExecutionId}`,
             executionId: providerExecutionId,
@@ -286,10 +279,10 @@ describe('FactoryOS Distributed Compute Fabric', () => {
       const job: ComputeJob = {
         jobId: 'job_provenance_99',
         factoryExecutionId: 'factory_mission_442',
-        workloadType: 'RENDER',
+        workloadType: 'INFERENCE',
         manifest: {},
         inputArtifacts: { bundleId: 'b_prov', artifacts: [], createdTimestamp: Date.now() },
-        requirements: { workloadType: 'RENDER' },
+        requirements: { workloadType: 'INFERENCE' },
         priority: 'NORMAL',
         timeoutMs: 30000,
         createdAt: new Date().toISOString(),
@@ -300,7 +293,7 @@ describe('FactoryOS Distributed Compute Fabric', () => {
       expect(receipt.status).toBe('COMPLETED');
       expect(receipt.jobId).toBe('job_provenance_99');
       expect(receipt.factoryExecutionId).toBe('factory_mission_442');
-      expect(receipt.executionId).toContain('lightning_cloud_run_');
+      expect(receipt.executionId).toContain('instabox_cloud_run_');
       expect(receipt.executionId).not.toBe(receipt.factoryExecutionId); // Separation confirmed
     });
   });
@@ -316,9 +309,10 @@ describe('FactoryOS Distributed Compute Fabric', () => {
 
       const types = providers.map((p) => p.type);
       expect(types).toContain('LOCAL');
-      expect(types).toContain('KAGGLE');
-      expect(types).toContain('LIGHTNING');
-      expect(types).toContain('PERSISTENT_WORKER');
+      expect(types).toContain('INSTABOX');
+      expect(types).not.toContain('KAGGLE');
+      expect(types).not.toContain('LIGHTNING');
+      expect(types).not.toContain('PERSISTENT_WORKER');
     });
 
     it('is invoked by TemplateProductionPipeline.executeProductionRender by default', async () => {
@@ -326,6 +320,32 @@ describe('FactoryOS Distributed Compute Fabric', () => {
       const pipeline = TemplateProductionPipeline.getInstance();
 
       const outputPath = path.join(testDir, 'pipeline_compute_render.mp4');
+      const wavPath = path.join(testDir, 'pipeline_compute_audio.wav');
+      {
+        const sampleRate = 44100;
+        const durationSec = 1.0;
+        const numSamples = Math.floor(sampleRate * durationSec);
+        const dataSize = numSamples * 2;
+        const buf = Buffer.alloc(44 + dataSize);
+        buf.write('RIFF', 0);
+        buf.writeUInt32LE(36 + dataSize, 4);
+        buf.write('WAVE', 8);
+        buf.write('fmt ', 12);
+        buf.writeUInt32LE(16, 16);
+        buf.writeUInt16LE(1, 20);
+        buf.writeUInt16LE(1, 22);
+        buf.writeUInt32LE(sampleRate, 24);
+        buf.writeUInt32LE(sampleRate * 2, 28);
+        buf.writeUInt16LE(2, 32);
+        buf.writeUInt16LE(16, 34);
+        buf.write('data', 36);
+        buf.writeUInt32LE(dataSize, 40);
+        for (let i = 0; i < numSamples; i++) {
+          const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 10000);
+          buf.writeInt16LE(sample, 44 + i * 2);
+        }
+        fs.writeFileSync(wavPath, buf);
+      }
       const localIntent = {
         project_id: 'test_pipeline_compute',
         title: 'Pipeline Compute Test',
@@ -336,6 +356,13 @@ describe('FactoryOS Distributed Compute Fabric', () => {
             template_id: 'facts.rapid-facts.v1',
             narration_text: 'Distributed compute pipeline verification.',
             duration_seconds: 1.0,
+            audio_track: {
+              track_id: 'voice_01',
+              audio_path: wavPath,
+              start_seconds: 0,
+              duration_seconds: 1.0,
+              volume: 1.0,
+            },
             shots: [],
           },
         ],

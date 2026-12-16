@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/firebase-admin";
 import { CapabilityManager } from "@/lib/capabilities/CapabilityManager";
 import { AIProviderRegistry } from "@/ai/capability-registry";
@@ -8,42 +8,49 @@ import { StorageQueue } from "@/storage/upload-queue";
 import { PublisherQueue } from "@/publishing/publisher-queue";
 import { verifySession } from "@/lib/auth/auth";
 import { isAdminUser } from "@/lib/auth/roles";
+import type { AdminUser } from "@/lib/auth/types";
 import { getFactoryOSController } from "@/lib/overseer/factoryos-runtime";
 import os from "os";
 
 export const dynamic = "force-dynamic";
 
-async function getAggregateState(req?: NextRequest) {
+const STATE_CACHE_TTL_MS = 5000;
+const stateCache = new Map<string, { expiresAt: number; payload: any }>();
+const capInitPromise = CapabilityManager.init().catch((err: any) => {
+  console.warn("[SSE /factory-state/sse] CapabilityManager init warning:", err?.message);
+});
+
+async function getAggregateState(authenticatedUser: AdminUser) {
+  const isAdmin = isAdminUser(authenticatedUser.role);
+  const cacheKey = isAdmin ? "admin" : authenticatedUser.uid;
+  const cached = stateCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.payload;
+  }
+
   // 1. Fetch Video Jobs from Firestore — scoped by userId for non-admins (IDOR mitigation)
   let jobs: any[] = [];
-  let authenticatedUser: any = null;
   try {
-    if (req) {
-      try {
-        const { user } = await verifySession(req as any);
-        authenticatedUser = user;
-      } catch {
-        // unauthenticated SSE probe — fall through to unscoped (graceful) or empty
+    if (db) {
+      let query: any = db.collection("videos");
+      if (!isAdmin) {
+        query = query.where("userId", "==", authenticatedUser.uid);
       }
+      const snapshot = await query.orderBy("createdAt", "desc").limit(50).get();
+      jobs = snapshot.docs.map((doc: any) => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          jobId: data.jobId ?? doc.id,
+          topic: data.topic ?? "Unknown Topic",
+          status: data.status ?? "queued",
+          createdAt: data.createdAt ?? new Date().toISOString(),
+          renderDurationSeconds: data.renderDurationSeconds ?? 0,
+          videoUrl: data.videoUrl ?? null,
+          telemetry: data.telemetry ?? null,
+        };
+      });
     }
-    let query: any = db.collection("videos");
-    if (authenticatedUser && !isAdminUser(authenticatedUser.role)) {
-      query = query.where("userId", "==", authenticatedUser.uid);
-    }
-    const snapshot = await query.orderBy("createdAt", "desc").limit(50).get();
-    jobs = snapshot.docs.map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        jobId: data.jobId ?? doc.id,
-        topic: data.topic ?? "Unknown Topic",
-        status: data.status ?? "queued",
-        createdAt: data.createdAt ?? new Date().toISOString(),
-        renderDurationSeconds: data.renderDurationSeconds ?? 0,
-        videoUrl: data.videoUrl ?? null,
-        telemetry: data.telemetry ?? null,
-      };
-    });
   } catch (e: any) {
     console.warn("[SSE /factory-state/sse] Firestore jobs read skipped:", e.message);
   }
@@ -51,7 +58,7 @@ async function getAggregateState(req?: NextRequest) {
   if (jobs.length === 0) {
     try {
       const { getJobsIndex } = await import("@/lib/jobs-history");
-      const effectiveUser = authenticatedUser && !isAdminUser(authenticatedUser.role) ? authenticatedUser.uid : "anonymous";
+      const effectiveUser = !isAdmin ? authenticatedUser.uid : "admin";
       const localJobs = await getJobsIndex(effectiveUser);
       if (localJobs && localJobs.length > 0) {
         jobs = localJobs.slice(0, 50).map((data: any) => ({
@@ -98,8 +105,8 @@ async function getAggregateState(req?: NextRequest) {
     )
   );
 
-  // Hardware Report
-  await CapabilityManager.init();
+  // Hardware Report (initialized once at module startup)
+  await capInitPromise;
   const capReport = CapabilityManager.getReport();
 
   // 4. AI registry status
@@ -132,7 +139,7 @@ async function getAggregateState(req?: NextRequest) {
     }
   } catch {}
 
-  return {
+  const payload = {
     success: true,
     timestamp: Date.now(),
     system: {
@@ -161,9 +168,22 @@ async function getAggregateState(req?: NextRequest) {
     events,
     factoryOS: factoryOSProjection,
   };
+  stateCache.set(cacheKey, { expiresAt: Date.now() + STATE_CACHE_TTL_MS, payload });
+  return payload;
 }
 
 export async function GET(req: NextRequest) {
+  let authenticatedUser: AdminUser;
+  try {
+    ({ user: authenticatedUser } = await verifySession(req));
+  } catch (err: any) {
+    const status = err?.status || 401;
+    return NextResponse.json(
+      { success: false, error: err?.message || "Unauthorized" },
+      { status }
+    );
+  }
+
   const encoder = new TextEncoder();
 
   // The presence replay cursor rides in on the request so a reconnect resumes.
@@ -177,13 +197,34 @@ export async function GET(req: NextRequest) {
       let closed = false;
       let presenceUnsub: (() => void) | null = null;
       let tickId: ReturnType<typeof setInterval> | null = null;
+      let keepaliveId: ReturnType<typeof setInterval> | null = null;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (keepaliveId) {
+          clearInterval(keepaliveId);
+          keepaliveId = null;
+        }
+        if (tickId) {
+          clearInterval(tickId);
+          tickId = null;
+        }
+        if (presenceUnsub) {
+          presenceUnsub();
+          presenceUnsub = null;
+        }
+        try {
+          controller.close();
+        } catch {}
+      };
 
       const send = (frame: string) => {
         if (closed) return;
         try {
           controller.enqueue(encoder.encode(frame));
         } catch {
-          closed = true;
+          cleanup();
         }
       };
 
@@ -194,7 +235,7 @@ export async function GET(req: NextRequest) {
       // Factory-state frames.
       void (async () => {
         try {
-          const data = await getAggregateState(req);
+          const data = await getAggregateState(authenticatedUser);
           send(`data: ${JSON.stringify(data)}\n\n`);
         } catch {}
         let tickInFlight = false;
@@ -202,10 +243,11 @@ export async function GET(req: NextRequest) {
           if (tickInFlight || closed) return;
           tickInFlight = true;
           try {
-            const data = await getAggregateState(req);
+            const data = await getAggregateState(authenticatedUser);
             send(`data: ${JSON.stringify(data)}\n\n`);
           } catch (e: any) {
             console.warn("[SSE] write failed, client connection likely closed:", e.message);
+            cleanup();
           } finally {
             tickInFlight = false;
           }
@@ -234,17 +276,9 @@ export async function GET(req: NextRequest) {
       })();
 
       // Keepalive comment keeps the socket warm across slow periods.
-      const keepaliveId = setInterval(() => send(`: keepalive\n\n`), 15000);
+      keepaliveId = setInterval(() => send(`: keepalive\n\n`), 15000);
 
-      req.signal.addEventListener("abort", () => {
-        closed = true;
-        clearInterval(keepaliveId);
-        if (tickId) clearInterval(tickId);
-        if (presenceUnsub) presenceUnsub();
-        try {
-          controller.close();
-        } catch {}
-      });
+      req.signal.addEventListener("abort", cleanup);
     },
   });
 

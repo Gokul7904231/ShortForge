@@ -34,6 +34,7 @@ const nextConfig = {
     'nodemailer',
     'sharp',
     'esbuild',
+    '@resvg/resvg-js',
   ],
   experimental: {
     optimizePackageImports: [
@@ -145,6 +146,7 @@ const nextConfig = {
       config.externals.push('sqlite3');
       config.externals.push('better-sqlite3');
       config.externals.push('@xenova/transformers');
+      config.externals.push('@resvg/resvg-js');
     }
     // Suppress "critical dependency" warnings from dynamic require()
     config.module.exprContextCritical = false;

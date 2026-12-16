@@ -352,6 +352,18 @@ export class RenderFabric {
       );
     }
 
+    const f06RenderMs = Date.now() - startedAt;
+    console.log(
+      "[RenderFabric] F06 render telemetry",
+      JSON.stringify({
+        jobId: intent.jobId,
+        missionId: intent.missionId,
+        providerType: receipt.providerType,
+        f06_render_ms: f06RenderMs,
+        failovers: failovers.length,
+      }),
+    );
+
     const artifactRef = receipt.outputArtifacts[0];
     if (!artifactRef?.sha256 || !artifactRef.uri) {
       if (treasuryReservationId && options.treasury) {

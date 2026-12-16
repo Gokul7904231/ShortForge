@@ -11,6 +11,8 @@ import * as crypto from "node:crypto";
 import { ArtifactRef, ArtifactBundle } from "../contracts/ComputeContracts";
 import { S3CasDriver } from "./S3CasDriver";
 
+const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 export class ContentAddressedStore {
   private static instance: ContentAddressedStore | null = null;
   private storageDir: string;
@@ -123,7 +125,13 @@ export class ContentAddressedStore {
     }
 
     const stat = fs.statSync(filePath);
+    if (stat.size === 0) {
+      throw new Error(`[CAS] Refusing to store empty 0-byte file: ${filePath}`);
+    }
     const sha256 = await ContentAddressedStore.computeFileSha256(filePath);
+    if (sha256 === EMPTY_SHA256) {
+      throw new Error(`[CAS] Refusing to store empty SHA-256 artifact: ${filePath}`);
+    }
     const ext = path.extname(filePath);
 
     const s3 = this.getS3Driver();
@@ -202,7 +210,15 @@ export class ContentAddressedStore {
       return { valid: false, error: `Physical file missing at ${ref.uri}` };
     }
 
+    const stat = fs.statSync(ref.uri);
+    if (stat.size === 0 || ref.sha256 === EMPTY_SHA256) {
+      return { valid: false, error: `Empty 0-byte artifact rejected at ${ref.uri}` };
+    }
+
     const actualSha = await ContentAddressedStore.computeFileSha256(ref.uri);
+    if (actualSha === EMPTY_SHA256) {
+      return { valid: false, actualSha256: actualSha, error: `Empty SHA-256 digest rejected` };
+    }
     if (actualSha !== ref.sha256) {
       return {
         valid: false,

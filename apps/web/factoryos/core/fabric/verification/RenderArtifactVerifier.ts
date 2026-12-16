@@ -36,12 +36,19 @@ export interface RenderArtifactVerificationExpectation {
   requireAudio: boolean;
   /** Target platform whose measured safe zone G12 enforces. Defaults to the strict union. */
   platform?: SafeZonePlatform;
+  /** Optional physical end timestamp (ms) of the last spoken word to prevent clipped endings. */
+  expectedLastSpokenWordEndMs?: number;
+  /** Enforce non-silent audio activity and 5-keyframe non-uniform variance checks. */
+  verifyAudioActivity?: boolean;
+  verifyKeyframes?: boolean;
 }
 
 export interface RenderArtifactVerificationRequest {
   artifact: ArtifactRef;
   expected: RenderArtifactVerificationExpectation;
   approvedRoots?: string[];
+  /** Optional isolated narration stem WAV path (prior to music/SFX mixing) for silence detection. */
+  narrationStemPath?: string;
 }
 
 interface FFprobeStream {
@@ -92,6 +99,7 @@ const SAFE_AREA_MAX_EDGE_PIXELS = 20;
 
 const DOCTRINE_G11_PRIMING_TOLERANCE_SAMPLES = 1024;
 const DOCTRINE_G11_MAX_AV_DRIFT_SEC = 0.05;
+const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /**
  * Bounded AAC priming / 1024-sample frame-boundary tolerance for G11:
@@ -142,6 +150,9 @@ export class RenderArtifactVerifier {
       checks.push("PHYSICAL_FILE_ON_DISK");
 
       const actualSha256 = await this.sha256(artifactPath);
+      if (actualSha256 === EMPTY_SHA256 || request.artifact.sha256 === EMPTY_SHA256) {
+        throw new Error("Empty SHA-256 digest rejected (synthetic/zero-byte artifact).");
+      }
       if (actualSha256 !== request.artifact.sha256) {
         throw new Error(
           `SHA-256 mismatch: receipt=${request.artifact.sha256}, physical=${actualSha256}`
@@ -334,6 +345,39 @@ export class RenderArtifactVerifier {
       // Full decode smoke (zero stderr)
       await this.decodeSmoke(artifactPath);
       checks.push("FFMPEG_DECODE_SMOKE");
+
+      // Isolated narration stem silence detection (prior to mixing)
+      if (request.narrationStemPath) {
+        const stemPath = await this.resolveAndContain(
+          request.narrationStemPath,
+          request.approvedRoots || [process.cwd()]
+        );
+        await this.verifyAudioActivity(stemPath, videoDuration);
+        checks.push("NARRATION_STEM_SILENCE_GATE");
+      }
+
+      if (request.expected.verifyAudioActivity) {
+        await this.verifyAudioActivity(artifactPath, videoDuration);
+        checks.push("AUDIO_ACTIVITY_SILENCE_GATE");
+      }
+
+      if (
+        typeof request.expected.expectedLastSpokenWordEndMs === "number" &&
+        Number.isFinite(request.expected.expectedLastSpokenWordEndMs)
+      ) {
+        const videoDurationMs = videoDuration * 1000;
+        if (videoDurationMs < request.expected.expectedLastSpokenWordEndMs + 400) {
+          throw new Error(
+            `Truncated narration ending: videoDurationMs=${videoDurationMs.toFixed(0)} < expectedLastSpokenWordEndMs(${request.expected.expectedLastSpokenWordEndMs}) + 400ms.`
+          );
+        }
+        checks.push("WORD_END_COMPLETENESS");
+      }
+
+      if (request.expected.verifyKeyframes) {
+        await this.verifyKeyframeVariance(artifactPath, videoDuration);
+        checks.push("KEYFRAME_NON_UNIFORM_VARIANCE");
+      }
 
       return {
         status: "PASS",
@@ -627,6 +671,72 @@ export class RenderArtifactVerifier {
     );
     if (stderr && stderr.trim().length > 0) {
       throw new Error(`Full decode smoke produced stderr: ${stderr.trim().slice(0, 300)}`);
+    }
+  }
+
+  public async verifyAudioActivity(filePath: string, durationSeconds: number): Promise<void> {
+    const { stderr } = await execFileAsync(
+      "ffmpeg",
+      ["-i", filePath, "-af", "silencedetect=noise=-45dB:d=0.65", "-f", "null", "-"],
+      { maxBuffer: 2 * 1024 * 1024, timeout: 30_000 }
+    );
+    const silenceDurations: number[] = [];
+    const regex = /silence_duration:\s*([0-9.]+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(stderr || "")) !== null) {
+      const val = Number(match[1]);
+      if (Number.isFinite(val)) silenceDurations.push(val);
+    }
+    const totalSilence = silenceDurations.reduce((acc, v) => acc + v, 0);
+    if (durationSeconds > 0 && totalSilence >= durationSeconds * 0.95) {
+      throw new Error(
+        `Audio track is effectively silent (silent ${totalSilence.toFixed(2)}s of ${durationSeconds.toFixed(2)}s).`
+      );
+    }
+  }
+
+  public async verifyKeyframeVariance(filePath: string, durationSeconds: number): Promise<void> {
+    const timestamps = [
+      Math.min(0.8, Math.max(0.05, durationSeconds * 0.05)),
+      durationSeconds * 0.25,
+      durationSeconds * 0.5,
+      durationSeconds * 0.75,
+      Math.max(0.05, durationSeconds - 0.5),
+    ];
+    for (const t of timestamps) {
+      const { stdout } = await execFileAsync(
+        "ffmpeg",
+        [
+          "-ss",
+          t.toFixed(3),
+          "-i",
+          filePath,
+          "-frames:v",
+          "1",
+          "-f",
+          "rawvideo",
+          "-pix_fmt",
+          "rgb24",
+          "pipe:1",
+        ],
+        { encoding: "buffer", maxBuffer: 12 * 1024 * 1024, timeout: 15_000 } as any
+      );
+      const buf = stdout as unknown as Buffer;
+      if (!Buffer.isBuffer(buf) || buf.length < 300) {
+        throw new Error(`Keyframe extraction failed at t=${t.toFixed(2)}s.`);
+      }
+      let min = 255;
+      let max = 0;
+      for (let i = 0; i < buf.length; i += 97) {
+        const v = buf[i];
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      if (max - min < 8) {
+        throw new Error(
+          `Blank/uniform keyframe detected at t=${t.toFixed(2)}s (dynamic range=${max - min}).`
+        );
+      }
     }
   }
 }

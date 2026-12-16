@@ -7,7 +7,6 @@
  * correctness gate pinned by sha256 in tests, not an aesthetic detail.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import { Resvg } from "@resvg/resvg-js";
@@ -15,7 +14,7 @@ import { Resvg } from "@resvg/resvg-js";
 import type { CandidateAsset } from "./VisualIntelligenceTypes";
 import { sha256Hex, type AssetRecord } from "./assetIntegrity";
 
-const VENDOR_DIR = fileURLToPath(new URL("./flag-pack/flag-icons/4x3", import.meta.url));
+const VENDOR_DIR = path.join(/*turbopackIgnore: true*/ process.cwd(), "lib", "visual-assets", "flag-pack", "flag-icons", "4x3");
 
 export const FLAG_LICENSE = "MIT";
 export const FLAG_ATTRIBUTION =

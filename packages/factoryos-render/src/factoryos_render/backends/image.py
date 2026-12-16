@@ -31,6 +31,10 @@ SAFE_LEFT_PX = _UNION_MARGINS.left
 CARD_BOTTOM_LIMIT = 1920 - SAFE_BOTTOM_PX - 40
 
 
+class AssetResolutionError(RuntimeError):
+    """Raised when a required background or foreground visual asset is missing or invalid."""
+
+
 class NativeFrameCompositor:
     def __init__(self, width: int = 1080, height: int = 1920):
         self.width = width
@@ -276,29 +280,41 @@ class NativeFrameCompositor:
         draw = ImageDraw.Draw(img)
 
         # Atmospheric Photographic Subject Backdrop Layer (Exclusive sf.stage.semantic_b2_bg)
-        img_path = shot_props.get("image_path") or shot_props.get("imageRef") or scene_props.get("image_url")
+        img_path = (
+            shot_props.get("image_path")
+            or shot_props.get("imageRef")
+            or shot_props.get("background_image")
+            or scene_props.get("image_path")
+            or scene_props.get("image_url")
+        )
         clean_p = self._clean_image_path(img_path)
+        if (shot_props.get("require_background") or scene_props.get("require_background")) and not clean_p:
+            raise AssetResolutionError("Missing required scene background image")
         if clean_p:
             import os
-            if os.path.exists(clean_p):
-                try:
-                    src_raw = Image.open(clean_p).convert("RGBA")
-                    # Ken Burns subtle dynamic zoom (1.00 -> 1.05)
-                    scale = 1.0 + 0.05 * max(0.0, min(1.0, progress))
-                    scaled_w = int(self.width * scale)
-                    scaled_h = int(self.height * scale)
-                    bg_scaled = ImageOps.fit(src_raw, (scaled_w, scaled_h), Image.Resampling.LANCZOS)
-                    cx = (scaled_w - self.width) // 2
-                    cy = (scaled_h - self.height) // 2
-                    bg_cropped = bg_scaled.crop((cx, cy, cx + self.width, cy + self.height))
-                    # Crisp photographic background (no global blur)
-                    # Gentle scrim (~14% opacity) so photographic subject remains vibrant and punchy
-                    scrim = Image.new("RGBA", (self.width, self.height), (11, 18, 32, 35))
-                    bg_cropped.alpha_composite(scrim)
-                    img.paste(bg_cropped, (0, 0))
-                    draw = ImageDraw.Draw(img)
-                except Exception:
-                    pass
+            if not os.path.exists(clean_p):
+                raise AssetResolutionError(f"Missing or invalid background asset: {clean_p}")
+            try:
+                with Image.open(clean_p) as probe_img:
+                    probe_img.verify()
+                src_raw = Image.open(clean_p).convert("RGBA")
+                # Ken Burns subtle dynamic zoom (1.00 -> 1.05)
+                scale = 1.0 + 0.05 * max(0.0, min(1.0, progress))
+                scaled_w = int(self.width * scale)
+                scaled_h = int(self.height * scale)
+                bg_scaled = ImageOps.fit(src_raw, (scaled_w, scaled_h), Image.Resampling.LANCZOS)
+                cx = (scaled_w - self.width) // 2
+                cy = (scaled_h - self.height) // 2
+                bg_cropped = bg_scaled.crop((cx, cy, cx + self.width, cy + self.height))
+                # Dark navy readability scrim (#0B1220AA)
+                scrim = Image.new("RGBA", (self.width, self.height), (11, 18, 32, 170))
+                bg_cropped.alpha_composite(scrim)
+                img.paste(bg_cropped, (0, 0))
+                draw = ImageDraw.Draw(img)
+            except AssetResolutionError:
+                raise
+            except Exception as exc:
+                raise AssetResolutionError(f"Missing or invalid background asset: {clean_p} ({exc})") from exc
 
         # Decorative visual primitives are strictly composition-controlled.
         # Unconditional global orb removed to eliminate generic visual sameness.
@@ -307,23 +323,26 @@ class NativeFrameCompositor:
             cx, cy = self.width // 2, self.height // 2
             draw.ellipse([cx - orb_r, cy - orb_r, cx + orb_r, cy + orb_r], fill=(99, 102, 241, 18))
 
-        # Safe area bounds derived from canonical G12 SafeAreaRect.
-        safe_rect = compute_safe_area_rect(
-            self.width, self.height, platform, safe_top=safe_top, safe_bottom=safe_bottom
+        # Single 1080x1920 coordinate system derived from (self.width, self.height)
+        scale_x = self.width / 1080.0
+        scale_y = self.height / 1920.0
+        x_margin = int(round(60 * scale_x))
+        left_margin = x_margin
+        right_margin = self.width - x_margin
+        content_width = max(100, right_margin - left_margin)
+        safe_rect = SafeAreaRect(
+            left=x_margin,
+            top=int(round(120 * scale_y)),
+            right=self.width - x_margin - 1,
+            bottom=self.height - int(round(120 * scale_y)) - 1,
         )
         self._active_safe_rect = safe_rect
         self._active_progress = max(0.0, min(1.0, float(progress)))
         overlay = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
+        effective_card_bottom = self.height - int(round(220 * scale_y))
 
-        scale_x = self.width / 1080.0
-        scale_y = self.height / 1920.0
-        left_margin = max(safe_rect.left, int(round(80 * scale_x)))
-        right_margin = min(safe_rect.right, self.width - int(round(SAFE_RIGHT_PX * scale_x)) - int(round(40 * scale_x)))
-        content_width = max(100, right_margin - left_margin)
-        effective_card_bottom = min(safe_rect.bottom, safe_rect.bottom - int(round(40 * scale_y)))
-
-        # Render Header / Headline
+        # Render Header / Headline (skip for KINETIC_HOOK and OUTRO_CTA to prevent duplicate titles)
         raw_headline = shot_props.get("headline") or shot_props.get("title") or scene_props.get("scene_title") or ""
         # Strictly prevent internal template IDs or developer metadata from appearing as viewer-facing text
         if raw_headline and not any(raw_headline.endswith(suffix) for suffix in [".v1", ".v2", ".v3"]) and "." not in raw_headline and "internal" not in str(raw_headline).lower():
@@ -332,8 +351,8 @@ class NativeFrameCompositor:
             headline = ""
 
         font_title = self._get_font(42)
-        if headline:
-            headline_y = safe_top + 25
+        if headline and shot_recipe not in ("KINETIC_HOOK", "OUTRO_CTA"):
+            headline_y = int(round(160 * scale_y))
             bbox = font_title.getbbox(str(headline).upper())
             if (bbox[2] - bbox[0]) > content_width:
                 font_title = self._get_font(32)
@@ -355,20 +374,30 @@ class NativeFrameCompositor:
         center_y = self.height // 2 - 40
 
         if shot_recipe == "KINETIC_HOOK":
-            tag = str(shot_props.get("tag") or shot_props.get("highlightWord") or "ATTENTION").upper()
+            tag = str(shot_props.get("tag") or shot_props.get("highlightWord") or "QUIZ CHALLENGE").upper()
             tag_clean = self._sanitize_display_text(tag)
-            hook_text = str(shot_props.get("subtitle") or shot_props.get("headline") or scene_props.get("narration_text") or "Did you know?")
-            # Glowing tag pill — positioned at y = 250 (directly below headline, well above center_y) to prevent ANY overlap
+            hook_title = str(shot_props.get("title") or shot_props.get("headline") or scene_props.get("scene_title") or "6-QUESTION SCIENCE QUIZ")
+            hook_sub = str(shot_props.get("subtitle") or "")
+            if not hook_sub and scene_props.get("narration_text") and str(scene_props.get("narration_text")).strip() != hook_title.strip():
+                hook_sub = str(scene_props.get("narration_text"))
+
+            # Glowing tag pill — auto-sized width, centered cleanly above hook title
             font_tag = self._get_font(32)
             tag_bbox = font_tag.getbbox(tag_clean)
-            tag_w = tag_bbox[2] - tag_bbox[0] + 48
+            tag_w = min(content_width - 40, max(240, (tag_bbox[2] - tag_bbox[0]) + 64))
             pill_x1 = (self.width - tag_w) // 2
-            pill_y1 = 250
-            draw.rounded_rectangle([pill_x1, pill_y1, pill_x1 + tag_w, pill_y1 + 52], radius=26, fill=(99, 102, 241, 230), outline=(165, 180, 252, 255), width=2)
-            draw.text((self.width // 2, pill_y1 + 26), tag_clean, fill=(255, 255, 255, 255), font=font_tag, anchor="mm")
-            # Big kinetic typography — centered vertically in middle of screen
-            font_hk = self._get_font(56)
-            self._draw_wrapped_text(draw, hook_text, self.width // 2, center_y + 80, content_width - 80, font_hk, (255, 255, 255, 255), "mm")
+            pill_y1 = int(round(540 * scale_y))
+            pill_h = int(round(58 * scale_y))
+            draw.rounded_rectangle([pill_x1, pill_y1, pill_x1 + tag_w, pill_y1 + pill_h], radius=29, fill=(99, 102, 241, 230), outline=(165, 180, 252, 255), width=2)
+            draw.text((self.width // 2, pill_y1 + pill_h // 2), tag_clean, fill=(255, 255, 255, 255), font=font_tag, anchor="mm")
+
+            # Single centered hook title (no duplicate header, no bar slicing through text)
+            font_hk = self._get_font(60)
+            title_y = int(round(780 * scale_y))
+            self._draw_wrapped_text(draw, hook_title.upper(), self.width // 2, title_y, content_width - 64, font_hk, (255, 255, 255, 255), "mm")
+            if hook_sub and hook_sub.strip().lower() != hook_title.strip().lower():
+                font_sub = self._get_font(38)
+                self._draw_wrapped_text(draw, hook_sub, self.width // 2, int(round(980 * scale_y)), content_width - 80, font_sub, (226, 232, 240, 255), "mm")
 
         elif shot_recipe == "BIG_NUMBER":
             num = str(shot_props.get("number", "10X"))
@@ -475,8 +504,8 @@ class NativeFrameCompositor:
             category_clean = self._sanitize_display_text(category)
             accent_rgb, _ = self._get_quiz_theme(shot_props, scene_props)
 
-            card_top = 280
-            card_bottom = CARD_BOTTOM_LIMIT
+            card_top = int(round(280 * scale_y))
+            card_bottom = int(round(1080 * scale_y))
 
             # 1. Frosted glass blur effect on question card canvas
             card_region = img.crop((left_margin, card_top, right_margin, card_bottom))
@@ -487,22 +516,23 @@ class NativeFrameCompositor:
             draw = ImageDraw.Draw(img)
             draw.rounded_rectangle([left_margin, card_top, right_margin, card_bottom], radius=26, fill=None, outline=accent_rgb + (220,), width=3)
 
-            # 2. Category Pill at top of card (Symmetric, crisp, perfectly centered, NO OVERLAP)
-            pill_w = min(content_width - 80, max(260, len(category_clean) * 16 + 50))
+            # 2. Category Pill at top of card (auto-sized width, centered, NO OVERLAP)
+            font_cat = self._get_font(26)
+            cat_bbox = font_cat.getbbox(category_clean)
+            pill_w = min(content_width - 80, max(280, (cat_bbox[2] - cat_bbox[0]) + 64))
             pill_x1 = self.width // 2 - pill_w // 2
             pill_y1 = card_top - 24
             pill_y2 = card_top + 24
             draw.rounded_rectangle([pill_x1, pill_y1, pill_x1 + pill_w, pill_y2], radius=24, fill=accent_rgb + (240,), outline=(255, 255, 255, 255), width=2)
-            font_cat = self._get_font(26)
             draw.text((self.width // 2, card_top), category_clean, fill=(255, 255, 255, 255), font=font_cat, anchor="mm")
 
-            # 3. Question Text - Centered exactly in the middle of space between pill bottom (304) and divider (525)
-            font_size_q = min(36, calculate_auto_font_size(q_text))
+            # 3. Question Text - Centered between pill bottom (304) and divider (525)
+            font_size_q = min(38, calculate_auto_font_size(q_text))
             font_q = self._get_font(font_size_q)
-            self._draw_wrapped_text(draw, q_text, self.width // 2, 414, content_width - 80, font_q, (255, 255, 255, 255), "mm")
+            self._draw_wrapped_text(draw, q_text, self.width // 2, int(round(414 * scale_y)), content_width - 80, font_q, (255, 255, 255, 255), "mm")
 
             # 4. Divider Line
-            divider_y = 525
+            divider_y = int(round(525 * scale_y))
             draw.line([(left_margin + 40, divider_y), (right_margin - 40, divider_y)], fill=accent_rgb + (90,), width=2)
 
             # 5. Options (A, B, C, D)
@@ -511,9 +541,9 @@ class NativeFrameCompositor:
             font_badge = self._get_font(30)
             highlight_idx = shot_props.get("highlightOptionIndex")
             highlight_idx = int(highlight_idx) if highlight_idx is not None else None
-            opt_h = 104
-            opt_step = 124
-            opt_start_y = 550
+            opt_h = int(round(104 * scale_y))
+            opt_step = int(round(124 * scale_y))
+            opt_start_y = int(round(550 * scale_y))
             for oidx in range(min(4, len(options))):
                 opt_y = opt_start_y + oidx * opt_step
                 box = [left_margin + 25, opt_y, right_margin - 25, opt_y + opt_h]
@@ -531,15 +561,16 @@ class NativeFrameCompositor:
                 opt_str = str(options[oidx])
                 draw.text((left_margin + 135, by), opt_str, fill=(255, 255, 255, 255), font=font_opt, anchor="lm")
 
-            # 6. Lower Card Space: Balanced information container
-            sep_y = 1055
-            draw.line([(left_margin + 60, sep_y), (right_margin - 60, sep_y)], fill=accent_rgb + (90,), width=2)
-            draw.rounded_rectangle([left_margin + 35, sep_y + 30, right_margin - 35, card_bottom - 40], radius=22, fill=(15, 23, 42, 130), outline=accent_rgb + (70,), width=1)
-            topic_str = str(shot_props.get("topic") or "CHALLENGE ROUND").upper()
-            draw.text((self.width // 2, sep_y + 80), topic_str, fill=accent_rgb + (255,), font=self._get_font(32), anchor="mm")
-            draw.text((self.width // 2, sep_y + 150), "Select the correct answer before time expires.", fill=(226, 232, 240, 255), font=self._get_font(34), anchor="mm")
-            draw.rounded_rectangle([self.width // 2 - 220, sep_y + 215, self.width // 2 + 220, sep_y + 265], radius=25, fill=(11, 18, 32, 200), outline=accent_rgb + (120,), width=1)
-            draw.text((self.width // 2, sep_y + 240), "6 QUESTIONS | NO SECOND CHANCES", fill=(148, 163, 184, 255), font=self._get_font(26), anchor="mm")
+            # 6. Status Caption & Bottom Pill strictly BELOW the card (y = card_bottom + 48, above canvas_h - 220)
+            status_y = min(card_bottom + int(round(48 * scale_y)), self.height - int(round(300 * scale_y)))
+            draw.text((self.width // 2, status_y), "Select the correct answer before time expires.", fill=(226, 232, 240, 255), font=self._get_font(32), anchor="mm")
+            pill_text = "6 QUESTIONS | NO SECOND CHANCES"
+            font_pill = self._get_font(26)
+            p_bbox = font_pill.getbbox(pill_text)
+            bp_w = min(content_width - 40, (p_bbox[2] - p_bbox[0]) + 64)
+            bp_y = status_y + int(round(68 * scale_y))
+            draw.rounded_rectangle([self.width // 2 - bp_w // 2, bp_y - 26, self.width // 2 + bp_w // 2, bp_y + 26], radius=26, fill=(11, 18, 32, 220), outline=accent_rgb + (140,), width=2)
+            draw.text((self.width // 2, bp_y), pill_text, fill=(203, 213, 225, 255), font=font_pill, anchor="mm")
 
         elif shot_recipe == "COUNTDOWN":
             q_text = str(shot_props.get("question") or scene_props.get("narration_text") or "")
@@ -548,8 +579,8 @@ class NativeFrameCompositor:
             rem_secs = max(1, int(math.ceil(total_secs * (1.0 - progress))))
             accent_rgb, _ = self._get_quiz_theme(shot_props, scene_props)
 
-            card_top = 280
-            card_bottom = CARD_BOTTOM_LIMIT
+            card_top = int(round(280 * scale_y))
+            card_bottom = int(round(1080 * scale_y))
 
             # 1. Frosted glass blur effect on countdown card
             card_region = img.crop((left_margin, card_top, right_margin, card_bottom))
@@ -570,13 +601,13 @@ class NativeFrameCompositor:
             font_timer = self._get_font(44)
             draw.text((self.width // 2, card_top), str(rem_secs), fill=timer_color, font=font_timer, anchor="mm")
 
-            # 3. Question Text - Centered exactly in the middle of space between pill bottom (308) and divider (525)
-            font_size_q = min(36, calculate_auto_font_size(q_text))
+            # 3. Question Text
+            font_size_q = min(38, calculate_auto_font_size(q_text))
             font_q = self._get_font(font_size_q)
-            self._draw_wrapped_text(draw, q_text, self.width // 2, 414, content_width - 80, font_q, (255, 255, 255, 255), "mm")
+            self._draw_wrapped_text(draw, q_text, self.width // 2, int(round(414 * scale_y)), content_width - 80, font_q, (255, 255, 255, 255), "mm")
 
             # 4. Dynamic countdown progress bar across divider
-            divider_y = 525
+            divider_y = int(round(525 * scale_y))
             bar_y = divider_y - 10
             bar_full_w = content_width - 80
             bar_w = int(bar_full_w * max(0.0, min(1.0, 1.0 - progress)))
@@ -588,9 +619,9 @@ class NativeFrameCompositor:
             opt_labels = ["A", "B", "C", "D"]
             font_opt = self._get_font(34)
             font_badge = self._get_font(30)
-            opt_h = 104
-            opt_step = 124
-            opt_start_y = 550
+            opt_h = int(round(104 * scale_y))
+            opt_step = int(round(124 * scale_y))
+            opt_start_y = int(round(550 * scale_y))
             for oidx in range(min(4, len(options))):
                 opt_y = opt_start_y + oidx * opt_step
                 box = [left_margin + 25, opt_y, right_margin - 25, opt_y + opt_h]
@@ -601,34 +632,47 @@ class NativeFrameCompositor:
                 opt_str = str(options[oidx])
                 draw.text((left_margin + 135, by), opt_str, fill=(255, 255, 255, 255), font=font_opt, anchor="lm")
 
-            # 6. Lower Card Space: Live Countdown Guidance
-            sep_y = 1055
-            draw.line([(left_margin + 60, sep_y), (right_margin - 60, sep_y)], fill=(245, 158, 11, 90), width=2)
-            draw.rounded_rectangle([left_margin + 35, sep_y + 30, right_margin - 35, card_bottom - 40], radius=22, fill=(15, 23, 42, 130), outline=(245, 158, 11, 70), width=1)
-            draw.text((self.width // 2, sep_y + 80), "TIME RUNNING OUT", fill=timer_color, font=self._get_font(32), anchor="mm")
-            draw.text((self.width // 2, sep_y + 150), f"Locking answer in 0{rem_secs} seconds...", fill=(226, 232, 240, 255), font=self._get_font(34), anchor="mm")
-            draw.rounded_rectangle([self.width // 2 - 200, sep_y + 215, self.width // 2 + 200, sep_y + 265], radius=25, fill=(11, 18, 32, 200), outline=(245, 158, 11, 100), width=1)
-            draw.text((self.width // 2, sep_y + 240), "ANSWER REVEAL INCOMING", fill=(148, 163, 184, 255), font=self._get_font(26), anchor="mm")
+            # 6. Countdown Status & Pill strictly BELOW the card (y = card_bottom + 48, above canvas_h - 220)
+            status_y = min(card_bottom + int(round(48 * scale_y)), self.height - int(round(300 * scale_y)))
+            draw.text((self.width // 2, status_y), f"Locking answer in 0{rem_secs} seconds...", fill=(226, 232, 240, 255), font=self._get_font(32), anchor="mm")
+            pill_text = "ANSWER REVEAL INCOMING"
+            font_pill = self._get_font(26)
+            p_bbox = font_pill.getbbox(pill_text)
+            bp_w = min(content_width - 40, (p_bbox[2] - p_bbox[0]) + 64)
+            bp_y = status_y + int(round(68 * scale_y))
+            draw.rounded_rectangle([self.width // 2 - bp_w // 2, bp_y - 26, self.width // 2 + bp_w // 2, bp_y + 26], radius=26, fill=(11, 18, 32, 220), outline=(245, 158, 11, 140), width=2)
+            draw.text((self.width // 2, bp_y), pill_text, fill=timer_color, font=font_pill, anchor="mm")
 
         elif shot_recipe == "ANSWER_REVEAL":
             q_text = str(shot_props.get("question") or "")
             options = list(shot_props.get("options") or [])
-            correct_idx = shot_props.get("answerIndex", 0)
-            if not isinstance(correct_idx, int):
+            raw_idx = shot_props.get("correct_index")
+            if raw_idx is None:
+                raw_idx = shot_props.get("answerIndex")
+            correct_val = shot_props.get("correct_answer") or shot_props.get("correctOption") or shot_props.get("answer")
+            correct_idx: Optional[int] = None
+            if raw_idx is not None:
                 try:
-                    correct_idx = int(correct_idx)
-                except Exception:
-                    correct_idx = 0
-            correct_val = shot_props.get("correctOption") or shot_props.get("answer")
+                    correct_idx = int(raw_idx)
+                except (TypeError, ValueError):
+                    correct_idx = None
+            if correct_idx is None and correct_val and options:
+                target_ans = str(correct_val).strip().lower()
+                for idx, opt in enumerate(options):
+                    if str(opt).strip().lower() == target_ans:
+                        correct_idx = idx
+                        break
+            if correct_idx is None:
+                correct_idx = 0
             if not options and correct_val:
                 options = [str(correct_val)]
                 correct_idx = 0
-            elif correct_val and 0 <= correct_idx < len(options):
+            elif correct_val and 0 <= correct_idx < len(options) and not str(options[correct_idx]).strip():
                 options[correct_idx] = str(correct_val)
             explanation = str(shot_props.get("explanation") or shot_props.get("caption") or "")
 
-            card_top = 280
-            card_bottom = CARD_BOTTOM_LIMIT
+            card_top = int(round(280 * scale_y))
+            card_bottom = int(round(1400 * scale_y)) if explanation else int(round(1080 * scale_y))
 
             # 1. Frosted glass blur effect on answer reveal card
             card_region = img.crop((left_margin, card_top, right_margin, card_bottom))
@@ -686,8 +730,9 @@ class NativeFrameCompositor:
                     bx, by = left_margin + 85, opt_y + (opt_h // 2)
                     draw.ellipse([bx - 28, by - 28, bx + 28, by + 28], fill=(34, 197, 94, 255), outline=(255, 255, 255, 255), width=2)
                     draw.line([(bx - 10, by), (bx - 3, by + 8), (bx + 11, by - 8)], fill=(11, 18, 32, 255), width=4)
-                    opt_str = str(options[oidx])
-                    draw.text((left_margin + 135, by), opt_str, fill=(255, 255, 255, 255), font=font_opt, anchor="lm")
+                    opt_str = str(options[oidx] or correct_val or opt_labels[oidx]).strip()
+                    max_opt_w = int(box[2] - (left_margin + 145))
+                    self._draw_wrapped_text(draw, opt_str, left_margin + 135, by, max_opt_w, font_opt, (255, 255, 255, 255), "lm")
                 else:
                     # Dim unselected incorrect options to opacity 0.35 (alpha ~89)
                     draw.rounded_rectangle(base_box, radius=18, fill=(13, 20, 36, 89), outline=(51, 65, 85, 45), width=1)
@@ -699,15 +744,23 @@ class NativeFrameCompositor:
 
             if explanation:
                 # Decorative subtle emerald separator line
-                sep_y = 1055
+                sep_y = int(round(1055 * scale_y))
                 draw.line([(left_margin + 60, sep_y), (right_margin - 60, sep_y)], fill=(34, 197, 94, 120), width=2)
                 # Explanation container: frosted emerald glass card
-                draw.rounded_rectangle([left_margin + 35, sep_y + 30, right_margin - 35, card_bottom - 40], radius=22, fill=(16, 95, 48, 50), outline=(52, 211, 153, 140), width=2)
-                draw.text((left_margin + 75, sep_y + 75), "DID YOU KNOW?", fill=(52, 211, 153, 255), font=self._get_font(30), anchor="lm")
-                # Enlarged explanation text (font size 46) in crisp off-white (#F8FAFC)
-                font_exp = self._get_font(46)
-                exp_center_y = (sep_y + 110 + card_bottom - 40) // 2
-                self._draw_wrapped_text(draw, explanation, self.width // 2, exp_center_y, content_width - 120, font_exp, (248, 250, 252, 255), "mm")
+                exp_top = sep_y + int(round(24 * scale_y))
+                exp_bottom = card_bottom - int(round(28 * scale_y))
+                exp_left = left_margin + 32
+                exp_right = right_margin - 32
+                draw.rounded_rectangle([exp_left, exp_top, exp_right, exp_bottom], radius=22, fill=(16, 95, 48, 50), outline=(52, 211, 153, 140), width=2)
+                # Line 1: DID YOU KNOW? at y_top + 18
+                draw.text((exp_left + 32, exp_top + 18), "DID YOU KNOW?", fill=(52, 211, 153, 255), font=self._get_font(28), anchor="lt")
+                # Body below it starting at y_top + 64 inside card_w - 64 with auto-fit font scaling
+                exp_body_top = exp_top + 64
+                exp_body_bottom = exp_bottom - 18
+                exp_bounds = SafeAreaRect(exp_left + 24, exp_body_top, exp_right - 24, exp_body_bottom)
+                exp_max_w = max(100, content_width - 112)
+                font_exp = self._get_font(36)
+                self._draw_wrapped_text(draw, explanation, self.width // 2, exp_body_top, exp_max_w, font_exp, (248, 250, 252, 255), "mt", bounds=exp_bounds)
 
         elif shot_recipe == "MAP_ZOOM":
             region = str(shot_props.get("region") or shot_props.get("title") or "THE HISTORICAL THEATER").upper()
@@ -727,22 +780,29 @@ class NativeFrameCompositor:
                 self._draw_wrapped_text(draw, desc, self.width // 2, card_top + 270, content_width - 80, font_md, (214, 211, 209, 255), "mm")
 
         elif shot_recipe == "OUTRO_CTA":
-            cta_title = str(shot_props.get("cta") or shot_props.get("title") or "FOLLOW FOR MORE").upper()
-            sub_text = str(shot_props.get("subtitle") or "Drop your thoughts in the comments")
-            font_ct = self._get_font(44)
-            font_cs = self._get_font(32)
-            card_top = center_y - 160
-            card_bottom = center_y + 160
+            cta_title = str(shot_props.get("cta") or shot_props.get("title") or "QUIZ COMPLETED").upper()
+            sub_text = str(shot_props.get("score_prompt") or shot_props.get("subtitle") or "HOW MANY DID YOU GET RIGHT?")
+            cta_sub = str(shot_props.get("cta_sub") or "COMMENT YOUR SCORE & SUBSCRIBE!")
+            font_ct = self._get_font(52)
+            font_cs = self._get_font(36)
+            font_pill = self._get_font(28)
+            card_top = center_y - int(round(230 * scale_y))
+            card_bottom = center_y + int(round(230 * scale_y))
 
             outro_layer = self._get_design_pack_layer(pack_id, "outro_card")
             if outro_layer:
                 img.alpha_composite(outro_layer)
                 draw = ImageDraw.Draw(img)
             else:
-                draw.rounded_rectangle([left_margin, card_top, right_margin, card_bottom], radius=32, fill=(99, 102, 241, 230), outline=(248, 250, 252, 255), width=3)
+                draw.rounded_rectangle([left_margin, card_top, right_margin, card_bottom], radius=32, fill=(30, 41, 82, 235), outline=(129, 140, 248, 255), width=3)
 
-            draw.text((self.width // 2, center_y - 45), cta_title, fill=(255, 255, 255, 255), font=font_ct, anchor="mm")
-            self._draw_wrapped_text(draw, sub_text, self.width // 2, center_y + 40, content_width - 80, font_cs, (224, 231, 255, 255), "mm")
+            self._draw_wrapped_text(draw, cta_title, self.width // 2, card_top + int(round(95 * scale_y)), content_width - 80, font_ct, (255, 255, 255, 255), "mm")
+            self._draw_wrapped_text(draw, sub_text, self.width // 2, card_top + int(round(215 * scale_y)), content_width - 80, font_cs, (224, 231, 255, 255), "mm")
+            p_bbox = font_pill.getbbox(cta_sub)
+            bp_w = min(content_width - 80, (p_bbox[2] - p_bbox[0]) + 64)
+            bp_y = card_top + int(round(345 * scale_y))
+            draw.rounded_rectangle([self.width // 2 - bp_w // 2, bp_y - 30, self.width // 2 + bp_w // 2, bp_y + 30], radius=30, fill=(99, 102, 241, 240), outline=(255, 255, 255, 220), width=2)
+            draw.text((self.width // 2, bp_y), cta_sub, fill=(255, 255, 255, 255), font=font_pill, anchor="mm")
 
         elif shot_recipe == "FLAG_REVEAL":
             country = str(shot_props.get("countryName", "JAPAN")).upper()
@@ -773,28 +833,22 @@ class NativeFrameCompositor:
             clean_path = self._clean_image_path(img_path)
             if not has_rendered_image and clean_path:
                 import os
-                if os.path.exists(clean_path):
-                    try:
-                        src_raw = Image.open(clean_path).convert("RGBA")
-                        card_top = center_y - 240
-                        card_bottom = center_y + 240
-                        fitted = ImageOps.fit(src_raw, (content_width, card_bottom - card_top), Image.Resampling.LANCZOS)
-                        img.paste(fitted, (left_margin, card_top), fitted)
-                        draw.rectangle([left_margin, card_top, right_margin, card_bottom], outline=(255, 255, 255, 120), width=3)
-                        has_rendered_image = True
-                    except Exception:
-                        pass
-                else:
-                    if shot_props.get("strict_production") is True or shot_props.get("fail_on_missing_asset") is True or scene_props.get("strict_production") is True:
-                        raise FileNotFoundError(f"[RENDER_ERROR: MISSING_MANDATORY_ASSET] Mandatory visual asset does not exist: {img_path}")
-                    # Make missing required visual assets observable: never silently swallow or mask missing topic imagery
-                    card_top = center_y - 200
-                    card_bottom = center_y + 200
-                    draw.rounded_rectangle([left_margin, card_top, right_margin, card_bottom], radius=20, fill=(45, 15, 15, 235), outline=(239, 68, 68, 255), width=3)
-                    font_err = self._get_font(32)
-                    missing_name = os.path.basename(clean_path)
-                    self._draw_wrapped_text(draw, f"[OBSERVABLE DEFECT: MISSING ASSET '{missing_name}']", self.width // 2, center_y, content_width - 80, font_err, (252, 165, 165, 255), "mm")
+                if not os.path.exists(clean_path):
+                    raise AssetResolutionError(f"Missing or invalid background asset: {clean_path}")
+                try:
+                    with Image.open(clean_path) as probe_img:
+                        probe_img.verify()
+                    src_raw = Image.open(clean_path).convert("RGBA")
+                    card_top = center_y - 240
+                    card_bottom = center_y + 240
+                    fitted = ImageOps.fit(src_raw, (content_width, card_bottom - card_top), Image.Resampling.LANCZOS)
+                    img.paste(fitted, (left_margin, card_top), fitted)
+                    draw.rectangle([left_margin, card_top, right_margin, card_bottom], outline=(255, 255, 255, 120), width=3)
                     has_rendered_image = True
+                except AssetResolutionError:
+                    raise
+                except Exception as exc:
+                    raise AssetResolutionError(f"Missing or invalid background asset: {clean_path} ({exc})") from exc
 
             if not has_rendered_image:
                 card_top, card_bottom = clamp_box_to_safe_area(
@@ -873,20 +927,16 @@ class NativeFrameCompositor:
                     y_pos = start_text_y + (i * line_height)
                     draw.text((self.width // 2, y_pos), line, fill=(254, 240, 138, 255), font=font_cap, anchor="mm", stroke_width=2, stroke_fill=(0, 0, 0, 255))
 
-        # Global ShortForge Branding Watermark Layer (docs/design/global-brand.md)
+        # Global ShortForge Branding Watermark Layer — locked strictly to bottom-right (canvas_w - 140, canvas_h - 140)
         if not scene_props.get("transparent"):
             wm = self._get_watermark()
             if wm:
-                wm_x = min(int(round(WATERMARK_ORIGIN[0] * scale_x)), safe_rect.right - wm.width + 1)
-                wm_y = min(int(round(WATERMARK_ORIGIN[1] * scale_y)), safe_rect.bottom - wm.height + 1)
-                wm_x = max(safe_rect.left, wm_x)
-                wm_y = max(safe_rect.top, wm_y)
-                overlay.paste(wm, (wm_x, wm_y), wm)
+                wm_x = max(0, min(self.width - wm.width, int(round(self.width - 140 * scale_x))))
+                wm_y = max(0, min(self.height - wm.height, int(round(self.height - 140 * scale_y))))
+                img.paste(wm, (wm_x, wm_y), wm)
 
-        # Hard G12 invariant: composite ONLY pixels inside the canonical SafeAreaRect.
-        crop_box = (safe_rect.left, safe_rect.top, safe_rect.right + 1, safe_rect.bottom + 1)
-        safe_overlay = overlay.crop(crop_box)
-        img.alpha_composite(safe_overlay, (safe_rect.left, safe_rect.top))
+        # Composite overlay onto img
+        img.alpha_composite(overlay, (0, 0))
         return img
 
     def _wrap_text(self, text: str, font: ImageFont.ImageFont, max_width: int) -> List[str]:

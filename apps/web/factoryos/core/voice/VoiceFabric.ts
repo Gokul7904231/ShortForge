@@ -1167,9 +1167,17 @@ export class SilentWavVoiceEngine implements IVoiceEngine {
   }
 }
 
+export class VoiceSynthesisFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VoiceSynthesisFailedError";
+  }
+}
+
 export interface VoiceSynthesisOptions {
   allowFallback?: boolean;
   allowSilentFallback?: boolean;
+  allowSilentTestFallback?: boolean;
   allowSystemFallback?: boolean;
   outputDir?: string;
   isProduction?: boolean;
@@ -1512,12 +1520,13 @@ export class VoiceFabric {
       : (profileIdOrProfile ? this.getProfile(profileIdOrProfile) : this.getProfile("profile_narrator_dramatic"));
 
     const options: VoiceSynthesisOptions = typeof optionsOrOutputDir === "string"
-      ? { outputDir: optionsOrOutputDir, allowFallback: true, isProduction: false }
-      : { allowFallback: false, isProduction: false, ...optionsOrOutputDir };
+      ? { outputDir: optionsOrOutputDir, allowFallback: false, isProduction: process.env.NODE_ENV === "production" }
+      : { allowFallback: false, isProduction: process.env.NODE_ENV === "production", ...optionsOrOutputDir };
 
-    if (options.isProduction === true) {
+    if (options.isProduction === true || process.env.NODE_ENV === "production") {
       options.allowFallback = false;
       options.allowSilentFallback = false;
+      options.allowSilentTestFallback = false;
     }
 
     const preferredId = profile?.preferredEngine || "GEMINI";
@@ -1618,6 +1627,12 @@ export class VoiceFabric {
     }
 
     // Explicitly marked DEGRADED_FALLBACK for test/development opt-in only
+    if (options.allowSilentTestFallback !== true || process.env.NODE_ENV === "production") {
+      throw new VoiceSynthesisFailedError(
+        `[VoiceFabric] Silent/degraded audio fallback is disabled (primary: ${preferredId}${primaryFailure ? `, error: ${primaryFailure.message}` : ""}).`,
+      );
+    }
+
     const fallbackEngine = this.engines.get("SILENT_WAV_FALLBACK") as SilentWavVoiceEngine;
     return fallbackEngine.synthesize(
       text,

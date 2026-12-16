@@ -39,10 +39,19 @@ import {
   RenderReceipt
 } from '../render/LocalRenderAdapter';
 
+export class MissingEvidenceError extends Error {
+  public readonly code = 'MISSING_EVIDENCE';
+  constructor(message: string) {
+    super(message);
+    this.name = 'MissingEvidenceError';
+  }
+}
+
 export interface ProvenanceRecord {
   source?: string;
   primarySource?: string;
   sourceUrl?: string;
+  sourceText?: string;
   workOrDocument?: string;
   verifiedArchivalQuote?: boolean;
   historicalImpactSummary?: string;
@@ -1093,7 +1102,7 @@ export class TemplateProductionPipeline {
     for (const beat of scriptIR.beats) {
       if (['FACT', 'STAT', 'MILESTONE', 'QUOTE', 'QUESTION'].includes(beat.type) || beat.shotRecipeId === 'QUESTION_CARD' || beat.shotRecipeId === 'BIG_NUMBER' || beat.shotRecipeId === 'TIMELINE_BUILD') {
         const prov = beat.provenance;
-        if (!prov || (!prov.source && !prov.primarySource && !prov.workOrDocument && !prov.sourceUrl && (!Array.isArray(prov.sources) || prov.sources.length === 0))) {
+        if (!prov || (!prov.sourceText && !prov.source && !prov.primarySource && !prov.workOrDocument && !prov.sourceUrl && (!Array.isArray(prov.sources) || prov.sources.length === 0))) {
           errors.push(`Factual beat "${beat.beatId}" (${beat.type || beat.shotRecipeId}) lacks supporting evidence provenance.`);
         }
       }
@@ -1104,6 +1113,35 @@ export class TemplateProductionPipeline {
     }
 
     return { valid: true, errors: [] };
+  }
+
+  /**
+   * Fails closed with MissingEvidenceError when Facts/History numeric metrics,
+   * timestamps/years, or quotes lack a ProvenanceRecord backed by source text.
+   */
+  public static assertEvidenceProvenance(category: string, beats: TemplateScriptBeat[]): void {
+    if (category !== 'FACTS' && category !== 'HISTORY') return;
+    const claimPattern = /(\b\d{3,4}\b|\b\d+(?:\.\d+)?%|\b\d+(?:\.\d+)?\s*(?:times|x|million|billion|km|m|kg|years?|centuries?)\b|"[^"]{6,}"|“[^”]{6,}”)/i;
+    for (const beat of beats) {
+      const text = `${beat.narration || ''} ${JSON.stringify(beat.props || {})}`;
+      if (claimPattern.test(text) || ['FACT', 'STAT', 'MILESTONE', 'QUOTE'].includes(beat.type)) {
+        const prov = beat.provenance;
+        const hasSource = Boolean(
+          prov &&
+            (prov.sourceText ||
+              prov.source ||
+              prov.primarySource ||
+              prov.sourceUrl ||
+              prov.workOrDocument ||
+              (Array.isArray(prov.sources) && prov.sources.length > 0)),
+        );
+        if (!hasSource) {
+          throw new MissingEvidenceError(
+            `Missing evidence provenance for ${category} beat "${beat.beatId}" containing numeric/temporal/quote claim.`,
+          );
+        }
+      }
+    }
   }
 
   /**

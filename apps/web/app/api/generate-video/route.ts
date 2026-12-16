@@ -70,12 +70,68 @@ const GenerateVideoRequestSchema = z.object({
 
 import { verifySession, verifyWritePermission } from "../../../lib/auth/auth";
 import { extractDeviceContext } from "../../../lib/fingerprint/server";
+import { db } from "../../../lib/firebase-admin";
+
+const RATE_WINDOW_MS = 60_000;
+const HOUR_WINDOW_MS = 3_600_000;
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const userMinuteTimestamps = new Map<string, number[]>();
+const userHourTimestamps = new Map<string, number[]>();
+const localIdempotencyCache = new Map<string, { jobId: string; missionId: string; status: string; expiresAt: number }>();
+
+function checkSlidingWindowRateLimit(userId: string, role: string): { allowed: boolean; retryAfterSec?: number; reason?: string } {
+  const now = Date.now();
+  const upperRole = role.toUpperCase();
+  const isAdmin = upperRole === "ADMIN" || upperRole === "OWNER";
+  const maxPerMin = isAdmin ? 60 : 10;
+
+  const minList = (userMinuteTimestamps.get(userId) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (minList.length >= maxPerMin) {
+    const oldest = minList[0];
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - oldest)) / 1000));
+    userMinuteTimestamps.set(userId, minList);
+    return { allowed: false, retryAfterSec, reason: `Rate limit exceeded (${maxPerMin} req/min).` };
+  }
+
+  if (isAdmin) {
+    const hourList = (userHourTimestamps.get(userId) || []).filter((ts) => now - ts < HOUR_WINDOW_MS);
+    if (hourList.length >= 50) {
+      const oldest = hourList[0];
+      const retryAfterSec = Math.max(1, Math.ceil((HOUR_WINDOW_MS - (now - oldest)) / 1000));
+      userHourTimestamps.set(userId, hourList);
+      return { allowed: false, retryAfterSec, reason: "Safety ceiling exceeded (50 renders/hour)." };
+    }
+    hourList.push(now);
+    userHourTimestamps.set(userId, hourList);
+  }
+
+  minList.push(now);
+  userMinuteTimestamps.set(userId, minList);
+  return { allowed: true };
+}
+
+async function countActiveJobs(userId: string): Promise<number> {
+  if (db) {
+    try {
+      const snap = await db
+        .collection("videos")
+        .where("userId", "==", userId)
+        .where("status", "in", ["queued", "processing"])
+        .get();
+      return snap.size;
+    } catch {
+      // Non-fatal fallback to 0 if index/query unavailable
+    }
+  }
+  return 0;
+}
 
 export async function POST(req: Request) {
   let userId = "";
   let jobId = "";
   let missionId = "";
   let userRole = "USER";
+  const traceId = crypto.randomUUID();
 
   // Per-phase admission timing: the 202 must stay inside the control-plane
   // budget, so each phase is attributable instead of one opaque number.
@@ -110,13 +166,78 @@ export async function POST(req: Request) {
     const tier = resolveTreasuryEntitlementTier(userRole);
     mark("auth");
 
+    // Sliding-window burst rate limiting + active concurrency caps
+    const rateCheck = checkSlidingWindowRateLimit(userId, userRole);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { error: rateCheck.reason, code: "RATE_LIMIT_EXCEEDED", traceId },
+        { status: 429, headers: { "Retry-After": String(rateCheck.retryAfterSec || 60) } },
+      );
+    }
+
+    const isAdminRole = userRole === "ADMIN" || userRole === "OWNER";
+    const maxActive = isAdminRole ? 5 : 1;
+    const activeCount = await countActiveJobs(userId);
+    if (activeCount >= maxActive) {
+      return NextResponse.json(
+        { error: `Active render concurrency cap reached (${activeCount}/${maxActive}).`, code: "CONCURRENCY_CAP_EXCEEDED", traceId },
+        { status: 429, headers: { "Retry-After": "15" } },
+      );
+    }
+
     const body = await req.json();
     const parsed = GenerateVideoRequestSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid request", details: parsed.error.flatten() },
+        { error: "Invalid request", details: parsed.error.flatten(), traceId },
         { status: 400 }
       );
+    }
+
+    // Idempotency-Key deduplication (24h TTL in Firestore / local cache)
+    const rawIdempotencyKey = (req.headers.get("idempotency-key") || req.headers.get("x-idempotency-key") || "").trim();
+    const timeBucket = Math.floor(Date.now() / 60_000);
+    const idempotencyKey = rawIdempotencyKey
+      ? crypto.createHash("sha256").update(`${userId}:${rawIdempotencyKey}`).digest("hex")
+      : crypto
+          .createHash("sha256")
+          .update(`${userId}:${parsed.data.templateId || ""}:${parsed.data.topic}:${parsed.data.contentEngine || ""}:${timeBucket}`)
+          .digest("hex");
+
+    const cachedLocal = localIdempotencyCache.get(idempotencyKey);
+    if (cachedLocal && cachedLocal.expiresAt > Date.now()) {
+      return NextResponse.json(
+        {
+          jobId: cachedLocal.jobId,
+          videoId: cachedLocal.jobId,
+          missionId: cachedLocal.missionId,
+          status: cachedLocal.status,
+          deduplicated: true,
+          traceId,
+        },
+        { status: 202 },
+      );
+    }
+    if (db) {
+      try {
+        const idemDoc = await db.collection("idempotency_keys").doc(idempotencyKey).get();
+        if (idemDoc.exists) {
+          const idemData = idemDoc.data() as any;
+          if (idemData?.expiresAtMs > Date.now()) {
+            return NextResponse.json(
+              {
+                jobId: idemData.jobId,
+                videoId: idemData.jobId,
+                missionId: idemData.missionId,
+                status: idemData.status || "queued",
+                deduplicated: true,
+                traceId,
+              },
+              { status: 202 },
+            );
+          }
+        }
+      } catch {}
     }
 
     jobId = `job_${crypto.randomBytes(8).toString("hex")}`;
@@ -346,6 +467,7 @@ export async function POST(req: Request) {
 
     finalPayload.missionId = missionId;
     finalPayload.executionAuthority = executionAuthority;
+    finalPayload.traceId = traceId;
 
     // Preflight floor health in non-production before admitting a 202 job.
     const preflight = await checkFloorHealthPreflight();
@@ -366,6 +488,18 @@ export async function POST(req: Request) {
     // One committed batch: the manifest and its queue request become durable
     // before any 202 is returned, so a client can never poll a ghost job.
     await admitMission({ jobId, missionId, manifest: finalPayload });
+    const expiresAtMs = Date.now() + IDEMPOTENCY_TTL_MS;
+    localIdempotencyCache.set(idempotencyKey, { jobId, missionId, status: "queued", expiresAt: expiresAtMs });
+    if (db) {
+      await db.collection("idempotency_keys").doc(idempotencyKey).set({
+        jobId,
+        missionId,
+        userId,
+        status: "queued",
+        createdAt: new Date().toISOString(),
+        expiresAtMs,
+      }).catch(() => {});
+    }
     mark("persist");
 
     // FactoryOS is the sole execution authority. Admission persists the job and
@@ -384,12 +518,13 @@ export async function POST(req: Request) {
     }
 
     timings.total = Date.now() - startedAt;
-    console.log("[generate-video] admission timings", JSON.stringify(timings));
+    console.log("[generate-video] admission timings", JSON.stringify({ traceId, jobId, missionId, timings }));
     return NextResponse.json(
       {
         jobId,
         videoId: jobId,
         missionId,
+        traceId,
         status: "queued",
         authority: "factoryos",
         execution: handOff.mode,

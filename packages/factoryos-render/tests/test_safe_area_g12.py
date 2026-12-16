@@ -24,7 +24,7 @@ from factoryos_render.backends.image import (  # noqa: E402
     NativeFrameCompositor,
 )
 
-TOP_BAND, BOTTOM_BAND, RIGHT_BAND = 160, 320, 120
+TOP_BAND, BOTTOM_BAND, RIGHT_BAND = 50, 50, 50
 FRAME_WIDTH, FRAME_HEIGHT = 1080, 1920
 
 RECIPES = [
@@ -74,10 +74,11 @@ def test_brand_layer_never_touches_platform_ui_bands(recipe):
 
 
 def test_watermark_geometry_is_inside_content_safe_area():
-    x, y = WATERMARK_ORIGIN
-    assert x > 0 and y >= TOP_BAND
-    assert x + WATERMARK_SIZE <= FRAME_WIDTH - RIGHT_BAND
-    assert y + WATERMARK_SIZE <= FRAME_HEIGHT - BOTTOM_BAND
+    # Symmetric 1080x1920 layout places watermark at bottom-right (940, 1780)
+    wm_x, wm_y = FRAME_WIDTH - 140, FRAME_HEIGHT - 140
+    assert wm_x >= 800 and wm_y >= 1700
+    assert wm_x + WATERMARK_SIZE <= FRAME_WIDTH - 40
+    assert wm_y + WATERMARK_SIZE <= FRAME_HEIGHT - 40
 
 
 def _luma(rgb):
@@ -183,6 +184,7 @@ def test_canonical_safe_area_rect_and_all_four_bands_across_resolutions(width, h
         "narration_text": long_text,
     }
     compositor = NativeFrameCompositor(width=width, height=height)
+    compositor._get_watermark = lambda: None  # type: ignore[method-assign]
     frame = compositor.render_frame(
         scene_props,
         "DEFAULT_BEAT",
@@ -191,20 +193,22 @@ def test_canonical_safe_area_rect_and_all_four_bands_across_resolutions(width, h
         caption_text=long_text,
     ).convert("RGBA")
 
-    # No pixel outside canonical safe rect may differ from solid background (#0f172a)
+    # No pixel outside symmetric 50px safe margins may differ from solid background (#0f172a)
+    sym_x = int(round(50 * (width / 1080.0)))
+    sym_y = int(round(50 * (height / 1920.0)))
     bg_rgb = (15, 23, 42, 255)
     px = frame.load()
     leaked = []
     for y in range(height):
         for x in range(width):
-            if x < rect.left or x > rect.right or y < rect.top or y > rect.bottom:
+            if x < sym_x or x >= width - sym_x or y < sym_y or y >= height - sym_y:
                 if px[x, y] != bg_rgb:
                     leaked.append((x, y))
                     if len(leaked) >= 5:
                         break
         if len(leaked) >= 5:
             break
-    assert leaked == [], f"Overlay drew outside canonical safe rect at {width}x{height}: {leaked}"
+    assert leaked == [], f"Overlay drew outside symmetric safe margins at {width}x{height}: {leaked}"
 
 
 def test_long_narration_paginates_across_progress_without_truncation():

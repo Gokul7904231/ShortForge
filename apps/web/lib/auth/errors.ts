@@ -37,6 +37,14 @@ export class RateLimitExceededError extends AuthError {
   }
 }
 
+export class DependencyUnavailableError extends Error {
+  public readonly status = 503;
+  constructor(message: string = "Authentication data store temporarily unavailable") {
+    super(message);
+    this.name = "DependencyUnavailableError";
+  }
+}
+
 /**
  * Cleanly maps raw Firebase SDK error codes/messages to human-readable strings
  */

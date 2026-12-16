@@ -17,15 +17,6 @@ import { ComputeRouter, RoutingDecision, type GlideRoutingMode } from "../router
 import { GlideWorkerSelectionAdvisor } from "../router/GlideWorkerSelectionAdvisor";
 import { GlideDecisionAdapter } from "../../intelligence/decision/GlideDecisionAdapter";
 import { LocalComputeProvider } from "../providers/LocalComputeProvider";
-import { KaggleComputeProvider } from "../providers/KaggleComputeProvider";
-import { LightningComputeProvider } from "../providers/LightningComputeProvider";
-import { PersistentWorkerComputeProvider } from "../providers/PersistentWorkerComputeProvider";
-import { KaggleNotebookComputeProvider } from "../providers/KaggleNotebookComputeProvider";
-import { HostedSandboxComputeProvider } from "../providers/HostedSandboxComputeProvider";
-import {
-  DaytonaSandboxAdapter,
-  InstaVMSandboxAdapter,
-} from "../sandboxes";
 import { InstaBoxFleetRegistry } from "../instabox";
 import { ComputePool, type ComputeSurface } from "../pool";
 import { ContentAddressedStore } from "../cas/ContentAddressedStore";
@@ -72,41 +63,12 @@ export class ComputeGateway {
     this.pool = new ComputePool();
     this.router.bindWorkerPool(this.pool);
 
-    const enableLegacyProviders = process.env.ENABLE_LEGACY_PROVIDERS === "true";
-
     this.registerPoolProvider(new LocalComputeProvider(), "LOCAL");
-
-    if (enableLegacyProviders) {
-      this.registerPoolProvider(new KaggleNotebookComputeProvider(), "NOTEBOOK");
-
-      // Hosted sandboxes are real workers only when their render command/output
-      // contract is configured. Unconfigured ones fail closed and never become
-      // routing candidates.
-      this.registerPoolProvider(
-        new HostedSandboxComputeProvider({
-          adapter: new DaytonaSandboxAdapter(),
-        }),
-        "SANDBOX",
-      );
-      this.registerPoolProvider(
-        new HostedSandboxComputeProvider({
-          adapter: new InstaVMSandboxAdapter(),
-        }),
-        "SANDBOX",
-      );
-    }
 
     // Register genuine InstaBox fleet node providers into both ComputePool and ComputeRouter.
     // They are surface: "INSTABOX", and fail closed (BLOCKED) until real worker nodes register and heartbeat.
     for (const nodeProvider of InstaBoxFleetRegistry.getInstance().getAllNodeProviders()) {
       this.registerPoolProvider(nodeProvider, "INSTABOX");
-    }
-
-    if (enableLegacyProviders) {
-      // Legacy/control-plane providers remain discoverable only when ENABLE_LEGACY_PROVIDERS=true.
-      this.router.registerProvider(new PersistentWorkerComputeProvider());
-      this.router.registerProvider(new LightningComputeProvider());
-      this.router.registerProvider(new KaggleComputeProvider());
     }
   }
 

@@ -5,7 +5,7 @@
 import * as admin from "firebase-admin";
 import { AdminUser, UserRole } from "./types";
 import { ALLOWED_BOOTSTRAP_OWNER_EMAIL } from "./constants";
-import { UnauthorizedError } from "./errors";
+import { UnauthorizedError, DependencyUnavailableError } from "./errors";
 
 const hasAdminCredentials = !!(
   process.env.FIREBASE_ADMIN_PROJECT_ID || process.env.FIREBASE_PROJECT_ID
@@ -89,7 +89,12 @@ export async function getAdminByUid(uid: string, email: string): Promise<AdminUs
       return newUser;
     } catch (err: any) {
       console.error("[FirebaseAdmin] Firestore error fetching admin:", err.message);
+      if (process.env.NODE_ENV === "production") {
+        throw new DependencyUnavailableError("Authentication data store temporarily unavailable");
+      }
     }
+  } else if (process.env.NODE_ENV === "production") {
+    throw new DependencyUnavailableError("Authentication data store temporarily unavailable");
   }
 
   // Fallback to Mock Store for Dev / Test Mode
