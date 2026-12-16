@@ -109,4 +109,13 @@ Add project-specific human gates below the block.
 - Treat `DESIGN.md` and `tokens.css` (OpenDesign format) as the single source of truth.
 - Enforce strict anti-slop rules (3-tier surface hierarchy, intentional typography tracking, 4 mandatory states: Loading, Empty, Error, Active/Focus) and execute visual inspection gates on Desktop (1440x900) and Mobile (390x844).
 
+---
+
+### 4. ShortForge Dev_Team & Obsidian Operating Protocol
+- **Morning Review First (`/morning-review`):** Before writing code for the day, agents MUST read the latest `knowledge/team/daily-reports/` entry, query `knowledge/team/dashboards/Team-Board.base` / open `knowledge/team/handoffs/`, verify Git reality (`git status --short`, `git branch --show-current`, `git worktree list`), and log a concise entry in `knowledge/team/01-MORNING-BRIEF-LOG.md`.
+- **Search `Dev_Team/` First (`/assign-task`):** For every incoming task, search `Dev_Team/INDEX.md` and matching `SKILL.md` frontmatter first, select and state the exact specialist(s) (`process/`, `specialists/`, `verification/`) before editing, and enforce strict `cannot_do` boundaries (implementers NEVER self-verify; QA NEVER authors feature code).
+- **Brain-Only AI Rule:** AI models reason, route, and propose plans/diffs; `.git`, `.okf/`, deterministic tests (`okf:authority`, Vitest, Pytest), and independent QA verification own execution truth.
+- **Engrave Worked Staff Only (`/eod-standup`):** Every completed work item and EOD summary is engraved concisely (no raw chain-of-thought) in `knowledge/team/daily-reports/YYYY-MM-DD.md` strictly for staff members who actually worked that day (no `IDLE` blocks). Prefer `obsidian` CLI when available; fall back to direct Markdown file I/O inside `knowledge/team/` when absent.
+
+
 

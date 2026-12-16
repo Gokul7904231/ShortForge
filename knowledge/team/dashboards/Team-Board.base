@@ -1,0 +1,39 @@
+filters:
+  and:
+    - file.inFolder("team/handoffs")
+    - team_doc_type == "handoff"
+properties:
+  task_id:
+    displayName: Task ID
+  assignee:
+    displayName: Assignee
+  handoff_stage:
+    displayName: Stage
+  handoff_status:
+    displayName: Status
+  updated_at:
+    displayName: Updated
+views:
+  - type: table
+    name: Active Handoffs
+    filters:
+      or:
+        - handoff_status == "pending"
+        - handoff_status == "blocked"
+        - handoff_status == "in-review"
+    order:
+      - file.name
+      - task_id
+      - assignee
+      - handoff_stage
+      - handoff_status
+      - updated_at
+  - type: table
+    name: All Handoffs
+    order:
+      - file.name
+      - task_id
+      - assignee
+      - handoff_stage
+      - handoff_status
+      - updated_at
