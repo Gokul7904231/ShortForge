@@ -31,24 +31,11 @@ export default function TopNav({ title = "Dashboard" }: TopNavProps) {
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [quota, setQuota] = useState<{ completed: number; limit: number; remaining: number; isUnlimited: boolean } | null>(null);
-  const [sessionUser, setSessionUser] = useState<any>(null);
 
   const sidebarOpen = useOSStore((s) => s.sidebarOpen);
   const toggleSidebar = useOSStore((s) => s.toggleSidebar);
-  
-  useEffect(() => {
-    // Fallback direct session lookup for immediate name resolution
-    fetch("/api/auth/session")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.authenticated && data?.user) {
-          setSessionUser(data.user);
-        }
-      })
-      .catch(() => {});
-  }, [user]);
 
-  const activeUser = user || sessionUser;
+  const activeUser = user;
   const effectiveUserName = activeUser?.name || (activeUser?.email ? activeUser.email.split("@")[0] : "Creator");
   const effectiveUserEmail = activeUser?.email || (activeUser?.name ? `${activeUser.name.toLowerCase().replace(/\s+/g, '')}@shortforge.ai` : "user@shortforge.ai");
   const displayAvatar = activeUser?.photoURL || selectedAvatar || "/avatars/factory-avatar-01.png";

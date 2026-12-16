@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useEffect, useState, useTransition } from "react";
+import React from "react";
 import Link from "next/link";
 import { 
   Activity, RefreshCw, Cpu, HardDrive, 
   DollarSign, Zap, AlertTriangle
 } from "lucide-react";
 import { useFactoryStore } from "@/lib/factory-store";
+import { useAuth } from "@/lib/auth/hooks";
 import { OverseerPresenceView } from "@/components/overseer/presence/OverseerPresenceView";
 import BasicUserDashboard from "@/components/dashboard/BasicUserDashboard";
 import AIDecisionInspector from "@/components/AIDecisionInspector";
@@ -24,23 +25,9 @@ export default function DashboardPage() {
     isLoading 
   } = useFactoryStore();
 
-  const [userRole, setUserRole] = useState<string>("VIEWER");
-  const [userEmail, setUserEmail] = useState<string>("");
-  const [, startTransition] = useTransition();
-
-  useEffect(() => {
-    fetch("/api/auth/session")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.authenticated && data?.user) {
-          startTransition(() => {
-            setUserRole(data.user.role || "VIEWER");
-            setUserEmail(data.user.email || "");
-          });
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const { user } = useAuth();
+  const userRole = user?.role || "VIEWER";
+  const userEmail = user?.email || "";
 
   const subsystems = (system as any)?.subsystems || {
     providers: "ONLINE",
