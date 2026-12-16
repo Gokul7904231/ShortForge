@@ -242,3 +242,18 @@ repomix-output.md
 .agents/skills/landing-page-design/
 
 .env*
+
+# --- Repo hygiene 2026-12-16 ---
+
+# Botkeep release bundles (rebuilt by CI, ~510 MB)
+dist/
+
+# Second frontend copy kept local until its direction is decided. Owner: Gokul.
+/apps/frontend-v2/
+
+# Regenerable Floor 01 runtime state/reports
+data/reports/
+services/pipeline/floor01_strategy/floor01_strategy/data/
+
+# Local SearXNG config carries a secret_key
+searxng/core-config/settings.yml
