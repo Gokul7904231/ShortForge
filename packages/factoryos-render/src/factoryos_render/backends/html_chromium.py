@@ -28,6 +28,7 @@ from .ffmpeg import FFmpegBackend
 from .image import AssetResolutionError
 
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "quiz_v2.html"
+EDITORIAL_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "editorial_v2.html"
 
 
 def _resolve_brand_logo_path(intent: RenderIntent) -> str:
@@ -152,6 +153,65 @@ def _resolve_correct_index(props: Dict[str, Any]) -> int:
     return -1
 
 
+def _is_editorial_intent(intent: RenderIntent) -> Optional[str]:
+    for s in intent.scenes:
+        tid = str(s.template_id or "").lower()
+        if "history" in tid:
+            return "history"
+        if "facts" in tid or "editorial" in tid:
+            return "facts"
+    return None
+
+
+def _build_editorial_states(
+    scene: SceneIntent,
+    bg_data_uri: str,
+    mode: str,
+    beat_index: int,
+    total_beats: int,
+) -> List[Tuple[Dict[str, Any], float]]:
+    shot = scene.shots[0] if scene.shots else None
+    recipe = (shot.recipe_id if shot else "FACT").upper()
+    props = dict(shot.props or {}) if shot else {}
+    dur = max(0.5, float(scene.duration_seconds or 2.0))
+
+    if recipe in ("KINETIC_HOOK", "INTRO", "HOOK"):
+        return [({
+            "mode": mode,
+            "stateType": "INTRO",
+            "backgroundUrl": bg_data_uri,
+            "category": props.get("category") or ("HISTORY CHRONICLE" if mode == "history" else "SCIENCE FACTS"),
+            "title": props.get("headline") or props.get("title") or "DISCOVER",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+        }, dur)]
+
+    if recipe in ("OUTRO", "OUTRO_CTA"):
+        return [({
+            "mode": mode,
+            "stateType": "OUTRO",
+            "backgroundUrl": bg_data_uri,
+            "category": props.get("category") or ("CHRONICLE COMPLETE" if mode == "history" else "FACTS COMPLETE"),
+            "title": props.get("headline") or props.get("title") or "WANT MORE?",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+            "cta": props.get("cta") or "Subscribe for daily deep-dives!",
+        }, dur)]
+
+    return [({
+        "mode": mode,
+        "stateType": "BEAT",
+        "backgroundUrl": bg_data_uri,
+        "beatIndex": props.get("beat_index") or beat_index,
+        "totalBeats": props.get("total_beats") or total_beats,
+        "category": props.get("category") or ("HISTORY" if mode == "history" else "SCIENCE"),
+        "year": props.get("year") or "",
+        "era": props.get("era") or "",
+        "metric": props.get("metric") or "",
+        "headline": props.get("headline") or props.get("title") or "",
+        "body": props.get("body") or props.get("caption") or scene.narration_text or "",
+        "source": props.get("source") or "Verified Archive",
+    }, dur)]
+
+
 def _build_scene_states(scene: SceneIntent, bg_data_uri: str, total_questions: int) -> List[Tuple[Dict[str, Any], float]]:
     """Expand a SceneIntent into discrete (state_dict, duration_seconds) keyframes."""
     shot = scene.shots[0] if scene.shots else None
@@ -242,12 +302,22 @@ class HtmlChromiumBackend:
         brand_logo_path = _resolve_brand_logo_path(intent)
         brand_logo_uri = _validate_logo_to_data_uri(brand_logo_path)
 
+        editorial_mode = _is_editorial_intent(intent)
+        active_template = EDITORIAL_TEMPLATE_PATH if editorial_mode else self.template_path
+        if not active_template.is_file():
+            raise FileNotFoundError(f"HTML Chromium template missing: {active_template}")
+
         bg_cache: Dict[str, Tuple[str, str]] = {}
         question_bg_hashes: List[str] = []
+        editorial_bg_hashes: List[str] = []
         total_questions = sum(
             1 for s in intent.scenes
             if s.shots and s.shots[0].recipe_id.upper() == "QUESTION_CARD"
         ) or 6
+        total_editorial_beats = sum(
+            1 for s in intent.scenes
+            if not (s.shots and s.shots[0].recipe_id.upper() in ("KINETIC_HOOK", "INTRO", "HOOK", "OUTRO", "OUTRO_CTA"))
+        ) or 4
 
         scene_bg_uris: List[str] = []
         for s in intent.scenes:
@@ -260,12 +330,19 @@ class HtmlChromiumBackend:
                 bg_cache[bg_path] = _validate_and_to_data_uri(bg_path)
             data_uri, digest = bg_cache[bg_path]
             scene_bg_uris.append(data_uri)
-            if s.shots and s.shots[0].recipe_id.upper() == "QUESTION_CARD":
+            recipe_u = s.shots[0].recipe_id.upper() if s.shots else ""
+            if recipe_u == "QUESTION_CARD":
                 question_bg_hashes.append(digest)
+            elif editorial_mode and recipe_u not in ("KINETIC_HOOK", "INTRO", "HOOK", "OUTRO", "OUTRO_CTA"):
+                editorial_bg_hashes.append(digest)
 
         if len(question_bg_hashes) >= 6 and len(set(question_bg_hashes)) <= 1:
             raise AssetResolutionError(
                 "All 6 question scenes use the identical background image; distinct topic photography is required."
+            )
+        if len(editorial_bg_hashes) >= 2 and len(set(editorial_bg_hashes)) <= 1:
+            raise AssetResolutionError(
+                "All editorial beat scenes use the identical background image; distinct topic photography is required."
             )
 
         # 2. Resolve audio-first scene durations
@@ -297,9 +374,10 @@ class HtmlChromiumBackend:
                 browser = launch_chromium(p)
                 try:
                     page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
-                    page.goto(self.template_path.as_uri(), wait_until="load")
+                    page.goto(active_template.as_uri(), wait_until="load")
 
                     frame_idx = 0
+                    editorial_beat_num = 0
                     for s_idx, scene in enumerate(intent.scenes):
                         # Override scene duration with audio-first resolved duration
                         scene_copy = SceneIntent(
@@ -314,7 +392,19 @@ class HtmlChromiumBackend:
                             audio_tracks=scene.audio_tracks,
                             background=scene.background,
                         )
-                        states = _build_scene_states(scene_copy, scene_bg_uris[s_idx], total_questions)
+                        if editorial_mode:
+                            recipe_u = scene_copy.shots[0].recipe_id.upper() if scene_copy.shots else ""
+                            if recipe_u not in ("KINETIC_HOOK", "INTRO", "HOOK", "OUTRO", "OUTRO_CTA"):
+                                editorial_beat_num += 1
+                            states = _build_editorial_states(
+                                scene_copy,
+                                scene_bg_uris[s_idx],
+                                editorial_mode,
+                                max(1, editorial_beat_num),
+                                total_editorial_beats,
+                            )
+                        else:
+                            states = _build_scene_states(scene_copy, scene_bg_uris[s_idx], total_questions)
                         for st_dict, st_dur in states:
                             st_dict["brand_logo_uri"] = brand_logo_uri
                             page.evaluate("arg => window.renderState(arg)", st_dict)

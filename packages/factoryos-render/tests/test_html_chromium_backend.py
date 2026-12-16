@@ -4,6 +4,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from factoryos_render.backends.html_chromium import (
+    EDITORIAL_TEMPLATE_PATH,
     HtmlChromiumBackend,
     TEMPLATE_PATH,
     _build_scene_states,
@@ -179,3 +180,128 @@ def test_missing_background_raises_asset_resolution_error(tmp_path):
     )
     with pytest.raises(AssetResolutionError):
         backend.render(intent)
+
+
+@pytest.mark.parametrize("mode", ["facts", "history"])
+def test_editorial_v2_renders_facts_and_history_within_safe_bounds(tmp_path, mode):
+    bg_path = _make_photo_jpg(tmp_path / f"{mode}_bg.jpg", (30, 50, 80))
+    bg_uri, _ = _validate_and_to_data_uri(str(bg_path))
+    logo_path = Path(__file__).resolve().parents[3] / "assets" / "branding" / "shortforge-watermark.png"
+    logo_uri = _validate_logo_to_data_uri(str(logo_path))
+
+    states = [
+        {
+            "mode": mode,
+            "stateType": "INTRO",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "category": "HISTORY CHRONICLE" if mode == "history" else "SCIENCE FACTS",
+            "title": "THE FALL OF CONSTANTINOPLE" if mode == "history" else "4 MIND-BLOWING SPACE FACTS",
+            "subtitle": "May 29, 1453" if mode == "history" else "Verified by NASA & JPL",
+        },
+        {
+            "mode": mode,
+            "stateType": "BEAT",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "beatIndex": 1,
+            "totalBeats": 4,
+            "category": "BYZANTINE EMPIRE" if mode == "history" else "PLANETARY SCIENCE",
+            "year": "1453 CE" if mode == "history" else "",
+            "era": "1453 CE • OTTOMAN SIEGE" if mode == "history" else "",
+            "metric": "" if mode == "history" else "9.9 HOURS",
+            "headline": "The 53-Day Siege Begins" if mode == "history" else "Jupiter's Ultra-Fast Spin",
+            "body": "Ottoman cannons breached the Theodosian Walls after 53 days of continuous bombardment." if mode == "history" else "Despite being the largest planet in our solar system, Jupiter completes a full rotation in under 10 hours.",
+            "source": "Byzantine Chronicles (1453)" if mode == "history" else "NASA Solar System Exploration",
+        },
+        {
+            "mode": mode,
+            "stateType": "OUTRO",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "category": "CHRONICLE COMPLETE" if mode == "history" else "FACTS COMPLETE",
+            "title": "WHICH FACT SURPRISED YOU?",
+            "subtitle": "Follow for daily 60-second deep dives.",
+            "cta": "Subscribe for more!",
+        },
+    ]
+
+    with sync_playwright() as p:
+        browser = launch_chromium(p)
+        try:
+            page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
+            page.goto(EDITORIAL_TEMPLATE_PATH.as_uri(), wait_until="load")
+            for idx, st in enumerate(states):
+                page.evaluate("arg => window.renderState(arg)", st)
+                page.wait_for_function("() => { const img = document.getElementById('bg-photo'); const logo = document.getElementById('brand-logo'); return img && img.complete && img.naturalWidth >= 720 && logo && logo.complete && logo.naturalWidth > 0; }")
+                out_png = tmp_path / f"{mode}_{idx}.png"
+                page.screenshot(path=str(out_png), type="png")
+                assert out_png.stat().st_size > 10_000
+
+                rep = page.evaluate("""() => {
+                    const safe = { left: 48, right: 940, top: 160, bottom: 1580 };
+                    const visible = (el) => {
+                        if (!el) return false;
+                        const st = window.getComputedStyle(el);
+                        if (st.display === 'none' || st.visibility === 'hidden') return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    };
+                    const els = [];
+                    for (const id of ['hero-card', 'upper-hero', 'insight-card']) {
+                        const el = document.getElementById(id);
+                        if (visible(el)) els.push({ name: id, rect: el.getBoundingClientRect() });
+                    }
+                    const outOfBounds = [];
+                    for (const item of els) {
+                        const r = item.rect;
+                        if (r.left < safe.left - 1 || r.right > safe.right + 1 || r.top < safe.top - 1 || r.bottom > safe.bottom + 1) {
+                            outOfBounds.push({ name: item.name, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                        }
+                    }
+                    const overlaps = [];
+                    for (let i = 0; i < els.length; i++) {
+                        for (let j = i + 1; j < els.length; j++) {
+                            const a = els[i].rect, b = els[j].rect;
+                            const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+                            const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                            if (ix * iy > 1) overlaps.push([els[i].name, els[j].name, ix * iy]);
+                        }
+                    }
+                    const truncated = [];
+                    for (const tid of ['hero-title', 'hero-sub', 'callout-headline', 'insight-body']) {
+                        const el = document.getElementById(tid);
+                        if (visible(el) && el.scrollHeight > el.clientHeight + 2) {
+                            truncated.push({ id: tid, scrollH: el.scrollHeight, clientH: el.clientHeight });
+                        }
+                    }
+                    const pw = document.getElementById('photo-window');
+                    const pwHeight = visible(pw) ? pw.getBoundingClientRect().height : 0;
+                    const logo = document.getElementById('brand-logo');
+                    const lr = logo ? logo.getBoundingClientRect() : null;
+                    const logoOk = Boolean(
+                        logo && logo.complete && logo.naturalWidth > 0 && lr &&
+                        lr.left >= safe.left - 1 && lr.right <= safe.right + 1 &&
+                        lr.top >= safe.top - 1 && lr.bottom <= safe.bottom + 1
+                    );
+                    let logoOverlaps = false;
+                    if (lr) {
+                        for (const item of els) {
+                            const r = item.rect;
+                            const ix = Math.max(0, Math.min(lr.right, r.right) - Math.max(lr.left, r.left));
+                            const iy = Math.max(0, Math.min(lr.bottom, r.bottom) - Math.max(lr.top, r.top));
+                            if (ix * iy > 1) logoOverlaps = true;
+                        }
+                    }
+                    return { outOfBounds, overlaps, truncated, pwHeight, logoOk, logoOverlaps };
+                }""")
+                assert rep["logoOk"] is True, f"{mode} logo out of safe bounds"
+                assert rep["logoOverlaps"] is False, f"{mode} logo overlaps foreground"
+                assert rep["outOfBounds"] == [], f"{mode} out of bounds: {rep['outOfBounds']}"
+                assert rep["overlaps"] == [], f"{mode} overlaps: {rep['overlaps']}"
+                assert rep["truncated"] == [], f"{mode} truncated: {rep['truncated']}"
+                if st["stateType"] == "BEAT":
+                    assert rep["pwHeight"] >= 300, f"{mode} center photo window too small: {rep['pwHeight']}"
+        finally:
+            browser.close()
+

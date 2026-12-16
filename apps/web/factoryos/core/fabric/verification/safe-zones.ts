@@ -46,7 +46,7 @@ export const PLATFORM_SAFE_MARGINS: Record<
   Exclude<SafeZonePlatform, "union">,
   SafeMargins
 > = {
-  youtube_shorts: { top: 288, bottom: 672, left: 48, right: 192 },
+  youtube_shorts: { top: 160, bottom: 340, left: 48, right: 140 },
   reels_stories: { top: 269, bottom: 672, left: 65, right: 65 },
   tiktok: { top: 240, bottom: 660, left: 120, right: 300 },
   shortforge_symmetric: { top: 50, bottom: 50, left: 50, right: 50 },

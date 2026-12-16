@@ -17,7 +17,12 @@ def _should_use_html_chromium(intent: RenderIntent, backend: Optional[str]) -> b
         return True
     if str(getattr(intent, "render_mode", "")).upper() in ("HTML_CHROMIUM", "HTML_CHROMIUM_V2", "LOCAL_BROWSER"):
         return True
-    return any("v2" in str(s.template_id or "").lower() or "cinematic" in str(s.template_id or "").lower() for s in intent.scenes)
+    return any(
+        tid in ("facts.editorial.v2", "history.editorial.v2", "quiz.universal.cinematic.v2")
+        or "v2" in tid
+        or "cinematic" in tid
+        for tid in (str(s.template_id or "").lower() for s in intent.scenes)
+    )
 
 
 def render(
