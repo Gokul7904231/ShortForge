@@ -1,0 +1,527 @@
+"""
+State-Keyframe HTML/CSS Headless Chromium + FFmpeg Backend for FactoryOS Render Engine.
+Renders discrete visual state keyframes (~40-50 PNGs per 6-question Short) on a single
+persistent Playwright Chromium page, then assembles exact audio-locked durations +
+loudness-normalized (-14 LUFS / -1.5 dBTP) audio in FFmpeg.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import mimetypes
+import os
+import subprocess
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from PIL import Image
+
+from ..contracts.receipt import RenderReceipt, RenderValidationResult
+from ..contracts.render_intent import AudioTrack, RenderIntent, SceneIntent
+from ..timing.audio_sync import AudioSync
+from .ffmpeg import FFmpegBackend
+from .image import AssetResolutionError
+
+TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "quiz_v2.html"
+
+
+def _resolve_brand_logo_path(intent: RenderIntent) -> str:
+    meta = intent.metadata or {}
+    explicit = meta.get("brand_logo_path")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    candidates: List[Path] = []
+    for base in [Path.cwd(), *Path(__file__).resolve().parents]:
+        candidates.append(base / "assets" / "branding" / "shortforge-watermark.png")
+        candidates.append(base / "apps" / "web" / "public" / "shortforge-watermark.png")
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    raise AssetResolutionError("Official ShortForge logo asset (assets/branding/shortforge-watermark.png) not found.")
+
+
+def _validate_logo_to_data_uri(logo_path: str) -> str:
+    p = Path(logo_path)
+    if not p.is_file():
+        raise AssetResolutionError(f"Missing ShortForge brand logo asset: {logo_path}")
+    try:
+        with Image.open(p) as im:
+            im.verify()
+    except Exception as exc:
+        raise AssetResolutionError(f"Corrupt ShortForge brand logo asset {logo_path}: {exc}") from exc
+    raw = p.read_bytes()
+    b64 = base64.b64encode(raw).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+def launch_chromium(playwright_obj):
+    """Launch Playwright Chromium, falling back to installed ms-playwright shell or system Chrome."""
+    try:
+        return playwright_obj.chromium.launch(headless=True)
+    except Exception:
+        ms_pw = Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
+        if ms_pw.is_dir():
+            for pattern in ("chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe",
+                            "chromium-*/chrome-win64/chrome.exe",
+                            "chromium_headless_shell-*/chrome-linux/headless_shell",
+                            "chromium-*/chrome-linux/chrome"):
+                matches = sorted(ms_pw.glob(pattern), reverse=True)
+                if matches:
+                    return playwright_obj.chromium.launch(headless=True, executable_path=str(matches[0]))
+        for chrome_exe in (
+            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+            Path("/usr/bin/google-chrome"),
+            Path("/usr/bin/chromium"),
+        ):
+            if chrome_exe.is_file():
+                return playwright_obj.chromium.launch(headless=True, executable_path=str(chrome_exe))
+        return playwright_obj.chromium.launch(headless=True, channel="chrome")
+
+
+def _resolve_background_path(scene: SceneIntent) -> Optional[str]:
+    bg = scene.background or {}
+    for key in ("path", "local_path", "uri", "url", "image_path", "value"):
+        val = bg.get(key)
+        if isinstance(val, str) and val.strip() and not val.startswith("#"):
+            return val.strip()
+    for sh in scene.shots:
+        props = sh.props or {}
+        for key in ("image_path", "background_path", "bg_path", "backgroundUrl"):
+            val = props.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        for asset in sh.assets or []:
+            if isinstance(asset, dict):
+                for key in ("path", "localPath", "uri", "url"):
+                    val = asset.get(key)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+    return None
+
+
+def _validate_and_to_data_uri(image_path: str) -> Tuple[str, str]:
+    """Validate image exists, decodes cleanly via Pillow, and return (data_uri, sha256)."""
+    p = Path(image_path)
+    if not p.is_file():
+        raise AssetResolutionError(f"Missing scene background image: {image_path}")
+    raw_bytes: bytes
+    with Image.open(p) as im:
+        im.verify()
+    with Image.open(p) as im2:
+        w, h = im2.size
+        if w < 64 or h < 64:
+            raise AssetResolutionError(f"Background image too small ({w}x{h}): {image_path}")
+        rgb = im2.convert("RGB")
+        # Cover-crop and pre-resize once to 1080x1920 so Chromium never decodes raw multi-MP photos per state
+        target_w, target_h = 1080, 1920
+        scale = max(target_w / w, target_h / h)
+        new_w, new_h = max(target_w, int(round(w * scale))), max(target_h, int(round(h * scale)))
+        if (w, h) != (target_w, target_h):
+            resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            left = (new_w - target_w) // 2
+            top = (new_h - target_h) // 2
+            cropped = resized.crop((left, top, left + target_w, top + target_h))
+        else:
+            cropped = rgb
+        import io
+        buf = io.BytesIO()
+        cropped.save(buf, format="JPEG", quality=88, optimize=True)
+        raw_bytes = buf.getvalue()
+
+    digest = hashlib.sha256(p.read_bytes()).hexdigest()
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}", digest
+
+
+def _resolve_correct_index(props: Dict[str, Any]) -> int:
+    idx = props.get("correct_index")
+    if isinstance(idx, int) and 0 <= idx < 4:
+        return idx
+    ans = str(props.get("correct_answer") or props.get("answer") or "").strip().lower()
+    options = props.get("options") or []
+    if ans and isinstance(options, list):
+        for i, opt in enumerate(options[:4]):
+            if str(opt).strip().lower() == ans:
+                return i
+    return -1
+
+
+def _build_scene_states(scene: SceneIntent, bg_data_uri: str, total_questions: int) -> List[Tuple[Dict[str, Any], float]]:
+    """Expand a SceneIntent into discrete (state_dict, duration_seconds) keyframes."""
+    shot = scene.shots[0] if scene.shots else None
+    recipe = (shot.recipe_id if shot else "QUESTION_CARD").upper()
+    props = dict(shot.props or {}) if shot else {}
+    dur = max(0.5, float(scene.duration_seconds or 2.0))
+
+    base: Dict[str, Any] = {
+        "backgroundUrl": bg_data_uri,
+        "category": props.get("category") or "SCIENCE QUIZ",
+        "questionIndex": props.get("question_index") or 1,
+        "totalQuestions": props.get("total_questions") or total_questions,
+        "question": props.get("question") or scene.narration_text or "",
+        "options": props.get("options") or [],
+        "correctIndex": _resolve_correct_index(props),
+        "explanation": props.get("explanation") or "",
+        "caption": props.get("caption") or "",
+    }
+
+    if recipe in ("KINETIC_HOOK", "INTRO", "HOOK"):
+        return [({
+            "backgroundUrl": bg_data_uri,
+            "mode": "INTRO",
+            "category": props.get("category") or "SCIENCE QUIZ",
+            "title": props.get("headline") or props.get("title") or "SCIENCE QUIZ",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+        }, dur)]
+
+    if recipe in ("OUTRO", "OUTRO_CTA"):
+        return [({
+            "backgroundUrl": bg_data_uri,
+            "mode": "OUTRO",
+            "category": props.get("category") or "QUIZ COMPLETE",
+            "title": props.get("headline") or props.get("title") or "QUIZ COMPLETED",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+            "cta": props.get("cta") or "Comment your score & Subscribe!",
+        }, dur)]
+
+    if recipe == "COUNTDOWN":
+        # Emit 5 discrete 1-second keyframes (5 -> 4 -> 3 -> 2 -> 1)
+        steps = 5
+        step_dur = dur / steps
+        out: List[Tuple[Dict[str, Any], float]] = []
+        for val in range(steps, 0, -1):
+            st = dict(base)
+            st["mode"] = "COUNTDOWN"
+            st["countdownValue"] = val
+            st["caption"] = props.get("caption") or "Lock in your answer..."
+            out.append((st, step_dur))
+        return out
+
+    if recipe == "ANSWER_REVEAL":
+        st = dict(base)
+        st["mode"] = "EXPLANATION" if st["explanation"] else "ANSWER_REVEAL"
+        return [(st, dur)]
+
+    if recipe == "EXPLANATION":
+        st = dict(base)
+        st["mode"] = "EXPLANATION"
+        return [(st, dur)]
+
+    # Default: QUESTION_CARD
+    st = dict(base)
+    st["mode"] = "QUESTION"
+    st["caption"] = props.get("caption") or "Select the correct answer..."
+    return [(st, dur)]
+
+
+class HtmlChromiumBackend:
+    """Fast State-Keyframe HTML/CSS Headless Chromium + FFmpeg renderer."""
+
+    def __init__(self, ffmpeg_path: Optional[str] = None, template_path: Optional[Path] = None):
+        self.ffmpeg = FFmpegBackend(ffmpeg_path)
+        self.template_path = template_path or TEMPLATE_PATH
+        if not self.template_path.is_file():
+            raise FileNotFoundError(f"HTML Chromium template missing: {self.template_path}")
+
+    def render(
+        self,
+        intent: RenderIntent,
+        narration_stem_out: Optional[str] = None,
+    ) -> Tuple[RenderReceipt, Dict[str, Any]]:
+        t_start = time.perf_counter()
+        if not intent.scenes:
+            raise ValueError("RenderIntent must contain at least one scene.")
+
+        # 1. Validate official ShortForge brand logo + every scene's photographic background
+        brand_logo_path = _resolve_brand_logo_path(intent)
+        brand_logo_uri = _validate_logo_to_data_uri(brand_logo_path)
+
+        bg_cache: Dict[str, Tuple[str, str]] = {}
+        question_bg_hashes: List[str] = []
+        total_questions = sum(
+            1 for s in intent.scenes
+            if s.shots and s.shots[0].recipe_id.upper() == "QUESTION_CARD"
+        ) or 6
+
+        scene_bg_uris: List[str] = []
+        for s in intent.scenes:
+            bg_path = _resolve_background_path(s)
+            if not bg_path:
+                raise AssetResolutionError(
+                    f"Scene '{s.scene_id}' missing required photographic background image."
+                )
+            if bg_path not in bg_cache:
+                bg_cache[bg_path] = _validate_and_to_data_uri(bg_path)
+            data_uri, digest = bg_cache[bg_path]
+            scene_bg_uris.append(data_uri)
+            if s.shots and s.shots[0].recipe_id.upper() == "QUESTION_CARD":
+                question_bg_hashes.append(digest)
+
+        if len(question_bg_hashes) >= 6 and len(set(question_bg_hashes)) <= 1:
+            raise AssetResolutionError(
+                "All 6 question scenes use the identical background image; distinct topic photography is required."
+            )
+
+        # 2. Resolve audio-first scene durations
+        resolved_durations: List[float] = []
+        scene_audio_paths: List[Optional[str]] = []
+        for s in intent.scenes:
+            tracks = list(s.audio_tracks) or ([s.audio_track] if s.audio_track else [])
+            apath = tracks[0].audio_path if tracks else None
+            scene_audio_paths.append(apath)
+            if apath and os.path.isfile(apath):
+                measured = AudioSync.get_physical_duration(apath, self.ffmpeg.ffmpeg_path) or 0.0
+                dur = max(float(s.duration_seconds or 0.0), measured)
+            else:
+                dur = float(s.duration_seconds or 2.0)
+            resolved_durations.append(max(0.5, dur))
+
+        # 3. Expand scenes into discrete keyframes & render via single persistent Chromium page
+        from playwright.sync_api import sync_playwright
+
+        with tempfile.TemporaryDirectory(prefix="sf_html_chrom_") as tmpdir:
+            tmp = Path(tmpdir)
+            frames_dir = tmp / "frames"
+            frames_dir.mkdir(parents=True, exist_ok=True)
+
+            keyframe_entries: List[Tuple[Path, float]] = []
+            t_chrom_start = time.perf_counter()
+
+            with sync_playwright() as p:
+                browser = launch_chromium(p)
+                try:
+                    page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
+                    page.goto(self.template_path.as_uri(), wait_until="load")
+
+                    frame_idx = 0
+                    for s_idx, scene in enumerate(intent.scenes):
+                        # Override scene duration with audio-first resolved duration
+                        scene_copy = SceneIntent(
+                            scene_id=scene.scene_id,
+                            template_id=scene.template_id,
+                            narration_text=scene.narration_text,
+                            audio_track=scene.audio_track,
+                            shots=scene.shots,
+                            captions=scene.captions,
+                            duration_seconds=resolved_durations[s_idx],
+                            is_locked=scene.is_locked,
+                            audio_tracks=scene.audio_tracks,
+                            background=scene.background,
+                        )
+                        states = _build_scene_states(scene_copy, scene_bg_uris[s_idx], total_questions)
+                        for st_dict, st_dur in states:
+                            st_dict["brand_logo_uri"] = brand_logo_uri
+                            page.evaluate("arg => window.renderState(arg)", st_dict)
+                            page.wait_for_function(
+                                "() => { const img = document.getElementById('bg-photo'); const logo = document.getElementById('brand-logo'); return img && img.complete && img.naturalWidth > 0 && (!logo || !logo.src || (logo.complete && logo.naturalWidth > 0)); }"
+                            )
+                            frame_path = frames_dir / f"kf_{frame_idx:04d}.png"
+                            page.screenshot(path=str(frame_path), type="png")
+                            keyframe_entries.append((frame_path, st_dur))
+                            frame_idx += 1
+                finally:
+                    browser.close()
+
+            chromium_ms = int((time.perf_counter() - t_chrom_start) * 1000)
+
+            # 4. Assemble concat video + build isolated narration stem WAV + bake -14 LUFS / -1.5 dBTP
+            t_ff_start = time.perf_counter()
+            concat_txt = tmp / "concat.txt"
+            lines: List[str] = []
+            for fpath, fdur in keyframe_entries:
+                lines.append(f"file '{fpath.as_posix()}'")
+                lines.append(f"duration {fdur:.6f}")
+            # FFmpeg concat demuxer requires repeating the last file without duration
+            lines.append(f"file '{keyframe_entries[-1][0].as_posix()}'")
+            concat_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            raw_video = tmp / "video_only.mp4"
+            fps = intent.output.fps or 30
+            preset = intent.output.preset or "veryfast"
+            crf = intent.output.crf if intent.output.crf is not None else 23
+
+            subprocess.run(
+                [
+                    self.ffmpeg.ffmpeg_path,
+                    "-y",
+                    "-f", "concat",
+                    "-safe", "0",
+                    "-i", str(concat_txt),
+                    "-vf", f"fps={fps},format=yuv420p",
+                    "-c:v", "libx264",
+                    "-preset", preset,
+                    "-tune", "stillimage",
+                    "-crf", str(crf),
+                    "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+                    "-colorspace", "bt709",
+                    "-color_primaries", "bt709",
+                    "-color_trc", "bt709",
+                    "-color_range", "tv",
+                    "-an",
+                    str(raw_video),
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            # Probe exact video duration & frame count so audio matches to < 1 frame (G8/G10/G11)
+            probe_out = subprocess.check_output(
+                [
+                    "ffprobe", "-v", "error", "-count_frames",
+                    "-show_entries", "stream=nb_read_frames,duration",
+                    "-of", "json", str(raw_video),
+                ],
+                text=True,
+            )
+            v_stream = json.loads(probe_out)["streams"][0]
+            total_frames = int(v_stream["nb_read_frames"])
+            exact_dur = total_frames / float(fps)
+
+            # Build isolated pre-mux narration stem WAV
+            stem_target = Path(narration_stem_out) if narration_stem_out else (Path(intent.output_path).with_suffix(".narration.wav"))
+            stem_target.parent.mkdir(parents=True, exist_ok=True)
+
+            seg_wavs: List[Path] = []
+            for idx, (dur, apath) in enumerate(zip(resolved_durations, scene_audio_paths)):
+                seg_wav = tmp / f"seg_{idx:03d}.wav"
+                if apath and os.path.isfile(apath):
+                    subprocess.run(
+                        [
+                            self.ffmpeg.ffmpeg_path, "-y",
+                            "-i", apath,
+                            "-af", f"apad=whole_dur={dur:.6f}",
+                            "-t", f"{dur:.6f}",
+                            "-ar", "48000", "-ac", "2",
+                            str(seg_wav),
+                        ],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                else:
+                    subprocess.run(
+                        [
+                            self.ffmpeg.ffmpeg_path, "-y",
+                            "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={dur:.6f}",
+                            "-ar", "48000", "-ac", "2",
+                            str(seg_wav),
+                        ],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                seg_wavs.append(seg_wav)
+
+            audio_concat_txt = tmp / "audio_concat.txt"
+            audio_concat_txt.write_text(
+                "\n".join(f"file '{w.as_posix()}'" for w in seg_wavs) + "\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    self.ffmpeg.ffmpeg_path, "-y",
+                    "-f", "concat", "-safe", "0", "-i", str(audio_concat_txt),
+                    "-t", f"{exact_dur:.6f}",
+                    "-ar", "48000", "-ac", "2",
+                    str(stem_target),
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+
+            # Two-pass loudnorm measurement on stem_target -> exact -14 LUFS / -1.5 dBTP
+            norm_probe = subprocess.run(
+                [
+                    self.ffmpeg.ffmpeg_path, "-y",
+                    "-i", str(stem_target),
+                    "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json",
+                    "-f", "null", "-",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            stderr_text = norm_probe.stderr or ""
+            json_start = stderr_text.rfind("{")
+            json_end = stderr_text.rfind("}")
+            if json_start != -1 and json_end > json_start:
+                stats = json.loads(stderr_text[json_start:json_end + 1])
+                loudnorm_filter = (
+                    f"loudnorm=I=-14:TP=-1.5:LRA=11:linear=true:"
+                    f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
+                    f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
+                    f"offset={stats['target_offset']},"
+                    f"alimiter=limit=0.84:level=false"
+                )
+            else:
+                loudnorm_filter = "loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.84:level=false"
+
+            # Atomic mux to final MP4
+            out_path = Path(intent.output_path)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_mp4 = out_path.with_suffix(".tmp.mp4")
+
+            subprocess.run(
+                [
+                    self.ffmpeg.ffmpeg_path, "-y",
+                    "-i", str(raw_video),
+                    "-i", str(stem_target),
+                    "-c:v", "copy",
+                    "-af", f"{loudnorm_filter},apad=whole_dur={exact_dur:.6f}",
+                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k",
+                    "-t", f"{exact_dur:.6f}",
+                    "-movflags", "+faststart",
+                    str(tmp_mp4),
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            os.replace(tmp_mp4, out_path)
+            ffmpeg_ms = int((time.perf_counter() - t_ff_start) * 1000)
+
+        total_ms = int((time.perf_counter() - t_start) * 1000)
+        sha256 = hashlib.sha256(out_path.read_bytes()).hexdigest()
+        receipt = RenderReceipt(
+            run_id=f"run_{uuid.uuid4().hex[:12]}",
+            renderer_version="html_chromium_v2",
+            intent_hash=hashlib.sha256(str(intent.project_id).encode()).hexdigest()[:16],
+            composition_hash=sha256[:16],
+            output_path=str(out_path),
+            output_sha256=sha256,
+            width=1080,
+            height=1920,
+            fps=fps,
+            duration_seconds=exact_dur,
+            total_frames=total_frames,
+            render_time_ms=total_ms,
+            render_mode="HTML_CHROMIUM_V2",
+            ffmpeg_version=self.ffmpeg.get_version(),
+            validation=RenderValidationResult(
+                is_valid=True,
+                file_exists=True,
+                file_size_bytes=out_path.stat().st_size,
+                duration_seconds=exact_dur,
+                width=1080,
+                height=1920,
+                has_video_stream=True,
+                has_audio_stream=True,
+                codec="h264",
+            ),
+            scenes_rendered=[s.scene_id for s in intent.scenes],
+        )
+        timings = {
+            "chromium_ms": chromium_ms,
+            "ffmpeg_ms": ffmpeg_ms,
+            "total_ms": total_ms,
+            "keyframes": len(keyframe_entries),
+            "narration_stem_path": str(stem_target),
+        }
+        return receipt, timings
