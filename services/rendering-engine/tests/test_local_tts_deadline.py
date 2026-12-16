@@ -77,6 +77,61 @@ def test_job_supplied_timeout_reaches_local_tts(monkeypatch, tmp_path):
     assert captured["timeout"] == 19.0
 
 
+def test_effective_timeout_consumes_remaining_stage_deadline(monkeypatch):
+    """HOP B: the stage deadline is one shared budget, not handed whole to every call."""
+    monkeypatch.setattr(create_short, "_TTS_DEADLINE_MONOTONIC", 1015.0)
+    assert create_short._effective_tts_timeout(now=1000.0) == pytest.approx(15.0)
+
+
+def test_expired_stage_deadline_fails_closed(monkeypatch):
+    monkeypatch.setattr(create_short, "_TTS_DEADLINE_MONOTONIC", 900.0)
+    with pytest.raises(TimeoutError, match="deadline"):
+        create_short._effective_tts_timeout(now=1000.0)
+
+
+def test_explicit_timeout_wins_over_stage_deadline(monkeypatch):
+    monkeypatch.setattr(create_short, "_TTS_DEADLINE_MONOTONIC", 900.0)
+    assert create_short._effective_tts_timeout(7.5, now=1000.0) == 7.5
+
+
+def test_local_tts_draws_from_remaining_deadline(monkeypatch, tmp_path):
+    import time as _time
+
+    captured = _capture_urlopen(monkeypatch)
+    monkeypatch.setattr(create_short, "_TTS_DEADLINE_MONOTONIC", _time.monotonic() + 14.0)
+    with pytest.raises(RuntimeError, match="captured"):
+        create_short._local_tts("deadline-probe-" + uuid.uuid4().hex, tmp_path / "o.wav")
+    assert 13.0 < captured["timeout"] <= 14.0
+
+
+def test_expired_deadline_blocks_request_before_network(monkeypatch, tmp_path):
+    import time as _time
+
+    captured = _capture_urlopen(monkeypatch)
+    monkeypatch.setattr(create_short, "_TTS_DEADLINE_MONOTONIC", _time.monotonic() - 1.0)
+    with pytest.raises(TimeoutError, match="deadline"):
+        create_short._local_tts("deadline-probe-" + uuid.uuid4().hex, tmp_path / "o.wav")
+    assert "timeout" not in captured
+
+
+def test_edge_fallback_refused_after_deadline(monkeypatch, tmp_path):
+    """A spent stage deadline must not be escaped by degrading to unbounded edge-tts."""
+    import asyncio
+    import time as _time
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError("local down")
+
+    monkeypatch.setattr(create_short, "_TTS_DEADLINE_MONOTONIC", _time.monotonic() - 1.0)
+    monkeypatch.setattr(create_short, "_local_tts", _boom)
+    with pytest.raises(TimeoutError, match="deadline"):
+        asyncio.run(
+            create_short._async_generate_tts_mp3(
+                "x", "en-US-AriaNeural", "+0%", tmp_path / "o.mp3"
+            )
+        )
+
+
 def test_written_job_json_is_consumed_end_to_end(monkeypatch, tmp_path):
     """HOP A: the value written into job.json reaches _local_tts, not the 30s fallback."""
     import json as _json

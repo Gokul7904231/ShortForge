@@ -47,6 +47,7 @@ from core.recovery import (
     GlobalBudgetExhaustedError,
     StageBudgetExhaustedError,
 )
+from core.stage_budget import remaining_seconds, tts_request_timeout_seconds
 from core.timeline import ScenePlan, TimelinePlan
 from core.voice_registry import DEFAULT_VOICE
 from core.voice_registry import resolve as resolve_voice
@@ -62,8 +63,31 @@ _ACTIVE_VOICE_ID = DEFAULT_VOICE
 
 # Stage deadline owned by the mission runner and passed in the job JSON as
 # `ttsTimeoutSeconds`. Python uses it verbatim; it never re-derives a budget.
+_TTS_DEADLINE_MONOTONIC: float | None = None
 _TTS_TIMEOUT_SECONDS: float | None = None
 _DEFAULT_TTS_REQUEST_TIMEOUT_SECONDS = 30.0
+
+
+def _require_tts_budget(now: float | None = None) -> None:
+    """Fail closed once the armed stage deadline is spent (no fallback escapes it)."""
+    if _TTS_DEADLINE_MONOTONIC is not None and remaining_seconds(_TTS_DEADLINE_MONOTONIC, now) <= 0:
+        raise TimeoutError("TTS stage deadline exceeded")
+
+
+def _effective_tts_timeout(
+    timeout_seconds: float | None = None,
+    *,
+    now: float | None = None,
+) -> float:
+    """Per-request TTS timeout, drawn from what is left of the armed stage deadline."""
+    if timeout_seconds is not None:
+        return float(timeout_seconds)
+    if _TTS_DEADLINE_MONOTONIC is not None:
+        _require_tts_budget(now)
+        return tts_request_timeout_seconds(_TTS_DEADLINE_MONOTONIC, now=now)
+    if _TTS_TIMEOUT_SECONDS is not None:
+        return float(_TTS_TIMEOUT_SECONDS)
+    return _DEFAULT_TTS_REQUEST_TIMEOUT_SECONDS
 
 
 def _resolve_tts_timeout(job: dict) -> float | None:
@@ -168,11 +192,7 @@ def _local_tts(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    effective_timeout = (
-        timeout_seconds if timeout_seconds is not None else _TTS_TIMEOUT_SECONDS
-    )
-    if effective_timeout is None:
-        effective_timeout = _DEFAULT_TTS_REQUEST_TIMEOUT_SECONDS
+    effective_timeout = _effective_tts_timeout(timeout_seconds)
     with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
 
@@ -699,6 +719,7 @@ def _edge_tts(
         print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed ({local_err}); falling back to edge-tts")
         _DEGRADED_TTS_USED = True
         _TTS_ENGINE_USED = "edge-tts"
+        _require_tts_budget()
 
     # Resolve shared memory path for temporary MP3 synthesis to prevent disk write
     shm_dir = Path("/dev/shm")
@@ -710,7 +731,9 @@ def _edge_tts(
     async def _async_compile():
         r = rate if rate else "+0%"
         communicate = edge_tts.Communicate(text, voice, rate=r)
-        await communicate.save(str(temp_audio))
+        await asyncio.wait_for(
+            communicate.save(str(temp_audio)), timeout=_effective_tts_timeout()
+        )
 
     try:
         max_retries = 3
@@ -722,6 +745,7 @@ def _edge_tts(
                 if attempt == max_retries - 1:
                     print(f"[EDGE-TTS] Failed after {max_retries} attempts: {e}")
                     raise
+                _require_tts_budget()
                 sleep_time = 2 ** attempt
                 print(f"[EDGE-TTS] Attempt {attempt + 1} failed. Retrying in {sleep_time}s... Error: {e}")
                 _sleep.sleep(sleep_time)
@@ -1154,6 +1178,7 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
         print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed for {out_mp3.name} ({local_err}); falling back to edge-tts")
         _DEGRADED_TTS_USED = True
         _TTS_ENGINE_USED = "edge-tts"
+        _require_tts_budget()
 
     import edge_tts
 
@@ -1162,7 +1187,9 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
     for attempt in range(max_retries):
         try:
             communicate = edge_tts.Communicate(text, voice, rate=r)
-            await communicate.save(str(out_mp3))
+            await asyncio.wait_for(
+                communicate.save(str(out_mp3)), timeout=_effective_tts_timeout()
+            )
 
             # Verify file exists and is readable
             if out_mp3.exists() and out_mp3.stat().st_size >= 256:
@@ -1172,6 +1199,7 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
             if attempt == max_retries - 1:
                 print(f"[EDGE-TTS] Failed concurrent generation of {out_mp3.name} after {max_retries} attempts: {e}")
                 raise
+            _require_tts_budget()
             sleep_time = 2 ** attempt
             print(f"[EDGE-TTS] Attempt {attempt + 1} failed for {out_mp3.name}. Retrying in {sleep_time}s... Error: {e}")
             await asyncio.sleep(sleep_time)
@@ -2253,6 +2281,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
 def main() -> None:
     global _DEGRADED_TTS_USED, _TTS_ENGINE_USED, _ACTIVE_VOICE_ID, _TTS_TIMEOUT_SECONDS
+    global _TTS_DEADLINE_MONOTONIC
     _DEGRADED_TTS_USED = False
     _TTS_ENGINE_USED = "kokoro"
     start_time = time.time()
@@ -2268,10 +2297,12 @@ def main() -> None:
 
     # Mission runner is the single source of truth for the TTS stage deadline.
     # It passes the value across the boundary as `ttsTimeoutSeconds`; we use it
-    # verbatim and do not re-derive it from content length here.
+    # verbatim and do not re-derive it from content length here. It is a STAGE
+    # budget: every request draws from the remaining time, not from the full value.
     _resolved_tts_timeout = _resolve_tts_timeout(job)
     if _resolved_tts_timeout is not None:
         _TTS_TIMEOUT_SECONDS = _resolved_tts_timeout
+        _TTS_DEADLINE_MONOTONIC = time.monotonic() + _resolved_tts_timeout
 
     resolved_voice = resolve_voice(job.get("voiceId"))
     _ACTIVE_VOICE_ID = str(resolved_voice.get("voice_id") or resolved_voice.get("id"))
