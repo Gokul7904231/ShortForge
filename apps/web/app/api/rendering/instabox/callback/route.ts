@@ -14,6 +14,7 @@ import {
   shouldSampleS3Audit,
   verifyS3ObjectStream,
 } from "@/factoryos/core/compute/cas/S3ObjectVerifier";
+import { db } from "@/lib/firebase-admin";
 
 const execFileAsync = promisify(execFile);
 
@@ -230,6 +231,15 @@ export async function POST(request: NextRequest) {
 
     const isS3Uri = typeof casUri === "string" && casUri.startsWith("s3://");
     const manifest = lease.job.manifest || {};
+    const requiresF07Gate =
+      manifest?.backend === "html_chromium" ||
+      manifest?.localRenderIntent?.backend === "html_chromium" ||
+      body.requireF07 === true ||
+      Boolean(body.narrationStemPath);
+    const narrationStemPath =
+      typeof body.narrationStemPath === "string" && body.narrationStemPath.trim()
+        ? body.narrationStemPath.trim()
+        : undefined;
 
     if (isS3Uri) {
       const jobTier =
@@ -245,7 +255,7 @@ export async function POST(request: NextRequest) {
         s3Uri: casUri,
         expectedSha256: sha256Proof,
         expectedByteLength: typeof byteLength === "number" ? byteLength : undefined,
-        downloadToTemp: auditSampled,
+        downloadToTemp: auditSampled || requiresF07Gate,
         jobId,
       });
 
@@ -260,7 +270,8 @@ export async function POST(request: NextRequest) {
 
       const verifiedByteLength = s3Verify.actualByteLength ?? byteLength ?? 0;
 
-      if (auditSampled && s3Verify.tempFilePath) {
+      let s3F07Receipt: Record<string, any> | undefined;
+      if ((auditSampled || requiresF07Gate) && s3Verify.tempFilePath) {
         const tempFilePath = s3Verify.tempFilePath;
         try {
           const verifier = new RenderArtifactVerifier();
@@ -273,7 +284,13 @@ export async function POST(request: NextRequest) {
               mimeType: "video/mp4",
               uri: tempFilePath,
             },
-            approvedRoots: [os.tmpdir(), path.dirname(tempFilePath), process.cwd()],
+            approvedRoots: [
+              os.tmpdir(),
+              path.dirname(tempFilePath),
+              ...(narrationStemPath ? [path.dirname(narrationStemPath)] : []),
+              process.cwd(),
+            ],
+            ...(narrationStemPath ? { narrationStemPath } : {}),
             expected: {
               width: 1080,
               height: 1920,
@@ -281,22 +298,42 @@ export async function POST(request: NextRequest) {
               videoCodec: "h264",
               audioCodec: "aac",
               requireAudio: true,
+              ...(requiresF07Gate
+                ? {
+                    platform: "youtube_shorts" as const,
+                    verifyLoudness: true,
+                    verifySafeArea: true,
+                    verifyAudioActivity: true,
+                    verifyKeyframes: true,
+                  }
+                : {}),
             },
           });
 
           if (verificationEvidence.status !== "PASS") {
-            const reason = `F06 physical artifact rejected: ${verificationEvidence.failureReason || "Container check failed"}`;
+            const failures = [verificationEvidence.failureReason || "Container/F07 check failed"];
+            const reason = `F07 quarantine rejected: ${failures[0]}`;
             registry.failActiveJob(workerId, executionToken, reason);
+            if (db) {
+              try {
+                await db.collection("videos").doc(jobId).set(
+                  { status: "failed", videoUrl: null, f07Status: "FAIL", f07Failures: failures, updatedAt: new Date() },
+                  { merge: true },
+                );
+              } catch {}
+            }
             return NextResponse.json(
               {
                 success: false,
-                status: "FAILED",
+                status: requiresF07Gate ? "REJECTED_BY_F07" : "FAILED",
+                failures,
                 error: reason,
                 verificationEvidence,
               },
               { status: 422 },
             );
           }
+          s3F07Receipt = verificationEvidence as Record<string, any>;
 
           const f07Audit = await VerificationEngine.auditMediaArtifact({
             jobId,
@@ -343,6 +380,21 @@ export async function POST(request: NextRequest) {
         stderrSnippet,
       });
 
+      if (db && s3F07Receipt) {
+        try {
+          await db.collection("videos").doc(jobId).set(
+            {
+              status: "completed",
+              videoUrl: casUri,
+              sha256: sha256Proof,
+              f07Receipt: s3F07Receipt,
+              updatedAt: new Date(),
+            },
+            { merge: true },
+          );
+        } catch {}
+      }
+
       return NextResponse.json({
         success: true,
         jobId,
@@ -350,6 +402,8 @@ export async function POST(request: NextRequest) {
         receiptId: receipt.receiptId,
         sha256Proof,
         casUri,
+        videoUrl: casUri,
+        ...(s3F07Receipt ? { f07Receipt: s3F07Receipt } : {}),
         sampled: auditSampled,
       });
     }
@@ -365,7 +419,7 @@ export async function POST(request: NextRequest) {
         casUri,
         sha256: sha256Proof,
         byteLength: typeof byteLength === "number" ? byteLength : undefined,
-        needLocalCopy: isSampled,
+        needLocalCopy: isSampled || requiresF07Gate,
       });
       localArtifactPath = resolved.localPath;
       artifactByteLength = resolved.byteLength;
@@ -416,12 +470,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, status: "FAILED", error: reason }, { status: 422 });
     }
 
-    // 6. Seeded 10% control-side audit
+    // 6. Control-side F07 Quarantine -> Promote gate (always enforced for V2/html_chromium; 10% sampled otherwise)
     let sampleMatch: boolean | null = null;
+    let f07Receipt: Record<string, any> | undefined;
 
-    if (isSampled) {
-      console.log(`[Audit10%] Sampled jobId=${jobId} workerId=${workerId}`);
-      const manifest = lease.job.manifest || {};
+    if (isSampled || requiresF07Gate) {
+      console.log(`[F07Gate] Verifying jobId=${jobId} workerId=${workerId} sampled=${isSampled} requiresF07=${requiresF07Gate}`);
       const verifier = new RenderArtifactVerifier();
       const verificationEvidence = await verifier.verify({
         artifact: {
@@ -434,9 +488,12 @@ export async function POST(request: NextRequest) {
         },
         approvedRoots: [
           process.cwd(),
+          path.dirname(localArtifactPath),
+          ...(narrationStemPath ? [path.dirname(narrationStemPath)] : []),
           path.join(process.cwd(), "data"),
           path.join(process.cwd(), "apps", "web", "data"),
         ],
+        ...(narrationStemPath ? { narrationStemPath } : {}),
         expected: {
           width: 1080,
           height: 1920,
@@ -444,55 +501,86 @@ export async function POST(request: NextRequest) {
           videoCodec: "h264",
           audioCodec: "aac",
           requireAudio: true,
+          ...(requiresF07Gate
+            ? {
+                platform: "youtube_shorts" as const,
+                verifyLoudness: true,
+                verifySafeArea: true,
+                verifyAudioActivity: true,
+                verifyKeyframes: true,
+              }
+            : {}),
         },
       });
 
       if (verificationEvidence.status !== "PASS") {
-        const reason = `Audit10% F06 rejected (${workerId}): ${verificationEvidence.failureReason || "Container check failed"}`;
-        registry.markNodeSuspect(workerId, reason);
+        const failures = [verificationEvidence.failureReason || "Container/F07 check failed"];
+        const reason = `F07 quarantine rejected (${workerId}): ${failures[0]}`;
+        if (isSampled) {
+          registry.markNodeSuspect(workerId, reason);
+        }
         registry.failActiveJob(workerId, executionToken, reason);
+        if (db) {
+          try {
+            await db.collection("videos").doc(jobId).set(
+              { status: "failed", videoUrl: null, f07Status: "FAIL", f07Failures: failures, updatedAt: new Date() },
+              { merge: true },
+            );
+          } catch {}
+        }
         return NextResponse.json(
-          { success: false, status: "FAILED", error: reason, sampled: true, sampleMatch: false },
+          {
+            success: false,
+            status: requiresF07Gate ? "REJECTED_BY_F07" : "FAILED",
+            failures,
+            error: reason,
+            verificationEvidence,
+            sampled: isSampled,
+            sampleMatch: false,
+          },
           { status: 422 },
         );
       }
+      f07Receipt = verificationEvidence as Record<string, any>;
 
-      const f07Audit = await VerificationEngine.auditMediaArtifact({
-        jobId,
-        videoUrl: localArtifactPath,
-        scriptText: manifest.topic || "InstaBox Video Render",
-        sceneCount: Array.isArray(manifest.scenes) ? manifest.scenes.length : 1,
-      });
+      if (isSampled) {
+        const f07Audit = await VerificationEngine.auditMediaArtifact({
+          jobId,
+          videoUrl: localArtifactPath,
+          scriptText: manifest.topic || "InstaBox Video Render",
+          sceneCount: Array.isArray(manifest.scenes) ? manifest.scenes.length : 1,
+        });
 
-      if (!f07Audit.passed || f07Audit.overallStatus !== "PASSED") {
-        const failureList = f07Audit.failures?.length ? f07Audit.failures.join("; ") : "F07 failed";
-        const reason = `Audit10% F07 rejected (${workerId}): ${failureList}`;
-        registry.markNodeSuspect(workerId, reason);
-        registry.failActiveJob(workerId, executionToken, reason);
-        return NextResponse.json(
-          { success: false, status: "FAILED", error: reason, sampled: true, sampleMatch: false },
-          { status: 422 },
-        );
+        if (!f07Audit.passed || f07Audit.overallStatus !== "PASSED") {
+          const failureList = f07Audit.failures?.length ? f07Audit.failures.join("; ") : "F07 failed";
+          const reason = `Audit10% F07 rejected (${workerId}): ${failureList}`;
+          registry.markNodeSuspect(workerId, reason);
+          registry.failActiveJob(workerId, executionToken, reason);
+          return NextResponse.json(
+            { success: false, status: "FAILED", error: reason, sampled: true, sampleMatch: false },
+            { status: 422 },
+          );
+        }
+
+        const ctrl = await measureControlMedia(localArtifactPath);
+        const mismatch =
+          Math.abs(ctrl.lufs - wLufs) > 0.25 ||
+          Math.abs(ctrl.dbtp - wDbtp) > 0.25 ||
+          Math.abs(ctrl.driftMs - wDrift) > 5.0 ||
+          ctrl.frameCount !== wFrames ||
+          ctrl.faststart !== wFaststart;
+
+        if (mismatch) {
+          const reason = `Audit10% MISMATCH (${workerId}): worker=${JSON.stringify({ lufs: wLufs, dbtp: wDbtp, driftMs: wDrift, frameCount: wFrames, faststart: wFaststart })} vs control=${JSON.stringify(ctrl)}`;
+          registry.markNodeSuspect(workerId, reason);
+          registry.failActiveJob(workerId, executionToken, reason);
+          return NextResponse.json(
+            { success: false, status: "FAILED", error: reason, sampled: true, sampleMatch: false },
+            { status: 422 },
+          );
+        }
+        sampleMatch = true;
       }
-
-      const ctrl = await measureControlMedia(localArtifactPath);
-      const mismatch =
-        Math.abs(ctrl.lufs - wLufs) > 0.25 ||
-        Math.abs(ctrl.dbtp - wDbtp) > 0.25 ||
-        Math.abs(ctrl.driftMs - wDrift) > 5.0 ||
-        ctrl.frameCount !== wFrames ||
-        ctrl.faststart !== wFaststart;
-
-      if (mismatch) {
-        const reason = `Audit10% MISMATCH (${workerId}): worker=${JSON.stringify({ lufs: wLufs, dbtp: wDbtp, driftMs: wDrift, frameCount: wFrames, faststart: wFaststart })} vs control=${JSON.stringify(ctrl)}`;
-        registry.markNodeSuspect(workerId, reason);
-        registry.failActiveJob(workerId, executionToken, reason);
-        return NextResponse.json(
-          { success: false, status: "FAILED", error: reason, sampled: true, sampleMatch: false },
-          { status: 422 },
-        );
-      }
-      sampleMatch = true;
     }
 
     // 7. Verification Succeeded: Mark COMPLETED
@@ -521,6 +609,21 @@ export async function POST(request: NextRequest) {
       stderrSnippet,
     });
 
+    if (db && f07Receipt) {
+      try {
+        await db.collection("videos").doc(jobId).set(
+          {
+            status: "completed",
+            videoUrl: casUri,
+            sha256: sha256Proof,
+            f07Receipt,
+            updatedAt: new Date(),
+          },
+          { merge: true },
+        );
+      } catch {}
+    }
+
     return NextResponse.json({
       success: true,
       jobId,
@@ -528,6 +631,8 @@ export async function POST(request: NextRequest) {
       receiptId: receipt.receiptId,
       casUri,
       sha256: sha256Proof,
+      videoUrl: casUri,
+      ...(f07Receipt ? { f07Receipt } : {}),
       sampled: isSampled,
       sampleMatch,
     });

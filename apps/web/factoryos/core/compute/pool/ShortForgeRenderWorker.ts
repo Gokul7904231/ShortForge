@@ -81,6 +81,9 @@ export class ProviderBackedShortForgeWorker implements ShortForgeRenderWorker {
     if (job.requirements.gpuRequired && !capability.gpuAvailable) {
       reasons.push("gpu-required");
     }
+    if (job.requirements.chromiumRequired && capability.chromiumReady !== true) {
+      reasons.push("chromium-not-ready");
+    }
     if (
       job.requirements.minCpuCores &&
       capability.cpuCores < job.requirements.minCpuCores

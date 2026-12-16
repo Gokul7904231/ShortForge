@@ -60,7 +60,15 @@ cp "$PARENT_DIR/agent.py" /opt/instabox-agent/
 cp "$PARENT_DIR/requirements.txt" /opt/instabox-agent/
 cp -r "$SCRIPT_DIR" /opt/instabox-agent/scripts
 if [[ -d "$PARENT_DIR/packages" ]]; then
+  rm -rf /opt/instabox-agent/packages
   cp -r "$PARENT_DIR/packages" /opt/instabox-agent/
+fi
+REPO_ROOT="$(cd "$PARENT_DIR/../.." && pwd)"
+if [[ -f "$REPO_ROOT/assets/branding/shortforge-watermark.png" ]]; then
+  mkdir -p /opt/instabox-agent/assets/branding
+  cp "$REPO_ROOT/assets/branding/shortforge-watermark.png" /opt/instabox-agent/assets/branding/shortforge-watermark.png
+  chown root:instabox /opt/instabox-agent/assets/branding/shortforge-watermark.png
+  chmod 644 /opt/instabox-agent/assets/branding/shortforge-watermark.png
 fi
 
 if [[ ! -d /opt/instabox-agent/venv ]]; then
@@ -72,6 +80,13 @@ fi
 if [[ -d /opt/instabox-agent/packages/factoryos-render ]]; then
   /opt/instabox-agent/venv/bin/pip install -e /opt/instabox-agent/packages/factoryos-render
 fi
+
+export PLAYWRIGHT_BROWSERS_PATH=/opt/instabox-agent/ms-playwright
+mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
+/opt/instabox-agent/venv/bin/playwright install chromium
+/opt/instabox-agent/venv/bin/playwright install-deps chromium
+chown -R root:instabox /opt/instabox-agent/ms-playwright
+chmod -R a+rX /opt/instabox-agent/ms-playwright
 
 echo "=== [4/5] Configuring Node Environment (Idempotent Secret Preservation) ==="
 if [[ ! -f /etc/instabox/worker.env ]]; then

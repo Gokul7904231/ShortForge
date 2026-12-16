@@ -271,9 +271,22 @@ export async function POST(req: Request) {
 
     // Resolve and compile the Content Engine configuration before content
     // generation. The compiled ProductionSpec becomes the mission snapshot.
+    const PUBLIC_V1_ENGINES = new Set(["quiz", "facts", "history"]);
     const engineId =
       parsed.data.engineId ||
       (parsed.data.contentType === "QUIZ_SHORTS" ? "quiz" : "facts");
+    const normalizedEngineId = engineId.trim().toLowerCase();
+    const experimentalEnabled = process.env.SHORTFORGE_ENABLE_EXPERIMENTAL_ENGINES === "true";
+    if (!PUBLIC_V1_ENGINES.has(normalizedEngineId) && !isAdminRole && !experimentalEnabled) {
+      return NextResponse.json(
+        {
+          error: `Content engine "${engineId}" is gated behind ADMIN / EXPERIMENTAL access. Public v1 supports: quiz, facts, history.`,
+          code: "ENGINE_EXPERIMENTAL_GATED",
+          traceId,
+        },
+        { status: 403 },
+      );
+    }
     const engineDef = await EngineRegistry.getEngine(engineId);
 
     if (!engineDef) {

@@ -175,6 +175,36 @@ def compute_sha256(file_path: Path) -> str:
     return sha.hexdigest()
 
 
+_CHROMIUM_READY_CACHE: Optional[bool] = None
+
+
+def check_chromium_ready() -> bool:
+    """Detect whether Playwright Chromium is installed and usable in this environment."""
+    global _CHROMIUM_READY_CACHE
+    if _CHROMIUM_READY_CACHE is not None:
+        return _CHROMIUM_READY_CACHE
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            exe = Path(p.chromium.executable_path)
+            if exe.is_file():
+                _CHROMIUM_READY_CACHE = True
+                return True
+    except Exception:
+        pass
+    for candidate in (
+        Path("/usr/bin/chromium"),
+        Path("/usr/bin/chromium-browser"),
+        Path("/usr/bin/google-chrome"),
+    ):
+        if candidate.is_file():
+            _CHROMIUM_READY_CACHE = True
+            return True
+    _CHROMIUM_READY_CACHE = False
+    return False
+
+
 def get_system_metrics() -> Optional[Dict[str, Any]]:
     """Collect genuine hardware telemetry without hardcoded fallback values."""
     if not psutil:
@@ -203,6 +233,7 @@ def get_system_metrics() -> Optional[Dict[str, Any]]:
             "loadAverage1m": load_avg,
             "operatingSystem": operating_system,
             "activeJobs": 1 if ACTIVE_JOB_RUNNING else 0,
+            "chromium_ready": check_chromium_ready(),
         }
     except Exception as e:
         log("Telemetry", f"Failed to sample hardware metrics: {e}")
@@ -623,6 +654,20 @@ def resolve_render_intent(manifest: Dict[str, Any], output_path: Path, workspace
     output_cfg["fps"] = output_cfg.get("fps", 30)
     raw_intent["output"] = output_cfg
 
+    meta = raw_intent.get("metadata") if isinstance(raw_intent.get("metadata"), dict) else {}
+    for key in ("backend", "template_id", "brand_logo_path"):
+        if key not in meta and manifest.get(key):
+            meta[key] = manifest[key]
+    logo_val = meta.get("brand_logo_path")
+    if isinstance(logo_val, str) and logo_val.strip():
+        logo_p = Path(logo_val.strip())
+        if not logo_p.is_absolute() and not logo_p.is_file():
+            bundled_logo = AGENT_DIR / logo_p
+            if bundled_logo.is_file():
+                meta["brand_logo_path"] = str(bundled_logo.resolve())
+    if meta:
+        raw_intent["metadata"] = meta
+
     # Resolve and download remote assets safely, and ensure valid audio/visual tracks
     scenes = raw_intent.get("scenes", [])
     for s_idx, scene in enumerate(scenes):
@@ -681,7 +726,15 @@ def resolve_render_intent(manifest: Dict[str, Any], output_path: Path, workspace
                 "is_narration": True,
             }
 
-        # 2. Visual assets / shots
+        # 2. Visual assets / background photographs / shots
+        bg = scene.get("background")
+        if isinstance(bg, dict):
+            bg_val = bg.get("value")
+            if bg_val and (str(bg_val).startswith("http://") or str(bg_val).startswith("https://")):
+                local_bg = workspace / f"bg_scene_{s_idx}_{Path(urllib.parse.urlparse(str(bg_val)).path).name or 'bg.jpg'}"
+                download_asset_safe(str(bg_val), local_bg)
+                bg["value"] = str(local_bg)
+
         shots = scene.get("shots", [])
         if not shots:
             scene["shots"] = [
@@ -701,12 +754,15 @@ def resolve_render_intent(manifest: Dict[str, Any], output_path: Path, workspace
         else:
             for sh_idx, shot in enumerate(shots):
                 props = shot.get("props", {})
-                src = props.get("source") or props.get("image_path")
-                if src and (str(src).startswith("http://") or str(src).startswith("https://")):
-                    local_asset = workspace / f"asset_{s_idx}_{sh_idx}_{Path(src).name}"
-                    download_asset_safe(src, local_asset)
-                    props["source"] = str(local_asset)
-                    props["image_path"] = str(local_asset)
+                for prop_key in ("source", "image_path", "background_image", "bg_image"):
+                    src = props.get(prop_key)
+                    if src and (str(src).startswith("http://") or str(src).startswith("https://")):
+                        local_asset = workspace / f"asset_{s_idx}_{sh_idx}_{Path(urllib.parse.urlparse(str(src)).path).name or 'asset.jpg'}"
+                        download_asset_safe(str(src), local_asset)
+                        props[prop_key] = str(local_asset)
+                        if prop_key in ("source", "image_path"):
+                            props["source"] = str(local_asset)
+                            props["image_path"] = str(local_asset)
 
     return RenderIntent.from_dict(raw_intent)
 

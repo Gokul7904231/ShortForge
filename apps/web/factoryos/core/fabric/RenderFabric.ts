@@ -137,6 +137,28 @@ export interface RenderFabricExecutionOptions {
   readonly treasury?: RenderTreasuryContext;
 }
 
+export const CANONICAL_V2_TEMPLATE_MAP: Record<string, string> = {
+  quiz: "quiz.universal.cinematic.v2",
+  quiz_shorts: "quiz.universal.cinematic.v2",
+  facts: "facts.editorial.v2",
+  history: "history.editorial.v2",
+};
+
+export const CANONICAL_BRAND_LOGO_PATH = "assets/branding/shortforge-watermark.png";
+
+export function resolveCanonicalV2Template(
+  compositionTypeOrEngine: string,
+): { templateId: string; backend: "html_chromium"; brandLogoPath: string } | undefined {
+  const key = String(compositionTypeOrEngine || "").trim().toLowerCase();
+  const templateId = CANONICAL_V2_TEMPLATE_MAP[key];
+  if (!templateId) return undefined;
+  return {
+    templateId,
+    backend: "html_chromium",
+    brandLogoPath: CANONICAL_BRAND_LOGO_PATH,
+  };
+}
+
 export class RenderFabric {
   private readonly compilers = new Map<string, IRenderCompiler>();
   private readonly computeGateway: ComputeGateway;
@@ -245,6 +267,7 @@ export class RenderFabric {
           : undefined
       );
 
+    const v2Routing = resolveCanonicalV2Template(intent.compositionType);
     const computeJob: ComputeJob = {
       jobId: intent.jobId,
       factoryExecutionId: `factory_render_${intent.intentId}`,
@@ -254,6 +277,13 @@ export class RenderFabric {
         renderIntent: intent,
         localRenderIntent,
         compilerPlan: compilation.commandOrPayload,
+        ...(v2Routing
+          ? {
+              backend: v2Routing.backend,
+              template_id: v2Routing.templateId,
+              brand_logo_path: v2Routing.brandLogoPath,
+            }
+          : {}),
       },
       inputArtifacts: {
         bundleId: `bundle_${intent.intentId}`,
@@ -266,6 +296,7 @@ export class RenderFabric {
         estimatedDurationSeconds: intent.durationSeconds,
         networkAccessRequired: false,
         diskSpaceMb: 1024,
+        ...(v2Routing ? { chromiumRequired: true } : {}),
       },
       priority: "HIGH",
       timeoutMs: Math.max(60000, Math.ceil(intent.durationSeconds * 5000)),
@@ -489,9 +520,10 @@ export class RenderFabric {
       assets: [],
     }));
 
+    const v2Routing = resolveCanonicalV2Template(intent.compositionType);
     const scenes: LocalRenderIntent["scenes"] = [{
       scene_id: `scene_${intent.intentId}`,
-      template_id: `render.${intent.compositionType.toLowerCase()}.v2`,
+      template_id: v2Routing ? v2Routing.templateId : `render.${intent.compositionType.toLowerCase()}.v2`,
       narration_text: captionText || intent.compositionType,
       duration_seconds: intent.durationSeconds,
       captions: intent.tracks.captions.map((cue) => ({
@@ -543,6 +575,13 @@ export class RenderFabric {
       metadata: {
         intentId: intent.intentId,
         compositionType: intent.compositionType,
+        ...(v2Routing
+          ? {
+              backend: v2Routing.backend,
+              template_id: v2Routing.templateId,
+              brand_logo_path: v2Routing.brandLogoPath,
+            }
+          : {}),
         captions: intent.tracks.captions,
         audioTracks,
         sourceComposition: intent.sourceCompositionCanonicalJson

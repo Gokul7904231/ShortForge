@@ -59,6 +59,7 @@ export interface ProviderCapability {
   maxConcurrency: number;
   maxJobDurationSeconds: number;
   isCredentialConfigured: boolean;
+  chromiumReady?: boolean;
 }
 
 export interface ProviderConfigValidationResult {
@@ -76,6 +77,7 @@ export interface ComputeRequirements {
   estimatedDurationSeconds?: number;
   networkAccessRequired?: boolean;
   diskSpaceMb?: number;
+  chromiumRequired?: boolean;
   workloadType: ComputeWorkloadType;
 }
 

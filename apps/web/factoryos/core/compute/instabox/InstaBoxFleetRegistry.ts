@@ -462,6 +462,7 @@ export class InstaBoxFleetRegistry {
       maxConcurrency: 1, // Conservative initial render concurrency
       maxJobDurationSeconds: 1800,
       isCredentialConfigured: this.isCredentialConfigured(nodeId),
+      chromiumReady: m?.chromium_ready === true,
     };
   }
 
