@@ -373,6 +373,7 @@ export async function POST(req: Request) {
 
     const isQuizContent =
       parsed.data.contentType === "QUIZ_SHORTS" ||
+      parsed.data.contentEngine === "quiz" ||
       parsed.data.engineId === "quiz" ||
       parsed.data.style === "quiz" ||
       parsed.data.formatFamily === "quiz" ||
