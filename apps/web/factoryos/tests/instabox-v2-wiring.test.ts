@@ -467,4 +467,108 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
     expect(scope.topic).toBe("Solar System");
     expect(scope.scenes[0].imageUrl).toBe("https://upload.wikimedia.org/wikipedia/commons/e/e2/Jupiter.jpg");
   });
+
+  it("IntelligentRouter routes SCRIPT via OmniRoute when OMNIROUTE_BASE_URL and OMNIROUTE_API_KEY are set", async () => {
+    const prevBase = process.env.OMNIROUTE_BASE_URL;
+    const prevKey = process.env.OMNIROUTE_API_KEY;
+    const prevModel = process.env.OMNIROUTE_MODEL;
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "{\"ok\":true,\"beats\":[1,2,3,4]}" } }],
+          usage: { total_tokens: 42 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchMock as any;
+    try {
+      process.env.OMNIROUTE_BASE_URL = "http://127.0.0.1:20128/v1";
+      process.env.OMNIROUTE_API_KEY = "sk-sf-unit-test-only";
+      process.env.OMNIROUTE_MODEL = "cc-fast";
+
+      const { IntelligentRouter } = await import("@/ai/intelligent-router");
+      const content = await IntelligentRouter.routeExecute(
+        { capability: "SCRIPT" },
+        { prompt: "Return JSON" },
+      );
+
+      expect(typeof content).toBe("string");
+      expect(content).toContain("\"ok\":true");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0][0])).toBe("http://127.0.0.1:20128/v1/chat/completions");
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevBase === undefined) delete process.env.OMNIROUTE_BASE_URL;
+      else process.env.OMNIROUTE_BASE_URL = prevBase;
+      if (prevKey === undefined) delete process.env.OMNIROUTE_API_KEY;
+      else process.env.OMNIROUTE_API_KEY = prevKey;
+      if (prevModel === undefined) delete process.env.OMNIROUTE_MODEL;
+      else process.env.OMNIROUTE_MODEL = prevModel;
+    }
+  });
+
+  it("F03 selectRelevantImageCandidate rejects off-topic Pepsi boat photo and selects 4 distinct relevant URLs", async () => {
+    const { selectRelevantImageCandidate } = await import("@/factoryos/core/overseer/v2-content-helpers");
+    const used = new Set<string>();
+    const candidates = [
+      {
+        url: "https://example.com/pepsi_boat_lamp.jpg",
+        title: "Man on Pepsi boat with lamp",
+        description: "Vintage boat harbor sign",
+      },
+      {
+        url: "https://example.com/jellyfish_glow_1.jpg",
+        title: "Bioluminescent jellyfish deep sea",
+        description: "Glowing jellyfish in dark ocean",
+      },
+      {
+        url: "https://example.com/jellyfish_glow_2.jpg",
+        title: "Deep sea jellyfish tentacle",
+        description: "Bioluminescent marine life",
+      },
+      {
+        url: "https://example.com/firefly_biolum_3.jpg",
+        title: "Firefly bioluminescence forest",
+        description: "Natural bioluminescence glow",
+      },
+      {
+        url: "https://example.com/dinoflagellate_4.jpg",
+        title: "Bioluminescent ocean waves",
+        description: "Deep sea plankton glowing blue",
+      },
+    ];
+
+    const picked: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const url = selectRelevantImageCandidate(candidates, "Bioluminescence in Deep Sea Creatures", used);
+      expect(url).toBeDefined();
+      expect(url).not.toContain("pepsi_boat");
+      used.add(url!);
+      picked.push(url!);
+    }
+    expect(new Set(picked).size).toBe(4);
+  });
+
+  it("buildEditorialBeatFields emits clean non-redundant <=42 char headlines without FACT #N", async () => {
+    const { buildEditorialBeatFields } = await import("@/factoryos/core/overseer/v2-content-helpers");
+    const body =
+      "Over 76% of deep-sea animals observed below 500 meters produce their own bioluminescent light to hunt or signal.";
+    const f = buildEditorialBeatFields("facts", "Bioluminescence in Deep Sea", body, 2);
+    expect(f.stat).not.toMatch(/^FACT\s*#/i);
+    expect(f.stat).toMatch(/500 METERS|76%/);
+    expect(f.headline.length).toBeLessThanOrEqual(42);
+    expect(f.headline).not.toContain("...");
+    expect(f.headline.toLowerCase()).not.toBe(body.toLowerCase());
+
+    const fNoNum = buildEditorialBeatFields(
+      "facts",
+      "Deep Sea Creatures",
+      "Anglerfish lure prey in pitch-black abyssal waters using symbiotic bacteria.",
+      0,
+    );
+    expect(fNoNum.stat).not.toMatch(/^FACT\s*#/i);
+    expect(fNoNum.headline.length).toBeLessThanOrEqual(42);
+  });
 });

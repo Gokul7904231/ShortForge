@@ -70,10 +70,19 @@ class LLMNarrativeAdapter:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
     ) -> None:
-        self.provider = provider or settings.DEFAULT_LLM_PROVIDER
-        self.model = model or settings.DEFAULT_LLM_MODEL
-        self.api_key = api_key or os.getenv("FLOOR02_LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")
-        self.base_url = base_url or settings.DEFAULT_LLM_BASE_URL
+        omni_base = (os.getenv("OMNIROUTE_BASE_URL") or "").strip()
+        omni_key = (os.getenv("OMNIROUTE_API_KEY") or "").strip()
+        omni_model = (os.getenv("OMNIROUTE_MODEL") or "").strip()
+        if not api_key and not base_url and omni_base and omni_key:
+            self.provider = "openai_compatible"
+            self.model = model or omni_model or settings.DEFAULT_LLM_MODEL
+            self.api_key = omni_key
+            self.base_url = omni_base
+        else:
+            self.provider = provider or settings.DEFAULT_LLM_PROVIDER
+            self.model = model or settings.DEFAULT_LLM_MODEL
+            self.api_key = api_key or os.getenv("FLOOR02_LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")
+            self.base_url = base_url or settings.DEFAULT_LLM_BASE_URL
 
     def is_available(self) -> bool:
         return bool(self.api_key and self.api_key.strip())

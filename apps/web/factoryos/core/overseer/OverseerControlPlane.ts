@@ -42,6 +42,11 @@ import type {
 } from "../treasury/TreasuryEconomicIntelligence";
 import { projectTreasuryEconomicAdvice } from "../treasury/TreasuryEconomicAdvice";
 import { computeTreasuryExecutionScopeDigest } from "../treasury/TreasuryScope";
+import {
+  buildEditorialBeatFields,
+  selectRelevantImageCandidate,
+  type ImageCandidateMeta,
+} from "./v2-content-helpers";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
 import type { MemoryLifecycleService } from "../intelligence/memory/MemoryLifecycleService";
@@ -1374,8 +1379,11 @@ export class OverseerControlPlane {
           return words.slice(0, 4).join(" ") || String(scope.topic || "science space").slice(0, 40);
         };
 
-        const searchWikimedia = async (q: string): Promise<string[]> => {
-          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=10&prop=imageinfo&iiprop=url&iiurlwidth=1280`;
+        const stripHtml = (s: unknown): string =>
+          String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+        const searchWikimedia = async (q: string): Promise<ImageCandidateMeta[]> => {
+          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=15&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`;
           const res = await fetch(url, {
             headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
             signal: AbortSignal.timeout(8000),
@@ -1383,41 +1391,67 @@ export class OverseerControlPlane {
           if (!res.ok) return [];
           const data: any = await res.json();
           const pages = data?.query?.pages || {};
-          return Object.values(pages)
-            .map((p: any) => p?.imageinfo?.[0]?.thumburl || p?.imageinfo?.[0]?.url)
-            .filter(isValidHttpsImage);
+          const out: ImageCandidateMeta[] = [];
+          for (const p of Object.values(pages) as any[]) {
+            const imgUrl = p?.imageinfo?.[0]?.thumburl || p?.imageinfo?.[0]?.url;
+            if (!isValidHttpsImage(imgUrl)) continue;
+            const meta = p?.imageinfo?.[0]?.extmetadata || {};
+            out.push({
+              url: imgUrl,
+              title: String(p?.title || ""),
+              description: stripHtml(meta?.ImageDescription?.value || meta?.ObjectName?.value || ""),
+            });
+          }
+          return out;
         };
 
-        const searchOpenverse = async (q: string): Promise<string[]> => {
-          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=10`;
+        const searchOpenverse = async (q: string): Promise<ImageCandidateMeta[]> => {
+          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=15&category=photograph`;
           const res = await fetch(url, {
             headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
             signal: AbortSignal.timeout(8000),
           });
           if (!res.ok) return [];
           const data: any = await res.json();
-          return (data?.results || [])
-            .map((r: any) => r?.url)
-            .filter(isValidHttpsImage);
+          const out: ImageCandidateMeta[] = [];
+          for (const r of (data?.results || []) as any[]) {
+            if (!isValidHttpsImage(r?.url)) continue;
+            const tags = Array.isArray(r?.tags)
+              ? r.tags.map((t: any) => (typeof t === "string" ? t : String(t?.name || ""))).filter(Boolean)
+              : [];
+            out.push({
+              url: r.url,
+              title: String(r?.title || ""),
+              tags,
+              description: stripHtml(r?.description || r?.alt_text || ""),
+            });
+          }
+          return out;
         };
 
         const resolvedScenes: any[] = [];
+        const topicText = `${String(scope.topic || "")} ${String(scope.mode || "")}`.trim();
         for (const req of visualRequirements) {
           const kwQuery = cleanSearchKeywords(String(req.prompt_text || ""));
           const topicKw = cleanSearchKeywords(String(scope.topic || ""));
-          const queryCandidates = Array.from(new Set([kwQuery, topicKw, "planet earth space"].filter(Boolean)));
+          const anchoredQuery = topicKw && kwQuery && !kwQuery.includes(topicKw) ? `${topicKw} ${kwQuery}` : kwQuery;
+          const queryCandidates = Array.from(
+            new Set([anchoredQuery, topicKw, kwQuery, "science nature space"].filter(Boolean)),
+          );
           let chosenUrl: string | undefined;
+          const sceneRelevanceText = `${topicText} ${String(req.prompt_text || "")}`.trim();
           for (const q of queryCandidates) {
+            const batch: ImageCandidateMeta[] = [];
             for (const searchFn of [searchOpenverse, searchWikimedia]) {
-              const urls = await searchFn(q).catch(() => []);
-              const match = urls.find((u) => !usedUrls.has(u)) || urls[0];
-              if (match) {
-                chosenUrl = match;
-                usedUrls.add(chosenUrl);
-                break;
-              }
+              const items = await searchFn(q).catch(() => [] as ImageCandidateMeta[]);
+              batch.push(...items);
             }
-            if (chosenUrl) break;
+            const match = selectRelevantImageCandidate(batch, sceneRelevanceText, usedUrls);
+            if (match) {
+              chosenUrl = match;
+              usedUrls.add(chosenUrl);
+              break;
+            }
           }
           if (!chosenUrl) {
             throw new Error(
@@ -1653,12 +1687,13 @@ export class OverseerControlPlane {
           const f02Beats = Array.isArray(scope.f02Handoff?.beats) ? scope.f02Handoff.beats : [];
           for (let bi = 0; bi < 4; bi++) {
             const body = beatTexts[bi];
-            const yearMatch = body.match(/\b(1[0-9]{3}|20[0-2][0-9])\b/);
-            const numMatch = body.match(/\b(\d+(?:\.\d+)?%|\d+(?:,\d{3})+|\d+\s?(?:million|billion|years|km|hours|days))\b/i);
-            const rawHead =
-              f02Beats[bi]?.purpose ||
-              body.split(/[,.:;]/)[0] ||
-              `${scope.topic} — Part ${bi + 1}`;
+            const fields = buildEditorialBeatFields(
+              modeF04 === "history" ? "history" : "facts",
+              String(scope.topic || ""),
+              body,
+              bi,
+              f02Beats[bi]?.purpose,
+            );
             const bImg = resolvedVisuals[(bi + 1) % resolvedVisuals.length].imageUrl;
             structuredBeats.push({
               sceneId: `${modeF04}_beat_${bi + 1}`,
@@ -1670,10 +1705,10 @@ export class OverseerControlPlane {
                 beat_index: bi + 1,
                 total_beats: 4,
                 category: modeF04 === "history" ? "HISTORY" : "SCIENCE",
-                year: modeF04 === "history" ? (yearMatch ? yearMatch[1] : `CHAPTER ${bi + 1}`) : "",
-                era: modeF04 === "history" ? (cleanStr(scope.topic || "ARCHIVE", 28)) : "",
-                metric: modeF04 === "facts" ? (numMatch ? numMatch[1] : `FACT #${bi + 1}`) : "",
-                headline: cleanStr(rawHead, 58),
+                year: fields.year,
+                era: fields.era,
+                metric: fields.stat,
+                headline: fields.headline,
                 body,
                 source: modeF04 === "history" ? "NASA & Historical Archives" : "Peer-Reviewed Science Archive",
               },
