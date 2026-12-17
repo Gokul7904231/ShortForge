@@ -99,3 +99,4 @@ def test_render_intent_with_nested_scene_intent_serializes_to_json(tmp_path):
     reloaded = RenderIntent.from_dict(json.loads(dumped))
     assert len(reloaded.scenes) == 1
     assert reloaded.scenes[0].scene_id == "scene_01"
+    assert "cache_dir=" not in AGENT_PATH.read_text(encoding="utf-8")

@@ -836,8 +836,9 @@ def execute_render_job(job_claim: Dict[str, Any]):
             "from factoryos_render.contracts.render_intent import RenderIntent; "
             "from factoryos_render.api import render as fo_render; "
             "intent_data = json.load(open(sys.argv[1], 'r', encoding='utf-8')); "
-            "receipt = fo_render(RenderIntent.from_dict(intent_data), ffmpeg_path='ffmpeg', cache_dir=sys.argv[2]); "
-            "json.dump({'total_frames': getattr(receipt, 'total_frames', 0), 'renderer_version': getattr(receipt, 'renderer_version', 'unknown')}, open(sys.argv[3], 'w', encoding='utf-8'))"
+            "backend = (intent_data.get('metadata') or {}).get('backend'); "
+            "receipt = fo_render(RenderIntent.from_dict(intent_data), ffmpeg_path='ffmpeg', backend=backend); "
+            "json.dump({'total_frames': getattr(receipt, 'total_frames', 0), 'renderer_version': getattr(receipt, 'renderer_version', 'unknown')}, open(sys.argv[2], 'w', encoding='utf-8'))"
         )
         popen_kwargs: Dict[str, Any] = {
             "env": child_env,
@@ -851,7 +852,7 @@ def execute_render_job(job_claim: Dict[str, Any]):
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
         proc = subprocess.Popen(
-            [sys.executable, "-c", runner_code, str(intent_json_path), job_cache_dir, str(receipt_json_path)],
+            [sys.executable, "-c", runner_code, str(intent_json_path), str(receipt_json_path)],
             **popen_kwargs,
         )
 
