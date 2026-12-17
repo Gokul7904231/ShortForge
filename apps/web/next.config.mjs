@@ -37,6 +37,7 @@ const nextConfig = {
     '@resvg/resvg-js',
   ],
   experimental: {
+    middlewareClientMaxBodySize: '100mb',
     optimizePackageImports: [
       'lucide-react',
       'framer-motion',
