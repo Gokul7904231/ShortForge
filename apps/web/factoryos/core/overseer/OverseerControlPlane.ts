@@ -1319,14 +1319,59 @@ export class OverseerControlPlane {
         }
         const canonicalF03 = f03.handoffPayload;
         const visualRequirements = Array.isArray(canonicalF03.visual_asset_requirements) ? canonicalF03.visual_asset_requirements : [];
+        const { WikimediaProvider, OpenverseProvider } = await import("../../../lib/visual-assets/ProviderFramework");
+        const wikiProvider = new WikimediaProvider();
+        const openverseProvider = new OpenverseProvider();
+        const usedUrls = new Set<string>();
+        const isValidHttpsImage = (u: unknown): u is string =>
+          typeof u === "string" &&
+          u.startsWith("https://") &&
+          /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u);
+
+        const resolvedScenes: any[] = [];
+        for (const req of visualRequirements) {
+          const query = String(req.prompt_text || scope.topic || "science nature space").slice(0, 100);
+          let chosenUrl: string | undefined;
+          for (const provider of [wikiProvider, openverseProvider]) {
+            const candidates = await provider.search(query, 8).catch(() => []);
+            const match =
+              candidates.find((c: any) => isValidHttpsImage(c.originalUrl) && !usedUrls.has(c.originalUrl)) ||
+              candidates.find((c: any) => isValidHttpsImage(c.originalUrl));
+            if (match?.originalUrl) {
+              chosenUrl = match.originalUrl;
+              usedUrls.add(chosenUrl);
+              break;
+            }
+          }
+          if (!chosenUrl && scope.topic && query !== scope.topic) {
+            const fallbackCandidates = await wikiProvider.search(String(scope.topic).slice(0, 80), 8).catch(() => []);
+            const match =
+              fallbackCandidates.find((c: any) => isValidHttpsImage(c.originalUrl) && !usedUrls.has(c.originalUrl)) ||
+              fallbackCandidates.find((c: any) => isValidHttpsImage(c.originalUrl));
+            if (match?.originalUrl) {
+              chosenUrl = match.originalUrl;
+              usedUrls.add(chosenUrl);
+            }
+          }
+          if (!chosenUrl) {
+            throw new Error(
+              `[Overseer Floor03] No reachable https:// photographic image resolved for scene '${req.scene_id}' (query='${query}').`,
+            );
+          }
+          resolvedScenes.push({
+            sceneId: req.scene_id,
+            text: f02Handoff.scenes?.find((scene: any) => scene.scene_id === req.scene_id)?.narration_text || "",
+            durationSeconds: req.target_duration_seconds,
+            imagePrompt: req.prompt_text,
+            assetId: req.asset_id,
+            imageUrl: chosenUrl,
+          });
+        }
+
         scope.f03Handoff = canonicalF03; sharedScope.f03Handoff = canonicalF03;
         scope.f03ExecutionReport = f03.executionReport; sharedScope.f03ExecutionReport = f03.executionReport;
         scope.assetPlanIR = canonicalF03.asset_plan_ir; sharedScope.assetPlanIR = canonicalF03.asset_plan_ir;
-        scope.scenes = visualRequirements.map((req: any) => ({
-          sceneId: req.scene_id,
-          text: f02Handoff.scenes?.find((scene: any) => scene.scene_id === req.scene_id)?.narration_text || "",
-          durationSeconds: req.target_duration_seconds, imagePrompt: req.prompt_text, assetId: req.asset_id,
-        }));
+        scope.scenes = resolvedScenes;
         sharedScope.scenes = scope.scenes;
         const assetPayload = { floor03Handoff: canonicalF03, assetPlanIR: canonicalF03.asset_plan_ir, assetManifest: canonicalF03.manifest, scenes: scope.scenes };
         scope.assetPayload = assetPayload; sharedScope.assetPayload = assetPayload;
@@ -1510,23 +1555,40 @@ export class OverseerControlPlane {
             "[Overseer Floor05] Treasury-gated timeline requires Overseer command identity",
           );
         }
+        const engineHint = String(
+          scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
+        ).toLowerCase();
+        const resolvedCompositionType =
+          engineHint.includes("quiz")
+            ? "QUIZ_SHORTS"
+            : engineHint.includes("history")
+              ? "HISTORY_SHORTS"
+              : "FACTS_SHORTS";
+
         const renderIntent: RenderIntent = {
           intentId: `intent_${randomUUID().substring(0, 8)}`,
           jobId: targetJobId,
           missionId: missionId || "direct",
-          compositionType: scope.contentType === "QUIZ_SHORTS" ? "QUIZ_SHORTS" : "FACTS_SHORTS",
+          compositionType: resolvedCompositionType as any,
           durationSeconds,
           fps: 30,
           resolution: { width: 1080, height: 1920 },
           tracks: {
-            visualAssets: (scope.scenes || []).map((s: any, idx: number) => ({
-              id: `asset_${idx}`,
-              type: "IMAGE" as const,
-              src: s.imageUrl || `/api/images/${targetJobId}_${idx}.jpg`,
-              startSeconds: idx * 5,
-              durationSeconds: 5,
-              zIndex: 1,
-            })),
+            visualAssets: (scope.scenes || []).map((s: any, idx: number) => {
+              if (!s.imageUrl || !String(s.imageUrl).startsWith("https://")) {
+                throw new Error(
+                  `[Overseer Floor05] Scene ${idx} missing reachable https:// imageUrl (got '${s.imageUrl || ""}').`,
+                );
+              }
+              return {
+                id: `asset_${idx}`,
+                type: "IMAGE" as const,
+                src: s.imageUrl,
+                startSeconds: idx * 5,
+                durationSeconds: 5,
+                zIndex: 1,
+              };
+            }),
             audioTracks: [{
               id: "track_voice_0",
               type: "VOICE" as const,

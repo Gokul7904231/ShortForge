@@ -142,10 +142,27 @@ class LLMNarrativeAdapter:
                 waited += wait
         raise ProviderRateLimited("PROVIDER_RATE_LIMITED: retry budget exhausted")
 
-    def _generate_json_model(self, prompt: str, system: str) -> Dict[str, Any]:
-        if not self.is_available():
-            raise RuntimeError("Floor 02 model credentials are not configured")
+    @staticmethod
+    def _extract_json_object(raw_text: str) -> Dict[str, Any]:
+        cleaned = (raw_text or "").strip()
+        fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, re.IGNORECASE)
+        if fence_match:
+            cleaned = fence_match.group(1).strip()
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            parsed = json.loads(cleaned[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        raise json.JSONDecodeError("No JSON object found", cleaned, 0)
 
+    def _call_json_model_once(self, prompt: str, system: str) -> str:
         provider = self.provider.lower()
         if provider == "gemini":
             url = (
@@ -164,25 +181,37 @@ class LLMNarrativeAdapter:
                 },
             }
             data = self._post_json(url, payload, {})
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
-        else:
-            url = self._openai_base() + "/chat/completions"
-            payload = {
-                "model": self.model,
-                "temperature": 0.35,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-            }
-            data = self._post_json(url, payload, {"Authorization": f"Bearer {self.api_key}"})
-            text = data["choices"][0]["message"]["content"]
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        url = self._openai_base() + "/chat/completions"
+        payload = {
+            "model": self.model,
+            "temperature": 0.35,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        data = self._post_json(url, payload, {"Authorization": f"Bearer {self.api_key}"})
+        return data["choices"][0]["message"]["content"]
 
+    def _generate_json_model(self, prompt: str, system: str) -> Dict[str, Any]:
+        if not self.is_available():
+            raise RuntimeError("Floor 02 model credentials are not configured")
+
+        text = self._call_json_model_once(prompt, system)
         try:
-            return json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError("Model returned non-JSON structured output") from exc
+            return self._extract_json_object(text)
+        except json.JSONDecodeError:
+            retry_prompt = (
+                f"{prompt}\n\nCRITICAL: Return ONLY a single valid JSON object. "
+                "Do not include markdown fences, commentary, or trailing text."
+            )
+            retry_text = self._call_json_model_once(retry_prompt, system)
+            try:
+                return self._extract_json_object(retry_text)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError("Model returned non-JSON structured output") from exc
 
     def generate_candidates(
         self,

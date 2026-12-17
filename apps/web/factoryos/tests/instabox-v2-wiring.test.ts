@@ -341,4 +341,36 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
     expect(eligibleIds).not.toContain("instabox-box1");
     expect(eligibleIds).not.toContain("instabox-box9");
   });
+
+  it("populates https:// scene backgrounds on html_chromium intents and rejects missing or relative /api/images/ URLs", async () => {
+    const fabric = new RenderFabric();
+    const withHttps = makeIntent("HISTORY_SHORTS");
+    withHttps.tracks.visualAssets = [
+      {
+        id: "asset_0",
+        type: "IMAGE",
+        src: "https://upload.wikimedia.org/wikipedia/commons/9/98/Aldrin_Apollo_11_original.jpg",
+        startSeconds: 0,
+        durationSeconds: 5,
+        zIndex: 1,
+      },
+    ];
+    const normalized = fabric.normalizeLocalRenderIntent(withHttps);
+    expect(normalized.scenes[0].template_id).toBe("history.editorial.v2");
+    expect(normalized.scenes[0].background?.value).toBe(
+      "https://upload.wikimedia.org/wikipedia/commons/9/98/Aldrin_Apollo_11_original.jpg",
+    );
+    expect(normalized.scenes[0].shots[0].props?.background_image).toBe(
+      "https://upload.wikimedia.org/wikipedia/commons/9/98/Aldrin_Apollo_11_original.jpg",
+    );
+
+    const missingBg = makeIntent("QUIZ_SHORTS");
+    await expect(fabric.executeRender(missingBg)).rejects.toThrow(/missing reachable https:\/\/ background image URL/i);
+
+    const relativeBg = makeIntent("FACTS_SHORTS");
+    relativeBg.tracks.visualAssets = [
+      { id: "asset_0", type: "IMAGE", src: "/api/images/job_dead_0.jpg", startSeconds: 0, durationSeconds: 5, zIndex: 1 },
+    ];
+    await expect(fabric.executeRender(relativeBg)).rejects.toThrow(/missing reachable https:\/\/ background image URL/i);
+  });
 });

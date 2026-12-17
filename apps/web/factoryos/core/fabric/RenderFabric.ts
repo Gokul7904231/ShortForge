@@ -141,7 +141,9 @@ export const CANONICAL_V2_TEMPLATE_MAP: Record<string, string> = {
   quiz: "quiz.universal.cinematic.v2",
   quiz_shorts: "quiz.universal.cinematic.v2",
   facts: "facts.editorial.v2",
+  facts_shorts: "facts.editorial.v2",
   history: "history.editorial.v2",
+  history_shorts: "history.editorial.v2",
 };
 
 export const CANONICAL_BRAND_LOGO_PATH = "assets/branding/shortforge-watermark.png";
@@ -268,6 +270,22 @@ export class RenderFabric {
       );
 
     const v2Routing = resolveCanonicalV2Template(intent.compositionType);
+    if (v2Routing?.backend === "html_chromium") {
+      for (const scene of localRenderIntent.scenes) {
+        const bgVal = scene.background?.value;
+        const shotSrcs = (scene.shots || [])
+          .map((sh) => sh.props?.background_image || sh.props?.image_path || sh.props?.source)
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+        const candidates = [...(typeof bgVal === "string" && bgVal.trim() ? [bgVal.trim()] : []), ...shotSrcs];
+        const hasValidHttpsBg = candidates.some((u) => u.startsWith("https://") && !u.startsWith("/api/images/"));
+        if (!hasValidHttpsBg) {
+          throw new Error(
+            `[RenderFabric] html_chromium pre-dispatch guard rejected scene '${scene.scene_id}': missing reachable https:// background image URL (found: ${JSON.stringify(candidates)}).`,
+          );
+        }
+      }
+    }
+
     const computeJob: ComputeJob = {
       jobId: intent.jobId,
       factoryExecutionId: `factory_render_${intent.intentId}`,
@@ -507,6 +525,7 @@ export class RenderFabric {
       props: {
         source: asset.src,
         image_path: asset.src,
+        background_image: asset.src,
         assetType: asset.type,
         zIndex: asset.zIndex,
         transform: asset.transform,
@@ -548,7 +567,12 @@ export class RenderFabric {
             kind: intent.background.kind,
             value: intent.background.value,
           }
-        : undefined,
+        : intent.tracks.visualAssets[0]?.src
+          ? {
+              kind: "image",
+              value: intent.tracks.visualAssets[0].src,
+            }
+          : undefined,
       shots,
     }];
 

@@ -139,3 +139,11 @@ def test_body_retry_delay_beyond_budget_fails_fast(adapter, monkeypatch):
     with pytest.raises(ProviderRateLimited):
         _post(adapter)
     assert len(calls) == 1
+
+
+def test_extract_json_object_handles_fenced_and_prose_wrapped_json(adapter):
+    fenced = 'Here is the JSON:\n```json\n{"candidates": [{"title": "Ocean"}]}\n```\nHope that helps!'
+    assert adapter._extract_json_object(fenced) == {"candidates": [{"title": "Ocean"}]}
+
+    prose = 'Sure! {"candidates": [{"title": "Mars"}]} End of output.'
+    assert adapter._extract_json_object(prose) == {"candidates": [{"title": "Mars"}]}
