@@ -99,13 +99,17 @@ export async function GET(
     try {
       const { readJobManifest } = await import("@/lib/jobs-history");
       const manifest = await readJobManifest(jobId);
+      const resolvedSha = manifest?.artifactSha256 || (manifest as any)?.sha256;
       const casUri =
         manifest?.localVideoPath &&
         (manifest.localVideoPath.startsWith("s3://") || manifest.localVideoPath.startsWith("cas://"))
           ? manifest.localVideoPath
-          : manifest?.artifactSha256
-            ? `s3://${process.env.B2_BUCKET_NAME || "botkeep-storage"}/cas/${manifest.artifactSha256.substring(0, 2)}/${manifest.artifactSha256}.mp4`
-            : undefined;
+          : manifest?.videoUrl &&
+              (manifest.videoUrl.startsWith("s3://") || manifest.videoUrl.startsWith("cas://"))
+            ? manifest.videoUrl
+            : resolvedSha
+              ? `s3://${process.env.B2_BUCKET_NAME || "botkeep-storage"}/cas/${resolvedSha.substring(0, 2)}/${resolvedSha}.mp4`
+              : undefined;
       if (casUri) {
         const { S3CasDriver } = await import("@/factoryos/core/compute/cas/S3CasDriver");
         const driver = new S3CasDriver();

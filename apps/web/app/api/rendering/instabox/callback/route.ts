@@ -385,8 +385,14 @@ export async function POST(request: NextRequest) {
           await db.collection("videos").doc(jobId).set(
             {
               status: "completed",
-              videoUrl: casUri,
+              videoUrl: `/api/media/video/${jobId}`,
+              downloadUrl: `/api/media/video/${jobId}`,
+              localVideoPath: casUri,
+              casUri,
               sha256: sha256Proof,
+              artifactSha256: sha256Proof,
+              workerId,
+              attemptId: attemptId ?? null,
               f07Receipt: s3F07Receipt,
               updatedAt: new Date(),
             },
@@ -614,8 +620,14 @@ export async function POST(request: NextRequest) {
         await db.collection("videos").doc(jobId).set(
           {
             status: "completed",
-            videoUrl: casUri,
+            videoUrl: `/api/media/video/${jobId}`,
+            downloadUrl: `/api/media/video/${jobId}`,
+            localVideoPath: casUri,
+            casUri,
             sha256: sha256Proof,
+            artifactSha256: sha256Proof,
+            workerId,
+            attemptId: attemptId ?? null,
             f07Receipt,
             updatedAt: new Date(),
           },

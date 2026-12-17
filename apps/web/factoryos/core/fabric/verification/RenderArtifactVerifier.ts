@@ -659,7 +659,7 @@ export class RenderArtifactVerifier {
         "json",
         filePath,
       ],
-      { maxBuffer: 2 * 1024 * 1024, timeout: 20_000 }
+      { maxBuffer: 2 * 1024 * 1024, timeout: 60_000 }
     );
 
     return JSON.parse(stdout) as FFprobePayload;
