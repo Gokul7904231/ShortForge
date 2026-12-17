@@ -1131,11 +1131,14 @@ export class OverseerControlPlane {
           const f02 = await runtime.plan({
             requestId: executionId,
             topic: effectiveTopic,
-            targetDurationSeconds: Number(
-              upstreamStrategy?.targetDurationSeconds ||
-              upstreamStrategy?.target_duration_seconds ||
-              scope.targetDurationSeconds ||
-              60
+            targetDurationSeconds: Math.min(
+              28,
+              Number(
+                upstreamStrategy?.targetDurationSeconds ||
+                upstreamStrategy?.target_duration_seconds ||
+                scope.targetDurationSeconds ||
+                28
+              ),
             ),
             strategy: upstreamStrategy || {},
             upstreamHandoff:
