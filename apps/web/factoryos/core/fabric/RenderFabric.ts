@@ -292,6 +292,7 @@ export class RenderFabric {
       missionId: intent.missionId,
       workloadType: "RENDER",
       manifest: {
+        platform: (intent as any).platform || "youtube_shorts",
         renderIntent: intent,
         localRenderIntent,
         compilerPlan: compilation.commandOrPayload,
