@@ -20,6 +20,7 @@ import re
 import sys
 import time
 import json
+import dataclasses
 import socket
 import shutil
 import signal
@@ -816,7 +817,12 @@ def execute_render_job(job_claim: Dict[str, Any]):
         intent_json_path = workspace / "render_intent.json"
         receipt_json_path = workspace / "render_receipt.json"
         with open(intent_json_path, "w", encoding="utf-8") as f:
-            json.dump(intent.to_dict() if hasattr(intent, "to_dict") else vars(intent), f)
+            payload = (
+                intent.to_dict()
+                if hasattr(intent, "to_dict")
+                else (dataclasses.asdict(intent) if dataclasses.is_dataclass(intent) else vars(intent))
+            )
+            json.dump(payload, f, default=str)
 
         child_env = os.environ.copy()
         child_env["HOME"] = str(workspace)

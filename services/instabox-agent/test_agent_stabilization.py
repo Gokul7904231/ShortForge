@@ -56,3 +56,46 @@ def test_hard_timeout_and_killpg_wired_in_execute_render_job():
     assert "os.killpg" in src
     assert "MAX_RENDER_SECONDS" in src
     assert "lease_renewer.revoked_event.is_set()" in src
+
+
+def test_render_intent_with_nested_scene_intent_serializes_to_json(tmp_path):
+    import dataclasses
+    import json
+    from factoryos_render.contracts.render_intent import RenderIntent
+
+    manifest = {
+        "backend": "html_chromium",
+        "template_id": "quiz.universal.cinematic.v2",
+        "localRenderIntent": {
+            "project_id": "proj_serialize_test",
+            "title": "Serialize Test",
+            "output_path": str(tmp_path / "out.mp4"),
+            "scenes": [
+                {
+                    "scene_id": "scene_01",
+                    "template_id": "quiz.universal.cinematic.v2",
+                    "narration_text": "Test question",
+                    "duration_seconds": 1.0,
+                    "shots": [
+                        {
+                            "id": "shot_01",
+                            "recipe_id": "QUIZ_QUESTION",
+                            "start_seconds": 0.0,
+                            "duration_seconds": 1.0,
+                            "props": {"headline": "Test"},
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+    intent = agent.resolve_render_intent(manifest, tmp_path / "out.mp4", tmp_path)
+    payload = (
+        intent.to_dict()
+        if hasattr(intent, "to_dict")
+        else (dataclasses.asdict(intent) if dataclasses.is_dataclass(intent) else vars(intent))
+    )
+    dumped = json.dumps(payload, default=str)
+    reloaded = RenderIntent.from_dict(json.loads(dumped))
+    assert len(reloaded.scenes) == 1
+    assert reloaded.scenes[0].scene_id == "scene_01"
