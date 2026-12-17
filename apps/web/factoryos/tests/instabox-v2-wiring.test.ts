@@ -627,4 +627,95 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
     expect(routeSrc).toContain("parsed.data.engineId ||");
     expect(routeSrc).toContain("parsed.data.contentEngine ||");
   });
+
+  it("ComputeRouter admits idle healthy chromium_ready nodes (box4/box7) when box2 is BUSY", async () => {
+    const prevB4 = process.env.INSTABOX_WORKER_SECRET_BOX4;
+    const prevB7 = process.env.INSTABOX_WORKER_SECRET_BOX7;
+    process.env.INSTABOX_WORKER_SECRET_BOX4 = "unit_test_secret_box4_min_16_chars";
+    process.env.INSTABOX_WORKER_SECRET_BOX7 = "unit_test_secret_box7_min_16_chars";
+    try {
+      const { InstaBoxFleetRegistry } = await import("@/factoryos/core/compute/instabox/InstaBoxFleetRegistry");
+      const { ComputePool } = await import("@/factoryos/core/compute/pool/ComputePool");
+      const { ComputeRouter } = await import("@/factoryos/core/compute/router/ComputeRouter");
+
+      const registry = InstaBoxFleetRegistry.resetInstanceForTesting();
+      registry.recordHeartbeat({
+        workerId: "instabox-box2",
+        nodeId: "box2",
+        status: "HEALTHY",
+        metrics: {
+          cpuCores: 4, cpuUsagePercent: 85, memoryTotalMb: 7964, memoryAvailableMb: 4000,
+          diskTotalMb: 20000, diskAvailableMb: 11000, operatingSystem: "Linux", activeJobs: 1, chromium_ready: true,
+        },
+      });
+      for (const n of ["box4", "box7"] as const) {
+        registry.recordHeartbeat({
+          workerId: `instabox-${n}`,
+          nodeId: n,
+          status: "HEALTHY",
+          metrics: {
+            cpuCores: 4, cpuUsagePercent: 5, memoryTotalMb: 7964, memoryAvailableMb: 6000,
+            diskTotalMb: 20000, diskAvailableMb: 11000, operatingSystem: "Linux", activeJobs: 0, chromium_ready: true,
+          },
+        });
+      }
+
+      const pool = new ComputePool();
+      const router = new ComputeRouter({
+        allowedProviders: ["INSTABOX"],
+        preferredOrder: ["INSTABOX"],
+        allowLocalFallback: false,
+        allowCloudFallback: true,
+        preferLocalForShortVideos: false,
+        maxRemoteDispatchTimeoutMs: 60000,
+        maxCostPerJobUsd: 1.0,
+      });
+      router.bindWorkerPool(pool);
+      for (const p of registry.getAllNodeProviders()) {
+        pool.registerProvider(p, "INSTABOX");
+        router.registerProvider(p);
+      }
+
+      const busyJob: ComputeJob = {
+        jobId: "job-busy-box2",
+        factoryExecutionId: "exec-busy-box2",
+        missionId: "mis-busy-box2",
+        workloadType: "RENDER",
+        manifest: { backend: "html_chromium" },
+        inputArtifacts: { bundleId: "b0", artifacts: [], createdTimestamp: Date.now() },
+        requirements: { workloadType: "RENDER", gpuRequired: false, chromiumRequired: true },
+        priority: "HIGH",
+        timeoutMs: 60000,
+        createdAt: Date.now(),
+      };
+      registry.dispatchJobToNode("box2", busyJob).catch(() => {});
+      const claim = registry.claimJob("instabox-box2");
+      expect(claim.claimed).toBe(true);
+
+      const job: ComputeJob = {
+        jobId: "job-concurrent-pool-1",
+        factoryExecutionId: "exec-concurrent-pool-1",
+        missionId: "mis-concurrent-pool-1",
+        workloadType: "RENDER",
+        manifest: { backend: "html_chromium", template_id: "history.editorial.v2" },
+        inputArtifacts: { bundleId: "b1", artifacts: [], createdTimestamp: Date.now() },
+        requirements: { workloadType: "RENDER", gpuRequired: false, chromiumRequired: true },
+        priority: "HIGH",
+        timeoutMs: 60000,
+        createdAt: Date.now(),
+      };
+
+      const candidates = await pool.getEligibleWorkers(job);
+      const ids = candidates.map((c) => c.worker.workerId);
+      expect(ids).toContain("instabox-box4");
+      expect(ids).toContain("instabox-box7");
+      const decision = await router.planProvider(job);
+      expect(["instabox-box4", "instabox-box7"]).toContain(decision.selectedProvider.id);
+    } finally {
+      if (prevB4 === undefined) delete process.env.INSTABOX_WORKER_SECRET_BOX4;
+      else process.env.INSTABOX_WORKER_SECRET_BOX4 = prevB4;
+      if (prevB7 === undefined) delete process.env.INSTABOX_WORKER_SECRET_BOX7;
+      else process.env.INSTABOX_WORKER_SECRET_BOX7 = prevB7;
+    }
+  });
 });
