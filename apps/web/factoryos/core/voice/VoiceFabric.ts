@@ -1529,11 +1529,12 @@ export class VoiceFabric {
     }
 
     const envPrimary = (process.env.VOICE_PRIMARY_PROVIDER || "").trim().toUpperCase();
-    const defaultPrimary = envPrimary || "EDGE";
+    const hasKokoroUrl = Boolean(process.env.KOKORO_TTS_URL?.trim());
+    const defaultPrimary = envPrimary || (hasKokoroUrl ? "KOKORO" : "EDGE");
     const preferredId = profile?.preferredEngine || defaultPrimary;
-    const primaryEngine = this.engines.get(preferredId);
     const isDefaultAudibleChain = preferredId === "GEMINI" || preferredId === "EDGE" || preferredId === "KOKORO";
 
+    const primaryEngine = this.engines.get(preferredId);
     let primaryFailure: Error | null = null;
     let primaryAttemptedLive = false;
     if (primaryEngine && primaryEngine.id !== "SILENT_WAV_FALLBACK") {
@@ -1577,7 +1578,8 @@ export class VoiceFabric {
     // When a live provider in the chain hits 429 / 5xx / timeout / unreachable,
     // immediately fail over to the next configured live audible provider.
     if (primaryAttemptedLive || isDefaultAudibleChain) {
-      const failoverOrder = ["EDGE", "KOKORO", "GEMINI"].filter((id) => id !== preferredId);
+      const baseChain = hasKokoroUrl ? ["KOKORO", "EDGE", "GEMINI"] : ["EDGE", "KOKORO", "GEMINI"];
+      const failoverOrder = baseChain.filter((id) => id !== preferredId);
       for (const candidateId of failoverOrder) {
         const candidate = this.engines.get(candidateId);
         if (!candidate || !(await candidate.isAvailable())) continue;

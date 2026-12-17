@@ -147,3 +147,10 @@ def test_extract_json_object_handles_fenced_and_prose_wrapped_json(adapter):
 
     prose = 'Sure! {"candidates": [{"title": "Mars"}]} End of output.'
     assert adapter._extract_json_object(prose) == {"candidates": [{"title": "Mars"}]}
+
+    unquoted = '{ title: "Cosmic Facts", logline: "Four verified wonders", scenes: [], }'
+    assert adapter._extract_json_object(unquoted) == {
+        "title": "Cosmic Facts",
+        "logline": "Four verified wonders",
+        "scenes": [],
+    }

@@ -159,9 +159,17 @@ class LLMNarrativeAdapter:
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start != -1 and end > start:
-            parsed = json.loads(cleaned[start : end + 1])
-            if isinstance(parsed, dict):
-                return parsed
+            candidate = cleaned[start : end + 1]
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                repaired = re.sub(r",\s*([}\]])", r"\1", candidate)
+                repaired = re.sub(r'([{\[,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)', r'\1"\2"\3', repaired)
+                parsed = json.loads(repaired)
+                if isinstance(parsed, dict):
+                    return parsed
         raise json.JSONDecodeError("No JSON object found", cleaned, 0)
 
     def _call_json_model_once(self, prompt: str, system: str, temperature: float = 0.35) -> str:
