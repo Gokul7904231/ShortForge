@@ -572,6 +572,15 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
     expect(fNoNum.headline.length).toBeLessThanOrEqual(42);
     expect(fNoNum.headline).not.toBe("Animals use hunt hide");
     expect(fNoNum.headline.toLowerCase()).toContain("to");
+
+    const fDash = buildEditorialBeatFields(
+      "facts",
+      "Deep Ocean Bioluminescence",
+      "Light isn't just for seeing—it's the ultimate invisible cloak.",
+      3,
+    );
+    expect(fDash.headline).toBe("Light isn't just for seeing");
+    expect(fDash.headline).not.toMatch(/[—–-]it's$/i);
   });
 
   it("F03 ranker rejects newspaper scans and exhibit people photos", async () => {

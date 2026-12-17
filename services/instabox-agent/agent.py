@@ -556,6 +556,14 @@ def send_callback_with_retry(
                     log("Callback", f"Callback acknowledged on attempt {attempt}: status={data.get('status')}")
                     return True
                 log("Callback", f"Callback rejected by control plane on attempt {attempt}: {data}")
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                log(
+                    "Callback",
+                    f"idempotent_already_settled: HTTP 409 on attempt {attempt} for job {job_id} (control plane already settled)",
+                )
+                return True
+            log("Callback", f"Callback delivery attempt {attempt}/{max_retries} failed: {e}")
         except Exception as e:
             log("Callback", f"Callback delivery attempt {attempt}/{max_retries} failed: {e}")
 

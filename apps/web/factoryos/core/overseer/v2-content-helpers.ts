@@ -124,15 +124,22 @@ export function selectRelevantImageCandidate(
   return undefined;
 }
 
+const DANGLING_END_RE =
+  /(?:\s+(?:the|a|an|and|or|to|of|in|on|at|for|with|is|as|by|from|it's|that's|they're|we're|you're|—|–|-))+$/i;
+
 export function trimWordsCleanly(text: string, maxChars = 42): string {
   const clean = String(text || "").replace(/\s+/g, " ").trim();
-  if (clean.length <= maxChars) return clean;
+  if (clean.length <= maxChars) {
+    return clean.replace(/[,:;.\-—–]+$/, "").trim();
+  }
   const sliced = clean.slice(0, maxChars);
   const lastSpace = sliced.lastIndexOf(" ");
-  if (lastSpace >= 12) {
-    return sliced.slice(0, lastSpace).replace(/[,:;.\-]+$/, "").trim();
-  }
-  return sliced.replace(/[,:;.\-]+$/, "").trim();
+  let out =
+    lastSpace >= 12
+      ? sliced.slice(0, lastSpace).replace(/[,:;.\-—–]+$/, "").trim()
+      : sliced.replace(/[,:;.\-—–]+$/, "").trim();
+  out = out.replace(DANGLING_END_RE, "").replace(/[,:;.\-—–]+$/, "").trim();
+  return out;
 }
 
 const EDITORIAL_HOOK_STATS = [
@@ -176,7 +183,7 @@ export function buildEditorialBeatFields(
 
   let rawHead = String(purposeHint || "").replace(/\s+/g, " ").trim();
   if (!rawHead || rawHead.toLowerCase() === cleanBody.toLowerCase() || rawHead.length > 42) {
-    const firstClause = cleanBody.split(/[,.;:!?]/)[0].trim();
+    const firstClause = cleanBody.split(/[,.;:!?—–]+/)[0].trim();
     const clauseWords = firstClause.split(/\s+/).filter(Boolean);
     if (clauseWords.length >= 3 && firstClause.length <= 42 && firstClause.toLowerCase() !== cleanBody.toLowerCase()) {
       rawHead = firstClause;

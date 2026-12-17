@@ -257,3 +257,6 @@ services/pipeline/floor01_strategy/floor01_strategy/data/
 
 # Local SearXNG config carries a secret_key
 searxng/core-config/settings.yml
+
+# local pilot artifacts
+artifacts/
