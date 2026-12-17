@@ -152,6 +152,8 @@ class LLMNarrativeAdapter:
             parsed = json.loads(cleaned)
             if isinstance(parsed, dict):
                 return parsed
+            if isinstance(parsed, list):
+                return {"candidates": parsed}
         except json.JSONDecodeError:
             pass
         start = cleaned.find("{")
@@ -162,7 +164,7 @@ class LLMNarrativeAdapter:
                 return parsed
         raise json.JSONDecodeError("No JSON object found", cleaned, 0)
 
-    def _call_json_model_once(self, prompt: str, system: str) -> str:
+    def _call_json_model_once(self, prompt: str, system: str, temperature: float = 0.35) -> str:
         provider = self.provider.lower()
         if provider == "gemini":
             url = (
@@ -176,16 +178,16 @@ class LLMNarrativeAdapter:
                 "systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {
-                    "temperature": 0.35,
+                    "temperature": temperature,
                     "responseMimeType": "application/json",
                 },
             }
             data = self._post_json(url, payload, {})
-            return data["candidates"][0]["content"]["parts"][0]["text"]
+            return data["candidates"][0]["content"]["parts"][0]["text"] or ""
         url = self._openai_base() + "/chat/completions"
         payload = {
             "model": self.model,
-            "temperature": 0.35,
+            "temperature": temperature,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system},
@@ -193,24 +195,27 @@ class LLMNarrativeAdapter:
             ],
         }
         data = self._post_json(url, payload, {"Authorization": f"Bearer {self.api_key}"})
-        return data["choices"][0]["message"]["content"]
+        msg = data["choices"][0]["message"]
+        return msg.get("content") or msg.get("reasoning_content") or ""
 
     def _generate_json_model(self, prompt: str, system: str) -> Dict[str, Any]:
         if not self.is_available():
             raise RuntimeError("Floor 02 model credentials are not configured")
 
-        text = self._call_json_model_once(prompt, system)
+        text = self._call_json_model_once(prompt, system, temperature=0.35)
         try:
             return self._extract_json_object(text)
         except json.JSONDecodeError:
+            logger.warning("floor02_llm_json_retry", raw_len=len(text or ""), raw_head=(text or "")[:160])
             retry_prompt = (
                 f"{prompt}\n\nCRITICAL: Return ONLY a single valid JSON object. "
                 "Do not include markdown fences, commentary, or trailing text."
             )
-            retry_text = self._call_json_model_once(retry_prompt, system)
+            retry_text = self._call_json_model_once(retry_prompt, system, temperature=0.1)
             try:
                 return self._extract_json_object(retry_text)
             except json.JSONDecodeError as exc:
+                logger.error("floor02_llm_json_failed", raw_len=len(retry_text or ""), raw_head=(retry_text or "")[:160])
                 raise RuntimeError("Model returned non-JSON structured output") from exc
 
     def generate_candidates(

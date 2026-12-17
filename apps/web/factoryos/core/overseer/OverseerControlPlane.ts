@@ -1319,37 +1319,51 @@ export class OverseerControlPlane {
         }
         const canonicalF03 = f03.handoffPayload;
         const visualRequirements = Array.isArray(canonicalF03.visual_asset_requirements) ? canonicalF03.visual_asset_requirements : [];
-        const { WikimediaProvider, OpenverseProvider } = await import("../../../lib/visual-assets/ProviderFramework");
-        const wikiProvider = new WikimediaProvider();
-        const openverseProvider = new OpenverseProvider();
         const usedUrls = new Set<string>();
         const isValidHttpsImage = (u: unknown): u is string =>
           typeof u === "string" &&
           u.startsWith("https://") &&
           /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u);
 
+        const searchWikimedia = async (q: string): Promise<string[]> => {
+          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=8&prop=imageinfo&iiprop=url`;
+          const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+          if (!res.ok) return [];
+          const data: any = await res.json();
+          const pages = data?.query?.pages || {};
+          return Object.values(pages)
+            .map((p: any) => p?.imageinfo?.[0]?.url)
+            .filter(isValidHttpsImage);
+        };
+
+        const searchOpenverse = async (q: string): Promise<string[]> => {
+          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=8`;
+          const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+          if (!res.ok) return [];
+          const data: any = await res.json();
+          return (data?.results || [])
+            .map((r: any) => r?.url)
+            .filter(isValidHttpsImage);
+        };
+
         const resolvedScenes: any[] = [];
         for (const req of visualRequirements) {
           const query = String(req.prompt_text || scope.topic || "science nature space").slice(0, 100);
           let chosenUrl: string | undefined;
-          for (const provider of [wikiProvider, openverseProvider]) {
-            const candidates = await provider.search(query, 8).catch(() => []);
-            const match =
-              candidates.find((c: any) => isValidHttpsImage(c.originalUrl) && !usedUrls.has(c.originalUrl)) ||
-              candidates.find((c: any) => isValidHttpsImage(c.originalUrl));
-            if (match?.originalUrl) {
-              chosenUrl = match.originalUrl;
+          for (const searchFn of [searchWikimedia, searchOpenverse]) {
+            const urls = await searchFn(query).catch(() => []);
+            const match = urls.find((u) => !usedUrls.has(u)) || urls[0];
+            if (match) {
+              chosenUrl = match;
               usedUrls.add(chosenUrl);
               break;
             }
           }
           if (!chosenUrl && scope.topic && query !== scope.topic) {
-            const fallbackCandidates = await wikiProvider.search(String(scope.topic).slice(0, 80), 8).catch(() => []);
-            const match =
-              fallbackCandidates.find((c: any) => isValidHttpsImage(c.originalUrl) && !usedUrls.has(c.originalUrl)) ||
-              fallbackCandidates.find((c: any) => isValidHttpsImage(c.originalUrl));
-            if (match?.originalUrl) {
-              chosenUrl = match.originalUrl;
+            const fallbackUrls = await searchWikimedia(String(scope.topic).slice(0, 80)).catch(() => []);
+            const match = fallbackUrls.find((u) => !usedUrls.has(u)) || fallbackUrls[0];
+            if (match) {
+              chosenUrl = match;
               usedUrls.add(chosenUrl);
             }
           }
