@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useOSStore } from "@/lib/os-store";
 import {
   Activity,
   Bot,
@@ -156,13 +157,21 @@ export const MissionRoomPanel: React.FC<MissionRoomPanelProps> = ({
       .catch(() => {});
   }, [missionId]);
 
+  const quickGenerateOpen = useOSStore((s) => s.quickGenerateOpen);
+  const snapshotInFlightRef = useRef(false);
+
   useEffect(() => {
-    if (!room || !missionId) return;
+    if (!room || !missionId || quickGenerateOpen) return;
     const interval = setInterval(() => {
-      void fetchSnapshot(false, false);
+      if (snapshotInFlightRef.current) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      snapshotInFlightRef.current = true;
+      void fetchSnapshot(false, false).finally(() => {
+        snapshotInFlightRef.current = false;
+      });
     }, view === "THREAD" ? 5000 : 7000);
     return () => clearInterval(interval);
-  }, [room?.roomId, missionId, view]);
+  }, [room?.roomId, missionId, view, quickGenerateOpen]);
 
   async function openRoom() {
     if (!missionId) return;

@@ -48,7 +48,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. Query user record or verify bootstrap owner
-    const isBootstrapOwner = cleanEmail === ALLOWED_BOOTSTRAP_OWNER_EMAIL;
+    const isBootstrapOwner = Boolean(ALLOWED_BOOTSTRAP_OWNER_EMAIL) && cleanEmail === ALLOWED_BOOTSTRAP_OWNER_EMAIL;
     const isMatchingBootstrapPass = !!BOOTSTRAP_ADMIN_PASSWORD && password === BOOTSTRAP_ADMIN_PASSWORD;
 
     let user: any = null;

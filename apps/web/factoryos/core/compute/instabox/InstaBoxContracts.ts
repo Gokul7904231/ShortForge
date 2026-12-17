@@ -51,6 +51,7 @@ export interface InstaBoxNodeMetrics {
   loadAverage1m?: number;
   operatingSystem: string;
   activeJobs: number;
+  chromium_ready?: boolean;
 }
 
 export interface InstaBoxHeartbeatRequest {

@@ -23,11 +23,10 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" className="dark" data-theme="dark" suppressHydrationWarning>
+    <html lang="en" className="dark" data-theme="dark" data-deploy-target={process.env.VERCEL ? "serverless" : "box1"} suppressHydrationWarning>
       <head>
         <link rel="icon" href="/favicon-black.png" media="(prefers-color-scheme: light)" />
         <link rel="icon" href="/favicon-white.png" media="(prefers-color-scheme: dark)" />
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
         <Script
           id="theme-favicon-resolver"
           strategy="beforeInteractive"

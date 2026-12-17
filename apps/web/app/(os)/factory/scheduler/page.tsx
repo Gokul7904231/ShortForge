@@ -75,8 +75,8 @@ export default function SchedulerPage() {
     },
     {
       id: "sched_002",
-      engine: "story",
-      topic: "Sci-Fi Short Narratives & AI Frontiers",
+      engine: "facts",
+      topic: "AI Frontiers & Sci-Fi Tech Facts",
       cronExpr: "0 14 * * 1",
       startTime: "02:00 PM",
       timezone: "EST",
@@ -416,10 +416,14 @@ export default function SchedulerPage() {
                     className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs text-zinc-200 outline-none focus:border-emerald-500 font-mono"
                   >
                     <option value="quiz">Quiz Engine</option>
-                    <option value="story">Story Engine</option>
+                    <option value="facts">Facts Engine</option>
+                    <option value="history">History Engine</option>
                     <option value="motivation">Motivation Engine</option>
                     <option value="news">News Engine</option>
-                    <option value="gk">General Knowledge</option>
+                    <option value="psychology">Psychology Engine</option>
+                    <option value="reddit">Reddit Engine</option>
+                    <option value="guess-flag">Guess Flag Engine</option>
+                    <option value="guess-logo">Guess Logo Engine</option>
                   </select>
                 </div>
 

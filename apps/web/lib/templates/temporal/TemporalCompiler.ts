@@ -7,6 +7,33 @@ import {
 
 const COMPILER_VERSION = "temporal-compiler-1.0.0";
 
+export class PacingOverflowError extends Error {
+  public readonly measuredTotalMs: number;
+  public readonly ceilingMs: number;
+  constructor(measuredTotalMs: number, ceilingMs: number) {
+    super(`Audio-first compiled duration (${measuredTotalMs}ms) exceeds target ceiling (${ceilingMs}ms).`);
+    this.name = "PacingOverflowError";
+    this.measuredTotalMs = measuredTotalMs;
+    this.ceilingMs = ceilingMs;
+  }
+}
+
+export interface AudioFirstLedgerBeat {
+  beatId: string;
+  phase: "HOOK" | "QUESTION" | "COUNTDOWN" | "REVEAL" | "EXPLANATION" | "OUTRO";
+  measuredAudioMs: number;
+  tailPadMs?: number;
+}
+
+export interface CompiledAudioFirstScene {
+  beatId: string;
+  phase: AudioFirstLedgerBeat["phase"];
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  frameCount: number;
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
@@ -168,6 +195,56 @@ export class TemporalCompiler {
         allowTimeStretch: options.allowTimeStretch ?? true,
         maxStretchRatio: options.maxStretchRatio ?? 1.10,
       },
+    };
+  }
+
+  /**
+   * Audio-first compilation from physically measured NarrationTimingLedger.
+   * Never estimates duration from wordCount / 2.5 and never compresses below measuredAudioMs + tailPadMs.
+   */
+  static compileAudioFirstLedger(
+    beats: AudioFirstLedgerBeat[],
+    fps = 30,
+    ceilingMs?: number,
+  ): { scenes: CompiledAudioFirstScene[]; totalMs: number; totalFrames: number } {
+    let cursorMs = 0;
+    const scenes: CompiledAudioFirstScene[] = beats.map((beat) => {
+      const defaultTail =
+        beat.phase === "HOOK" || beat.phase === "REVEAL"
+          ? 250
+          : beat.phase === "QUESTION"
+            ? 150
+            : beat.phase === "EXPLANATION"
+              ? 300
+              : beat.phase === "OUTRO"
+                ? 500
+                : 0;
+      const tailPadMs = beat.tailPadMs ?? defaultTail;
+      const durationMs =
+        beat.phase === "COUNTDOWN"
+          ? 5000
+          : Math.max(1, Math.round(beat.measuredAudioMs) + Math.max(0, Math.round(tailPadMs)));
+      const startMs = cursorMs;
+      const endMs = startMs + durationMs;
+      cursorMs = endMs;
+      return {
+        beatId: beat.beatId,
+        phase: beat.phase,
+        startMs,
+        endMs,
+        durationMs,
+        frameCount: Math.ceil((durationMs / 1000) * fps),
+      };
+    });
+
+    if (ceilingMs !== undefined && cursorMs > ceilingMs) {
+      throw new PacingOverflowError(cursorMs, ceilingMs);
+    }
+
+    return {
+      scenes,
+      totalMs: cursorMs,
+      totalFrames: scenes.reduce((sum, s) => sum + s.frameCount, 0),
     };
   }
 }

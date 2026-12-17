@@ -19,6 +19,8 @@ import type { FactoryMetrics } from "./OverseerMetricsHUD";
 import type { ChatMessage, OverseerMode } from "./OverseerChat";
 import { Activity, Layers, ShieldCheck, Bot } from "lucide-react";
 import { useAuth } from "@/lib/auth/hooks";
+import { useOSStore } from "@/lib/os-store";
+import { subscribeOsStream } from "@/lib/sse/os-stream";
 import { MissionRoomPanel } from "../collaboration/MissionRoomPanel";
 import { AgentWorkforcePanel } from "../collaboration/AgentWorkforcePanel";
 import { FleetOrchestrationPanel } from "../collaboration/FleetOrchestrationPanel";
@@ -67,22 +69,10 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
   const [isConnected, setIsConnected] = useState(false);
   const [activePanel, setActivePanel] = useState<DisclosurePanel | null>(null);
   const [stateData, setStateData] = useState<OperationalStateData | undefined>(undefined);
-  const [sessionUser, setSessionUser] = useState<any>(null);
 
   const { user } = useAuth();
 
-  useEffect(() => {
-    fetch("/api/auth/session")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.authenticated && data?.user) {
-          setSessionUser(data.user);
-        }
-      })
-      .catch(() => {});
-  }, [user]);
-
-  const activeUser = user || sessionUser;
+  const activeUser = user;
   const activeUserName = activeUser?.name || (activeUser?.email ? activeUser.email.split("@")[0] : "");
 
   // New vs returning — sole, server-grounded distinction (no localStorage).
@@ -120,8 +110,13 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
   const [isLoading, setIsLoading] = useState(false);
   const lastSequenceRef = useRef<number>(presence.sequence || 0);
 
+  const quickGenerateOpen = useOSStore((s) => s.quickGenerateOpen);
+  const stateInFlightRef = useRef(false);
+
   // Fetch Authoritative Operational State
   const fetchOperationalState = useCallback(async () => {
+    if (stateInFlightRef.current) return;
+    stateInFlightRef.current = true;
     try {
       const res = await fetch("/api/overseer/presence/state");
       if (res.ok) {
@@ -135,67 +130,43 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
       }
     } catch (err) {
       console.warn("[OverseerCommandSurface] Failed to fetch state:", err);
+    } finally {
+      stateInFlightRef.current = false;
     }
   }, []);
 
   useEffect(() => {
+    if (quickGenerateOpen) return;
     fetchOperationalState();
-    const interval = setInterval(fetchOperationalState, 8000);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      fetchOperationalState();
+    }, 8000);
     return () => clearInterval(interval);
-  }, [fetchOperationalState]);
+  }, [fetchOperationalState, quickGenerateOpen]);
 
-  // SSE Stream Connection with Singleton Guard
+  // Presence now arrives over the ONE shared OS stream — no second EventSource.
+  // The stream owns reconnect backoff and pagehide/unmount teardown; we only
+  // gate strictly-newer sequences into local state.
   useEffect(() => {
-    let eventSource: EventSource | null = null;
-    let reconnectTimeout: NodeJS.Timeout | null = null;
+    if (quickGenerateOpen) {
+      setIsConnected(false);
+      return;
+    }
 
-    const connectSSE = () => {
-      const url = `/api/overseer/presence/events?lastEventId=${lastSequenceRef.current}`;
-      eventSource = new EventSource(url);
-
-      eventSource.onopen = () => {
-        setIsConnected(true);
-      };
-
-      eventSource.addEventListener("overseer.presence", (event) => {
-        try {
-          const envelope: OverseerPresenceEnvelope = JSON.parse(event.data);
-          if (envelope.sequence && envelope.sequence > lastSequenceRef.current) {
-            lastSequenceRef.current = envelope.sequence;
-            setPresence(envelope);
-          }
-        } catch (e) {
-          console.error("[OverseerCommandSurface] Error parsing presence SSE envelope:", e);
+    const unsubscribe = subscribeOsStream({
+      onOpen: () => setIsConnected(true),
+      onError: () => setIsConnected(false),
+      onPresence: (envelope) => {
+        if (envelope?.sequence && envelope.sequence > lastSequenceRef.current) {
+          lastSequenceRef.current = envelope.sequence;
+          setPresence(envelope as OverseerPresenceEnvelope);
         }
-      });
+      },
+    });
 
-      eventSource.addEventListener("factory.state", (event) => {
-        try {
-          const stateUpdate = JSON.parse(event.data);
-          if (stateUpdate.metrics) {
-            setMetrics(stateUpdate.metrics);
-          }
-        } catch (e) {
-          console.error("[OverseerCommandSurface] Error parsing factory state SSE:", e);
-        }
-      });
-
-      eventSource.onerror = () => {
-        setIsConnected(false);
-        if (eventSource) {
-          eventSource.close();
-        }
-        reconnectTimeout = setTimeout(connectSSE, 4000);
-      };
-    };
-
-    connectSSE();
-
-    return () => {
-      if (eventSource) eventSource.close();
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-    };
-  }, []);
+    return () => unsubscribe();
+  }, [quickGenerateOpen]);
 
   // Command Dispatch with strict Text vs. Voice distinction
   const handleSendCommand = async (

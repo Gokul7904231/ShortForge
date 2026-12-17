@@ -76,6 +76,13 @@ export class S3CasDriver {
     return { bucket, key };
   }
 
+  public static keyFromUri(uri: string): string {
+    if (!uri.startsWith("s3://")) {
+      throw new Error(`[S3CasDriver] Invalid s3 URI: ${uri}`);
+    }
+    return assertCasKey(uri.slice(5).replace(/^[^/]+\//, ""));
+  }
+
   private signedHeaders(method: string, key: string, payloadHash: string, contentType?: string): Record<string, string> {
     const host = new URL(this.cfg.endpointUrl).host;
     const cleanKey = assertCasKey(key);
@@ -144,7 +151,8 @@ export class S3CasDriver {
   public async verifyUriIntegrity(
     uri: string,
     expectedSha256: string,
-  ): Promise<{ valid: boolean; actualSha256?: string; error?: string }> {
+    expectedByteLength?: number,
+  ): Promise<{ valid: boolean; actualSha256?: string; byteLength?: number; error?: string }> {
     const { bucket, key } = this.parseUri(uri);
     const emptyHash = crypto.createHash("sha256").update("").digest("hex");
     const res = await fetch(`${this.cfg.endpointUrl}/${bucket}/${key}`, {
@@ -156,21 +164,76 @@ export class S3CasDriver {
     }
 
     const hash = crypto.createHash("sha256");
+    let received = 0;
     const reader = res.body.getReader();
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (value) hash.update(value);
+      if (value) {
+        received += value.byteLength;
+        hash.update(value);
+      }
     }
     const actualSha256 = hash.digest("hex");
+    if (expectedByteLength !== undefined && received !== expectedByteLength) {
+      return {
+        valid: false,
+        actualSha256,
+        byteLength: received,
+        error: `Byte length mismatch! Expected ${expectedByteLength}, received ${received}`,
+      };
+    }
     if (actualSha256 !== expectedSha256) {
       return {
         valid: false,
         actualSha256,
+        byteLength: received,
         error: `Digest mismatch! Expected ${expectedSha256}, calculated ${actualSha256}`,
       };
     }
-    return { valid: true, actualSha256 };
+    return { valid: true, actualSha256, byteLength: received };
+  }
+
+  /** Streams an S3 object to a local file (used only when a verifier needs physical bytes). */
+  public async downloadToFile(
+    uri: string,
+    destination: string,
+  ): Promise<{ sha256: string; byteLength: number }> {
+    const { bucket, key } = this.parseUri(uri);
+    const emptyHash = crypto.createHash("sha256").update("").digest("hex");
+    const res = await fetch(`${this.cfg.endpointUrl}/${bucket}/${key}`, {
+      method: "GET",
+      headers: this.signedHeaders("GET", key, emptyHash),
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`[S3CasDriver] GetObject failed (${res.status}) at ${uri}`);
+    }
+
+    const hash = crypto.createHash("sha256");
+    let received = 0;
+    const out = fs.createWriteStream(destination);
+    try {
+      const reader = res.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        hash.update(value);
+        received += value.byteLength;
+        if (!out.write(Buffer.from(value))) {
+          await new Promise((resolve) => out.once("drain", resolve));
+        }
+      }
+    } catch (err) {
+      out.destroy();
+      await fs.promises.rm(destination, { force: true }).catch(() => {});
+      throw err;
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.end(() => resolve());
+      out.on("error", reject);
+    });
+    return { sha256: hash.digest("hex"), byteLength: received };
   }
 
   public getPresignedUrl(method: "GET" | "PUT", key: string, expiresSeconds = 300): string {

@@ -113,6 +113,7 @@ describe("POST /api/rendering/instabox/dispatch TreasuryEconomicPermit admission
     const cmd = reserveSpy.mock.calls[0][0];
     expect(cmd.issuer.authority).toBe("DISPATCH_STANDING_POLICY");
     expect(cmd.issuer.issuerId).toMatch(/^policy_instabox_/);
+    expect(cmd.budgetEnvelope.maxRetries).toBe(2);
   });
 
   it("fails closed (402) when the Treasury account does not exist instead of minting funds on dispatch", async () => {

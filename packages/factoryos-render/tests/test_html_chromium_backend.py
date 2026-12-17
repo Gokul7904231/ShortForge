@@ -1,0 +1,311 @@
+import pytest
+from pathlib import Path
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+from factoryos_render.backends.html_chromium import (
+    EDITORIAL_TEMPLATE_PATH,
+    HtmlChromiumBackend,
+    TEMPLATE_PATH,
+    _build_scene_states,
+    _validate_and_to_data_uri,
+    _validate_logo_to_data_uri,
+    launch_chromium,
+)
+from factoryos_render.backends.image import AssetResolutionError
+from factoryos_render.contracts.render_intent import (
+    AudioTrack,
+    OutputSettings,
+    RenderIntent,
+    SceneIntent,
+    ShotIntent,
+)
+
+
+def _make_photo_jpg(path: Path, color: tuple[int, int, int]) -> Path:
+    img = Image.new("RGB", (1080, 1920), color)
+    # Add texture gradient so it is not uniform
+    px = img.load()
+    for y in range(0, 1920, 4):
+        for x in range(0, 1080, 4):
+            px[x, y] = ((color[0] + x // 8) % 255, (color[1] + y // 12) % 255, color[2])
+    img.save(path, format="JPEG", quality=88)
+    return path
+
+
+def _check_layout_invariants(page, mode: str) -> None:
+    report = page.evaluate("""() => {
+        const safe = { left: 56, right: 956, top: 160, bottom: 1580 };
+        const bg = document.getElementById('bg-photo');
+        const bgOk = Boolean(bg && bg.complete && bg.naturalWidth >= 720);
+
+        const visible = (el) => {
+            if (!el) return false;
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+        };
+
+        const els = [];
+        const ids = ['header-wrap', 'hero-card', 'question-card', 'countdown-panel', 'explanation-drawer', 'status-caption'];
+        for (const id of ids) {
+            const el = document.getElementById(id);
+            if (visible(el)) els.push({ name: id, rect: el.getBoundingClientRect() });
+        }
+        document.querySelectorAll('.option-row').forEach((row, i) => {
+            if (visible(row)) els.push({ name: 'option_' + i, rect: row.getBoundingClientRect() });
+        });
+
+        const outOfBounds = [];
+        let minTop = Infinity, maxBottom = 0;
+        for (const item of els) {
+            const r = item.rect;
+            minTop = Math.min(minTop, r.top);
+            maxBottom = Math.max(maxBottom, r.bottom);
+            if (r.left < safe.left - 1 || r.right > safe.right + 1 || r.top < safe.top - 1 || r.bottom > safe.bottom + 1) {
+                outOfBounds.push({ name: item.name, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+            }
+        }
+        const bz = document.getElementById('bottom-zone');
+        if (visible(bz)) {
+            const bzr = bz.getBoundingClientRect();
+            maxBottom = Math.max(maxBottom, bzr.bottom);
+        }
+
+        const overlaps = [];
+        for (let i = 0; i < els.length; i++) {
+            for (let j = i + 1; j < els.length; j++) {
+                const a = els[i].rect, b = els[j].rect;
+                const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+                const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                if (ix * iy > 1) {
+                    overlaps.push([els[i].name, els[j].name, ix * iy]);
+                }
+            }
+        }
+
+        const truncated = [];
+        for (const tid of ['hero-title', 'hero-sub', 'question-text', 'explanation-text']) {
+            const el = document.getElementById(tid);
+            if (visible(el) && el.scrollHeight > el.clientHeight + 2) {
+                truncated.push({ id: tid, scrollH: el.scrollHeight, clientH: el.clientHeight });
+            }
+        }
+        document.querySelectorAll('.option-label').forEach((el, i) => {
+            if (visible(el) && el.scrollHeight > el.clientHeight + 2) {
+                truncated.push({ id: 'opt_label_' + i, scrollH: el.scrollHeight, clientH: el.clientHeight });
+            }
+        });
+
+        const correctRows = Array.from(document.querySelectorAll('.option-row.correct')).map(el => Number(el.dataset.optionIndex));
+        const logo = document.getElementById('brand-logo');
+        const logoRect = logo ? logo.getBoundingClientRect() : null;
+        const logoOk = Boolean(
+            logo && logo.complete && logo.naturalWidth > 0 && logoRect &&
+            logoRect.left >= 950 && logoRect.right <= 1032 &&
+            logoRect.top >= 1790 && logoRect.bottom <= 1864
+        );
+        const placeholderPlay = document.querySelector('#brand-watermark svg polygon');
+        let logoOverlaps = false;
+        if (logoRect) {
+            for (const item of els) {
+                const r = item.rect;
+                const ix = Math.max(0, Math.min(logoRect.right, r.right) - Math.max(logoRect.left, r.left));
+                const iy = Math.max(0, Math.min(logoRect.bottom, r.bottom) - Math.max(logoRect.top, r.top));
+                if (ix * iy > 1) logoOverlaps = true;
+            }
+        }
+        return { bgOk, outOfBounds, overlaps, truncated, correctRows, spanHeight: maxBottom - minTop, logoOk, logoOverlaps, hasPlaceholderPlay: Boolean(placeholderPlay) };
+    }""")
+    assert report["bgOk"] is True
+    assert report["logoOk"] is True, "Official ShortForge logo failed to load or position properly"
+    assert report["logoOverlaps"] is False, "Official ShortForge logo overlaps foreground card"
+    assert report["hasPlaceholderPlay"] is False, "Placeholder hexagon-play SVG must not remain"
+    assert report["outOfBounds"] == [], f"Elements outside YouTube safe bounds: {report['outOfBounds']}"
+    assert report["overlaps"] == [], f"Overlapping elements: {report['overlaps']}"
+    assert report["truncated"] == [], f"Truncated text elements: {report['truncated']}"
+    if mode not in ("INTRO", "OUTRO"):
+        assert report["spanHeight"] >= 1035, f"Stage occupancy too small: {report['spanHeight']} < 1035px (75% of 1380px)"
+    return report
+
+
+def test_html_chromium_renders_all_states_within_youtube_safe_bounds(tmp_path):
+    bg_path = _make_photo_jpg(tmp_path / "jupiter.jpg", (20, 40, 90))
+    bg_uri, _ = _validate_and_to_data_uri(str(bg_path))
+    logo_path = Path(__file__).resolve().parents[3] / "assets" / "branding" / "shortforge-watermark.png"
+    logo_uri = _validate_logo_to_data_uri(str(logo_path))
+
+    states = [
+        {"mode": "INTRO", "backgroundUrl": bg_uri, "brand_logo_uri": logo_uri, "category": "SCIENCE QUIZ", "title": "6-QUESTION SCIENCE QUIZ", "subtitle": "Can you score 6 out of 6?"},
+        {"mode": "QUESTION", "backgroundUrl": bg_uri, "brand_logo_uri": logo_uri, "category": "SCIENCE", "questionIndex": 1, "totalQuestions": 6, "question": "Which planet in our solar system has the shortest day of all?", "options": ["Mercury", "Venus", "Jupiter", "Saturn"], "correctIndex": 2, "caption": "Select the correct answer..."},
+        {"mode": "COUNTDOWN", "backgroundUrl": bg_uri, "brand_logo_uri": logo_uri, "category": "SCIENCE", "questionIndex": 1, "totalQuestions": 6, "question": "Which planet in our solar system has the shortest day of all?", "options": ["Mercury", "Venus", "Jupiter", "Saturn"], "correctIndex": 2, "countdownValue": 3, "caption": "Lock in your answer..."},
+        {"mode": "ANSWER_REVEAL", "backgroundUrl": bg_uri, "brand_logo_uri": logo_uri, "category": "SCIENCE", "questionIndex": 1, "totalQuestions": 6, "question": "Which planet in our solar system has the shortest day of all?", "options": ["Mercury", "Venus", "Jupiter", "Saturn"], "correctIndex": 2},
+        {"mode": "EXPLANATION", "backgroundUrl": bg_uri, "brand_logo_uri": logo_uri, "category": "SCIENCE", "questionIndex": 1, "totalQuestions": 6, "question": "Which planet in our solar system has the shortest day of all?", "options": ["Mercury", "Venus", "Jupiter", "Saturn"], "correctIndex": 2, "explanation": "Jupiter rotates once in just under 10 hours despite being the largest planet."},
+        {"mode": "OUTRO", "backgroundUrl": bg_uri, "brand_logo_uri": logo_uri, "category": "QUIZ COMPLETE", "title": "QUIZ COMPLETED", "subtitle": "How many did you get right out of 6?", "cta": "Comment your score & Subscribe!"},
+    ]
+
+    with sync_playwright() as p:
+        browser = launch_chromium(p)
+        try:
+            page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
+            page.goto(TEMPLATE_PATH.as_uri(), wait_until="load")
+            for idx, st in enumerate(states):
+                page.evaluate("arg => window.renderState(arg)", st)
+                page.wait_for_function("() => { const img = document.getElementById('bg-photo'); return img && img.complete && img.naturalWidth > 0; }")
+                out_png = tmp_path / f"state_{idx}.png"
+                page.screenshot(path=str(out_png), type="png")
+                assert out_png.stat().st_size > 10_000
+                with Image.open(out_png) as im:
+                    assert im.size == (1080, 1920)
+                report = _check_layout_invariants(page, st["mode"])
+                if st["mode"] in ("ANSWER_REVEAL", "EXPLANATION"):
+                    assert report["correctRows"] == [2], f"Expected ONLY option 2 highlighted, got {report['correctRows']}"
+        finally:
+            browser.close()
+
+
+def test_missing_background_raises_asset_resolution_error(tmp_path):
+    backend = HtmlChromiumBackend()
+    intent = RenderIntent(
+        project_id="missing_bg_test",
+        title="Missing BG",
+        output_path=str(tmp_path / "out.mp4"),
+        scenes=[
+            SceneIntent(
+                scene_id="s1",
+                template_id="quiz.universal.cinematic.v2",
+                narration_text="Test",
+                duration_seconds=2.0,
+                background={"path": str(tmp_path / "nonexistent.jpg")},
+                shots=[ShotIntent(id="sh1", recipe_id="QUESTION_CARD", start_seconds=0.0, duration_seconds=2.0, props={"question": "Q?", "options": ["A", "B", "C", "D"]})],
+            )
+        ],
+    )
+    with pytest.raises(AssetResolutionError):
+        backend.render(intent)
+
+
+@pytest.mark.parametrize("mode", ["facts", "history"])
+def test_editorial_v2_renders_facts_and_history_within_safe_bounds(tmp_path, mode):
+    bg_path = _make_photo_jpg(tmp_path / f"{mode}_bg.jpg", (30, 50, 80))
+    bg_uri, _ = _validate_and_to_data_uri(str(bg_path))
+    logo_path = Path(__file__).resolve().parents[3] / "assets" / "branding" / "shortforge-watermark.png"
+    logo_uri = _validate_logo_to_data_uri(str(logo_path))
+
+    states = [
+        {
+            "mode": mode,
+            "stateType": "INTRO",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "category": "HISTORY CHRONICLE" if mode == "history" else "SCIENCE FACTS",
+            "title": "THE FALL OF CONSTANTINOPLE" if mode == "history" else "4 MIND-BLOWING SPACE FACTS",
+            "subtitle": "May 29, 1453" if mode == "history" else "Verified by NASA & JPL",
+        },
+        {
+            "mode": mode,
+            "stateType": "BEAT",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "beatIndex": 1,
+            "totalBeats": 4,
+            "category": "BYZANTINE EMPIRE" if mode == "history" else "PLANETARY SCIENCE",
+            "year": "1453 CE" if mode == "history" else "",
+            "era": "1453 CE • OTTOMAN SIEGE" if mode == "history" else "",
+            "metric": "" if mode == "history" else "9.9 HOURS",
+            "headline": "The 53-Day Siege Begins" if mode == "history" else "Jupiter's Ultra-Fast Spin",
+            "body": "Ottoman cannons breached the Theodosian Walls after 53 days of continuous bombardment." if mode == "history" else "Despite being the largest planet in our solar system, Jupiter completes a full rotation in under 10 hours.",
+            "source": "Byzantine Chronicles (1453)" if mode == "history" else "NASA Solar System Exploration",
+        },
+        {
+            "mode": mode,
+            "stateType": "OUTRO",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "category": "CHRONICLE COMPLETE" if mode == "history" else "FACTS COMPLETE",
+            "title": "WHICH FACT SURPRISED YOU?",
+            "subtitle": "Follow for daily 60-second deep dives.",
+            "cta": "Subscribe for more!",
+        },
+    ]
+
+    with sync_playwright() as p:
+        browser = launch_chromium(p)
+        try:
+            page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
+            page.goto(EDITORIAL_TEMPLATE_PATH.as_uri(), wait_until="load")
+            for idx, st in enumerate(states):
+                page.evaluate("arg => window.renderState(arg)", st)
+                page.wait_for_function("() => { const img = document.getElementById('bg-photo'); const logo = document.getElementById('brand-logo'); return img && img.complete && img.naturalWidth >= 720 && logo && logo.complete && logo.naturalWidth > 0; }")
+                out_png = tmp_path / f"{mode}_{idx}.png"
+                page.screenshot(path=str(out_png), type="png")
+                assert out_png.stat().st_size > 10_000
+
+                rep = page.evaluate("""() => {
+                    const safe = { left: 48, right: 940, top: 160, bottom: 1580 };
+                    const visible = (el) => {
+                        if (!el) return false;
+                        const st = window.getComputedStyle(el);
+                        if (st.display === 'none' || st.visibility === 'hidden') return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    };
+                    const els = [];
+                    for (const id of ['hero-card', 'upper-hero', 'insight-card']) {
+                        const el = document.getElementById(id);
+                        if (visible(el)) els.push({ name: id, rect: el.getBoundingClientRect() });
+                    }
+                    const outOfBounds = [];
+                    for (const item of els) {
+                        const r = item.rect;
+                        if (r.left < safe.left - 1 || r.right > safe.right + 1 || r.top < safe.top - 1 || r.bottom > safe.bottom + 1) {
+                            outOfBounds.push({ name: item.name, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                        }
+                    }
+                    const overlaps = [];
+                    for (let i = 0; i < els.length; i++) {
+                        for (let j = i + 1; j < els.length; j++) {
+                            const a = els[i].rect, b = els[j].rect;
+                            const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+                            const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                            if (ix * iy > 1) overlaps.push([els[i].name, els[j].name, ix * iy]);
+                        }
+                    }
+                    const truncated = [];
+                    for (const tid of ['hero-title', 'hero-sub', 'callout-headline', 'insight-body']) {
+                        const el = document.getElementById(tid);
+                        if (visible(el) && el.scrollHeight > el.clientHeight + 2) {
+                            truncated.push({ id: tid, scrollH: el.scrollHeight, clientH: el.clientHeight });
+                        }
+                    }
+                    const pw = document.getElementById('photo-window');
+                    const pwHeight = visible(pw) ? pw.getBoundingClientRect().height : 0;
+                    const logo = document.getElementById('brand-logo');
+                    const lr = logo ? logo.getBoundingClientRect() : null;
+                    const logoOk = Boolean(
+                        logo && logo.complete && logo.naturalWidth > 0 && lr &&
+                        lr.left >= 950 && lr.right <= 1032 &&
+                        lr.top >= 1790 && lr.bottom <= 1864
+                    );
+                    let logoOverlaps = false;
+                    if (lr) {
+                        for (const item of els) {
+                            const r = item.rect;
+                            const ix = Math.max(0, Math.min(lr.right, r.right) - Math.max(lr.left, r.left));
+                            const iy = Math.max(0, Math.min(lr.bottom, r.bottom) - Math.max(lr.top, r.top));
+                            if (ix * iy > 1) logoOverlaps = true;
+                        }
+                    }
+                    return { outOfBounds, overlaps, truncated, pwHeight, logoOk, logoOverlaps };
+                }""")
+                assert rep["logoOk"] is True, f"{mode} logo out of safe bounds"
+                assert rep["logoOverlaps"] is False, f"{mode} logo overlaps foreground"
+                assert rep["outOfBounds"] == [], f"{mode} out of bounds: {rep['outOfBounds']}"
+                assert rep["overlaps"] == [], f"{mode} overlaps: {rep['overlaps']}"
+                assert rep["truncated"] == [], f"{mode} truncated: {rep['truncated']}"
+                if st["stateType"] == "BEAT":
+                    assert rep["pwHeight"] >= 300, f"{mode} center photo window too small: {rep['pwHeight']}"
+        finally:
+            browser.close()
+

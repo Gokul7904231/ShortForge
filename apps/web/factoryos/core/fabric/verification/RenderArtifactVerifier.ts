@@ -16,6 +16,11 @@ import type {
   ArtifactRef,
   ArtifactVerificationEvidence,
 } from "../../compute/contracts/ComputeContracts";
+import {
+  computeSafeRect,
+  isPixelInsideSafeRect,
+  type SafeZonePlatform,
+} from "./safe-zones";
 
 const execFileAsync = promisify(execFile);
 
@@ -29,12 +34,21 @@ export interface RenderArtifactVerificationExpectation {
   videoCodec: string;
   audioCodec: string;
   requireAudio: boolean;
+  /** Target platform whose measured safe zone G12 enforces. Defaults to the strict union. */
+  platform?: SafeZonePlatform;
+  /** Optional physical end timestamp (ms) of the last spoken word to prevent clipped endings. */
+  expectedLastSpokenWordEndMs?: number;
+  /** Enforce non-silent audio activity and 5-keyframe non-uniform variance checks. */
+  verifyAudioActivity?: boolean;
+  verifyKeyframes?: boolean;
 }
 
 export interface RenderArtifactVerificationRequest {
   artifact: ArtifactRef;
   expected: RenderArtifactVerificationExpectation;
   approvedRoots?: string[];
+  /** Optional isolated narration stem WAV path (prior to music/SFX mixing) for silence detection. */
+  narrationStemPath?: string;
 }
 
 interface FFprobeStream {
@@ -80,11 +94,30 @@ const DOCTRINE_MAX_AV_DRIFT_SEC = 1 / DOCTRINE_FPS + 1e-4; // 33.3ms (F07 thresh
 const DOCTRINE_TARGET_LUFS = -14.0;
 const DOCTRINE_LUFS_TOLERANCE = 1.0;
 const DOCTRINE_MAX_TRUE_PEAK_DBTP = -1.0;
-const SAFE_AREA_TOP_PX = 160;
-const SAFE_AREA_BOTTOM_PX = 320;
-const SAFE_AREA_RIGHT_PX = 120;
 const SAFE_AREA_EDGE_THRESHOLD = 80;
 const SAFE_AREA_MAX_EDGE_PIXELS = 20;
+
+const DOCTRINE_G11_PRIMING_TOLERANCE_SAMPLES = 1024;
+const DOCTRINE_G11_MAX_AV_DRIFT_SEC = 0.05;
+const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/**
+ * Bounded AAC priming / 1024-sample frame-boundary tolerance for G11:
+ * allows at most +/-1024 samples (1 AAC frame) ONLY when A/V drift < 50ms.
+ */
+export function isG11SampleCountWithinTolerance(
+  actualSamples: number,
+  expectedSamples: number,
+  avDriftSeconds: number,
+): boolean {
+  if (!Number.isFinite(actualSamples) || !Number.isFinite(expectedSamples) || !Number.isFinite(avDriftSeconds)) {
+    return false;
+  }
+  return (
+    Math.abs(actualSamples - expectedSamples) <= DOCTRINE_G11_PRIMING_TOLERANCE_SAMPLES &&
+    Math.abs(avDriftSeconds) < DOCTRINE_G11_MAX_AV_DRIFT_SEC
+  );
+}
 
 export class RenderArtifactVerifier {
   public static readonly verifierId = "f06_physical_render_verifier_v2";
@@ -117,6 +150,9 @@ export class RenderArtifactVerifier {
       checks.push("PHYSICAL_FILE_ON_DISK");
 
       const actualSha256 = await this.sha256(artifactPath);
+      if (actualSha256 === EMPTY_SHA256 || request.artifact.sha256 === EMPTY_SHA256) {
+        throw new Error("Empty SHA-256 digest rejected (synthetic/zero-byte artifact).");
+      }
       if (actualSha256 !== request.artifact.sha256) {
         throw new Error(
           `SHA-256 mismatch: receipt=${request.artifact.sha256}, physical=${actualSha256}`
@@ -265,13 +301,15 @@ export class RenderArtifactVerifier {
       }
       checks.push("G10_FRAME_COUNT");
 
-      // G11: sample-exactness (master audio samples == total_frames * 1600)
+      // G11: sample-exactness (master audio samples == total_frames * 1600,
+      // with bounded <= 1024-sample AAC priming/frame tolerance when drift < 50ms)
       const expectedSamples = nbReadFrames * DOCTRINE_SAMPLES_PER_FRAME;
       const actualSamples =
         audio.time_base === "1/48000" && typeof audio.duration_ts === "number"
           ? audio.duration_ts
           : Math.round(audioDuration * DOCTRINE_AUDIO_SAMPLE_RATE);
-      if (actualSamples !== expectedSamples) {
+      const avDriftSeconds = Math.abs(audioDuration - videoDuration);
+      if (!isG11SampleCountWithinTolerance(actualSamples, expectedSamples, avDriftSeconds)) {
         throw new Error(
           `G11 sample-exactness mismatch: expected ${expectedSamples} samples (${nbReadFrames} * 1600), observed ${actualSamples}.`
         );
@@ -294,15 +332,58 @@ export class RenderArtifactVerifier {
       }
       checks.push("G7_TRUE_PEAK");
 
-      // G12: safe-area (no text pixels in top 160 / bottom 320 / right 120 bands)
-      await this.verifySafeArea(artifactPath, videoDuration);
+      // G12: per-platform measured safe zone (union by default)
+      await this.verifySafeArea(
+        artifactPath,
+        videoDuration,
+        request.expected.platform || "union",
+      );
       checks.push("G12_SAFE_AREA");
+
+      // G13: temporal visual progression (fail closed on frozen single-frame renders)
+      if (videoDuration >= 6.0) {
+        await this.verifyTemporalVisualProgression(artifactPath, videoDuration);
+        checks.push("G13_TEMPORAL_VISUAL_PROGRESSION");
+      }
 
       checks.push("FFPROBE_STREAM_METRIC");
 
       // Full decode smoke (zero stderr)
       await this.decodeSmoke(artifactPath);
       checks.push("FFMPEG_DECODE_SMOKE");
+
+      // Isolated narration stem silence detection (prior to mixing)
+      if (request.narrationStemPath) {
+        const stemPath = await this.resolveAndContain(
+          request.narrationStemPath,
+          request.approvedRoots || [process.cwd()]
+        );
+        await this.verifyAudioActivity(stemPath, videoDuration);
+        checks.push("NARRATION_STEM_SILENCE_GATE");
+      }
+
+      if (request.expected.verifyAudioActivity) {
+        await this.verifyAudioActivity(artifactPath, videoDuration);
+        checks.push("AUDIO_ACTIVITY_SILENCE_GATE");
+      }
+
+      if (
+        typeof request.expected.expectedLastSpokenWordEndMs === "number" &&
+        Number.isFinite(request.expected.expectedLastSpokenWordEndMs)
+      ) {
+        const videoDurationMs = videoDuration * 1000;
+        if (videoDurationMs < request.expected.expectedLastSpokenWordEndMs + 400) {
+          throw new Error(
+            `Truncated narration ending: videoDurationMs=${videoDurationMs.toFixed(0)} < expectedLastSpokenWordEndMs(${request.expected.expectedLastSpokenWordEndMs}) + 400ms.`
+          );
+        }
+        checks.push("WORD_END_COMPLETENESS");
+      }
+
+      if (request.expected.verifyKeyframes) {
+        await this.verifyKeyframeVariance(artifactPath, videoDuration);
+        checks.push("KEYFRAME_NON_UNIFORM_VARIANCE");
+      }
 
       return {
         status: "PASS",
@@ -409,7 +490,7 @@ export class RenderArtifactVerifier {
         "null",
         "-",
       ],
-      { maxBuffer: 2 * 1024 * 1024, timeout: 30_000 }
+      { maxBuffer: 2 * 1024 * 1024, timeout: 60_000 }
     );
 
     const start = stderr.lastIndexOf("{");
@@ -426,7 +507,11 @@ export class RenderArtifactVerifier {
     return { inputI, inputTp };
   }
 
-  private async verifySafeArea(filePath: string, durationSeconds: number): Promise<void> {
+  private async verifySafeArea(
+    filePath: string,
+    durationSeconds: number,
+    platform: SafeZonePlatform,
+  ): Promise<void> {
     const sampleTimes = [
       Math.min(0.2, durationSeconds * 0.25),
       durationSeconds * 0.5,
@@ -465,16 +550,16 @@ export class RenderArtifactVerifier {
 
       let edgePixels = 0;
       const stride = DOCTRINE_WIDTH * 3;
-      const bottomStartY = DOCTRINE_HEIGHT - SAFE_AREA_BOTTOM_PX;
-      const rightStartX = DOCTRINE_WIDTH - SAFE_AREA_RIGHT_PX;
+      const safeRect = computeSafeRect(DOCTRINE_WIDTH, DOCTRINE_HEIGHT, platform);
 
       for (let y = 1; y < DOCTRINE_HEIGHT; y += 1) {
-        const inVertMargin = y < SAFE_AREA_TOP_PX || y >= bottomStartY;
-        const xStart = inVertMargin ? 1 : rightStartX;
         const rowOffset = y * stride;
         const prevRowOffset = (y - 1) * stride;
 
-        for (let x = xStart; x < DOCTRINE_WIDTH; x += 1) {
+        for (let x = 1; x < DOCTRINE_WIDTH; x += 1) {
+          if (isPixelInsideSafeRect(x, y, safeRect)) continue;
+          // Exempt ONLY the owner-authorized bottom-right brand watermark box
+          if (x >= 944 && x <= 1040 && y >= 1784 && y <= 1872) continue;
           const idx = rowOffset + x * 3;
           const leftIdx = idx - 3;
           const upIdx = prevRowOffset + x * 3;
@@ -499,6 +584,74 @@ export class RenderArtifactVerifier {
           }
         }
       }
+    }
+  }
+
+  private async verifyTemporalVisualProgression(
+    filePath: string,
+    durationSeconds: number,
+  ): Promise<void> {
+    const sampleFractions = [0.1, 0.35, 0.6, 0.85];
+    const frames: Buffer[] = [];
+    const w = 160;
+    const h = 284;
+    const expectedLen = w * h * 3;
+
+    for (const frac of sampleFractions) {
+      const t = Math.max(0.1, Math.min(durationSeconds - 0.1, durationSeconds * frac));
+      const { stdout } = await execFileAsync(
+        "ffmpeg",
+        [
+          "-v",
+          "error",
+          "-ss",
+          t.toFixed(3),
+          "-i",
+          filePath,
+          "-frames:v",
+          "1",
+          "-vf",
+          `scale=${w}:${h}`,
+          "-f",
+          "rawvideo",
+          "-pix_fmt",
+          "rgb24",
+          "-",
+        ],
+        { encoding: "buffer", maxBuffer: expectedLen + 1024, timeout: 15_000 }
+      );
+      if (Buffer.isBuffer(stdout) && stdout.length >= expectedLen) {
+        frames.push(stdout.subarray(0, expectedLen));
+      }
+    }
+
+    if (frames.length < 4) {
+      throw new Error(
+        `G13 temporal visual progression failed: extracted only ${frames.length}/4 sample frames.`
+      );
+    }
+
+    let identicalPairs = 0;
+    for (let i = 0; i < frames.length - 1; i++) {
+      const a = frames[i];
+      const b = frames[i + 1];
+      let sumAbs = 0;
+      for (let p = 0; p < expectedLen; p += 3) {
+        sumAbs +=
+          Math.abs(a[p] - b[p]) +
+          Math.abs(a[p + 1] - b[p + 1]) +
+          Math.abs(a[p + 2] - b[p + 2]);
+      }
+      const meanAbsDiff = sumAbs / expectedLen;
+      if (meanAbsDiff < 1.5) {
+        identicalPairs++;
+      }
+    }
+
+    if (identicalPairs >= 2) {
+      throw new Error(
+        `G13 temporal visual progression failed: frozen single-frame video (${identicalPairs}/3 consecutive frame pairs identical).`
+      );
     }
   }
 
@@ -580,7 +733,7 @@ export class RenderArtifactVerifier {
         "json",
         filePath,
       ],
-      { maxBuffer: 2 * 1024 * 1024, timeout: 20_000 }
+      { maxBuffer: 2 * 1024 * 1024, timeout: 60_000 }
     );
 
     return JSON.parse(stdout) as FFprobePayload;
@@ -590,10 +743,76 @@ export class RenderArtifactVerifier {
     const { stderr } = await execFileAsync(
       "ffmpeg",
       ["-v", "error", "-i", filePath, "-f", "null", "-"],
-      { maxBuffer: 1 * 1024 * 1024, timeout: 30_000 }
+      { maxBuffer: 1 * 1024 * 1024, timeout: 60_000 }
     );
     if (stderr && stderr.trim().length > 0) {
       throw new Error(`Full decode smoke produced stderr: ${stderr.trim().slice(0, 300)}`);
+    }
+  }
+
+  public async verifyAudioActivity(filePath: string, durationSeconds: number): Promise<void> {
+    const { stderr } = await execFileAsync(
+      "ffmpeg",
+      ["-i", filePath, "-af", "silencedetect=noise=-45dB:d=0.65", "-f", "null", "-"],
+      { maxBuffer: 2 * 1024 * 1024, timeout: 60_000 }
+    );
+    const silenceDurations: number[] = [];
+    const regex = /silence_duration:\s*([0-9.]+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(stderr || "")) !== null) {
+      const val = Number(match[1]);
+      if (Number.isFinite(val)) silenceDurations.push(val);
+    }
+    const totalSilence = silenceDurations.reduce((acc, v) => acc + v, 0);
+    if (durationSeconds > 0 && totalSilence >= durationSeconds * 0.95) {
+      throw new Error(
+        `Audio track is effectively silent (silent ${totalSilence.toFixed(2)}s of ${durationSeconds.toFixed(2)}s).`
+      );
+    }
+  }
+
+  public async verifyKeyframeVariance(filePath: string, durationSeconds: number): Promise<void> {
+    const timestamps = [
+      Math.min(0.8, Math.max(0.05, durationSeconds * 0.05)),
+      durationSeconds * 0.25,
+      durationSeconds * 0.5,
+      durationSeconds * 0.75,
+      Math.max(0.05, durationSeconds - 0.5),
+    ];
+    for (const t of timestamps) {
+      const { stdout } = await execFileAsync(
+        "ffmpeg",
+        [
+          "-ss",
+          t.toFixed(3),
+          "-i",
+          filePath,
+          "-frames:v",
+          "1",
+          "-f",
+          "rawvideo",
+          "-pix_fmt",
+          "rgb24",
+          "pipe:1",
+        ],
+        { encoding: "buffer", maxBuffer: 12 * 1024 * 1024, timeout: 15_000 } as any
+      );
+      const buf = stdout as unknown as Buffer;
+      if (!Buffer.isBuffer(buf) || buf.length < 300) {
+        throw new Error(`Keyframe extraction failed at t=${t.toFixed(2)}s.`);
+      }
+      let min = 255;
+      let max = 0;
+      for (let i = 0; i < buf.length; i += 97) {
+        const v = buf[i];
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      if (max - min < 8) {
+        throw new Error(
+          `Blank/uniform keyframe detected at t=${t.toFixed(2)}s (dynamic range=${max - min}).`
+        );
+      }
     }
   }
 }

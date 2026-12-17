@@ -15,13 +15,22 @@ function normalizeScenes(scenes: any): any[] {
   return [];
 }
 
-async function writeJobPayload(payload: {
-  topic: string;
-  script: string;
-  style: string;
-  scenes: any[];
-  jobId: string;
-}): Promise<string> {
+export function buildJobPayload(job: VideoJob) {
+  return {
+    topic: job.topic,
+    script: job.script,
+    style: job.style,
+    scenes: normalizeScenes(job.scenes),
+    jobId: job.id,
+    contentType: (job as any).contentType,
+    quizData: (job as any).quizData,
+    renderProfile: (job as any).renderProfile || job.renderProfile,
+    // Forward the mission-computed TTS stage deadline verbatim; Python uses it.
+    ...(job.ttsTimeoutSeconds != null ? { ttsTimeoutSeconds: job.ttsTimeoutSeconds } : {}),
+  };
+}
+
+async function writeJobPayload(payload: { jobId: string } & Record<string, unknown>): Promise<string> {
   // Node-only file write. Next.js route/server components can import fs.
   const fs = require("fs") as typeof import("fs");
   const path = require("path") as typeof import("path");
@@ -50,16 +59,7 @@ export async function startVideoGeneration(job: VideoJob): Promise<MediaOrchestr
   const scenes = normalizeScenes(job.scenes);
 
   // 2) prepare generation payload
-  const payload = {
-    topic: job.topic,
-    script: job.script,
-    style: job.style,
-    scenes,
-    jobId: job.id,
-    contentType: (job as any).contentType,
-    quizData: (job as any).quizData,
-    renderProfile: (job as any).renderProfile || job.renderProfile,
-  };
+  const payload = buildJobPayload(job);
 
   // 3) write payload JSON for future python reader
   const jobFilePath = await writeJobPayload(payload);

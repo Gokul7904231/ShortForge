@@ -1,0 +1,432 @@
+<!-- CANONICAL EDITORIAL TEMPLATE: facts.editorial.v2 & history.editorial.v2 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1080, height=1920, initial-scale=1.0" />
+<title>ShortForge Editorial V2</title>
+<style>
+  :root {
+    --accent: #00aaff;
+    --accent-soft: rgba(0, 170, 255, 0.24);
+    --accent-border: rgba(0, 170, 255, 0.56);
+  }
+  body.theme-history {
+    --accent: #f59e0b;
+    --accent-soft: rgba(245, 158, 11, 0.24);
+    --accent-border: rgba(245, 158, 11, 0.58);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #060a14;
+    color: #f8fafc;
+    font-family: "Inter", "Montserrat", "Segoe UI", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #bg-photo {
+    position: fixed;
+    inset: 0;
+    width: 1080px;
+    height: 1920px;
+    object-fit: cover;
+    z-index: 0;
+  }
+
+  #bg-vignette {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    background:
+      linear-gradient(90deg, rgba(6, 10, 20, 0.92) 0%, rgba(6, 10, 20, 0.72) 4.5%, rgba(6, 10, 20, 0) 9%),
+      linear-gradient(90deg, rgba(6, 10, 20, 0) 84%, rgba(6, 10, 20, 0.88) 90%, rgba(6, 10, 20, 0.96) 100%),
+      linear-gradient(
+        180deg,
+        rgba(6, 10, 20, 0.82) 0%,
+        rgba(6, 10, 20, 0.18) 42%,
+        rgba(6, 10, 20, 0.22) 58%,
+        rgba(6, 10, 20, 0.88) 100%
+      );
+  }
+
+  #brand-logo {
+    position: fixed;
+    bottom: 64px;
+    right: 56px;
+    top: auto;
+    left: auto;
+    width: 56px;
+    height: 56px;
+    z-index: 15;
+    opacity: 0.85;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.65));
+  }
+
+  #stage, .stage {
+    position: fixed;
+    top: 224px;
+    left: 60px;
+    width: 876px;
+    height: 1340px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+
+  .glass-card {
+    background: rgba(10, 16, 30, 0.64);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1.5px solid rgba(255, 255, 255, 0.18);
+    border-radius: 28px;
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.45);
+  }
+
+  #upper-hero {
+    display: none;
+    flex-direction: column;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+
+  .header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 12px 24px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1.5px solid var(--accent-border);
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: #f8fafc;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+
+  .step-pill {
+    font-size: 24px;
+    font-weight: 800;
+    color: #e2e8f0;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1.5px solid rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+    padding: 12px 24px;
+  }
+
+  #progress-bar {
+    display: flex;
+    gap: 10px;
+    width: 100%;
+    height: 8px;
+  }
+
+  .progress-seg {
+    flex: 1;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .progress-seg.done,
+  .progress-seg.active {
+    background: var(--accent);
+    box-shadow: 0 0 12px var(--accent-border);
+  }
+
+  #callout-strip {
+    padding: 24px 32px;
+    border-radius: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border-color: var(--accent-border);
+  }
+
+  #callout-eyebrow {
+    font-size: 68px;
+    font-weight: 900;
+    line-height: 1.05;
+    color: var(--accent);
+    display: none;
+  }
+
+  body.theme-history #callout-eyebrow {
+    font-size: 32px;
+    letter-spacing: 1.6px;
+    text-transform: uppercase;
+  }
+
+  #callout-headline {
+    font-size: 44px;
+    font-weight: 800;
+    line-height: 1.18;
+    padding-bottom: 4px;
+    color: #ffffff;
+    max-height: 140px;
+    overflow: hidden;
+  }
+
+  body.theme-history #callout-headline {
+    font-size: 48px;
+  }
+
+  #photo-window {
+    display: none;
+    flex: 1;
+    min-height: 360px;
+    pointer-events: none;
+  }
+
+  #insight-card {
+    display: none;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 20px;
+    width: 100%;
+    min-width: 0;
+    min-height: 320px;
+    max-height: 480px;
+    padding: 32px 36px;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  #insight-body {
+    font-size: 38px;
+    font-weight: 700;
+    line-height: 1.35;
+    padding-bottom: 4px;
+    color: #f8fafc;
+    max-height: 320px;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  #source-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 22px;
+    font-weight: 600;
+    color: #94a3b8;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    padding-top: 14px;
+  }
+
+  #source-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .source-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+
+  #hero-card {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 32px;
+    width: 100%;
+    min-height: 560px;
+    padding: 56px 44px;
+    margin: auto 0;
+  }
+
+  #hero-title {
+    font-size: 66px;
+    font-weight: 900;
+    line-height: 1.18;
+    padding-bottom: 4px;
+    color: #ffffff;
+    max-height: 340px;
+    overflow: hidden;
+  }
+
+  #hero-sub {
+    font-size: 34px;
+    font-weight: 700;
+    line-height: 1.35;
+    padding-bottom: 4px;
+    color: #cbd5e1;
+    max-height: 160px;
+    overflow: hidden;
+  }
+
+  #hero-cta {
+    width: 100%;
+    padding: 22px 32px;
+    font-size: 28px;
+    box-shadow: 0 0 28px var(--accent-soft);
+  }
+</style>
+</head>
+<body class="theme-facts">
+  <img id="bg-photo" alt="Scene background" />
+  <div id="bg-vignette"></div>
+  <img id="brand-logo" alt="ShortForge" />
+
+  <main id="stage" class="stage">
+    <section id="hero-card" class="glass-card">
+      <div id="hero-pill" class="pill">SCIENCE FACTS</div>
+      <h1 id="hero-title">DISCOVER</h1>
+      <p id="hero-sub"></p>
+      <div id="hero-cta" class="pill" style="display:none;">Follow for more!</div>
+    </section>
+
+    <section id="upper-hero">
+      <div class="header-row">
+        <div id="top-badge" class="pill">FACT 1 / 4</div>
+        <div id="right-pill" class="step-pill">SCIENCE</div>
+      </div>
+      <div id="progress-bar"></div>
+      <div id="callout-strip" class="glass-card">
+        <div id="callout-eyebrow"></div>
+        <h2 id="callout-headline">Headline</h2>
+      </div>
+    </section>
+
+    <div id="photo-window" aria-hidden="true"></div>
+
+    <section id="insight-card" class="glass-card">
+      <p id="insight-body"></p>
+      <div id="source-row">
+        <span class="source-dot"></span>
+        <span id="source-text">Source: Verified</span>
+      </div>
+    </section>
+  </main>
+
+<script>
+  function autoFitText(el, startPx, minPx) {
+    if (!el) return;
+    let size = startPx;
+    el.style.fontSize = size + "px";
+    while (el.scrollHeight > el.clientHeight + 1 && size > minPx) {
+      size -= 2;
+      el.style.fontSize = size + "px";
+    }
+  }
+
+  window.renderState = function(rawState) {
+    const state = typeof rawState === "string" ? JSON.parse(rawState) : (rawState || {});
+    const mode = String(state.mode || "facts").toLowerCase() === "history" ? "history" : "facts";
+    document.body.className = mode === "history" ? "theme-history" : "theme-facts";
+
+    const bgPhoto = document.getElementById("bg-photo");
+    if (state.backgroundUrl) bgPhoto.src = state.backgroundUrl;
+    const brandLogo = document.getElementById("brand-logo");
+    if (brandLogo && state.brand_logo_uri) brandLogo.src = state.brand_logo_uri;
+
+    const stateType = String(state.stateType || "BEAT").toUpperCase();
+    const heroCard = document.getElementById("hero-card");
+    const upperHero = document.getElementById("upper-hero");
+    const photoWindow = document.getElementById("photo-window");
+    const insightCard = document.getElementById("insight-card");
+
+    heroCard.style.display = "none";
+    upperHero.style.display = "none";
+    photoWindow.style.display = "none";
+    insightCard.style.display = "none";
+
+    if (stateType === "INTRO" || stateType === "OUTRO") {
+      heroCard.style.display = "flex";
+      const heroPill = document.getElementById("hero-pill");
+      const heroTitle = document.getElementById("hero-title");
+      const heroSub = document.getElementById("hero-sub");
+      const heroCta = document.getElementById("hero-cta");
+
+      heroPill.textContent = state.category || (mode === "history" ? "HISTORY CHRONICLE" : "SCIENCE FACTS");
+      heroTitle.textContent = state.title || "";
+      heroSub.textContent = state.subtitle || "";
+      if (stateType === "OUTRO") {
+        heroCta.style.display = "inline-flex";
+        heroCta.textContent = state.cta || "Subscribe for more!";
+      } else {
+        heroCta.style.display = "none";
+      }
+      autoFitText(heroTitle, 66, 40);
+      autoFitText(heroSub, 34, 24);
+      return true;
+    }
+
+    upperHero.style.display = "flex";
+    photoWindow.style.display = "block";
+    insightCard.style.display = "flex";
+
+    const idx = Number(state.beatIndex || 1);
+    const total = Number(state.totalBeats || 4);
+    const topBadge = document.getElementById("top-badge");
+    const rightPill = document.getElementById("right-pill");
+
+    if (mode === "history") {
+      topBadge.textContent = state.year || state.era || `CHAPTER ${idx}`;
+      rightPill.textContent = `CHAPTER ${idx} / ${total}`;
+    } else {
+      topBadge.textContent = `FACT ${idx} / ${total}`;
+      rightPill.textContent = state.category || "SCIENCE";
+    }
+
+    const progBar = document.getElementById("progress-bar");
+    progBar.innerHTML = "";
+    for (let i = 1; i <= total; i++) {
+      const seg = document.createElement("div");
+      seg.className = "progress-seg";
+      if (i <= idx) seg.classList.add(i === idx ? "active" : "done");
+      progBar.appendChild(seg);
+    }
+
+    const eyebrow = document.getElementById("callout-eyebrow");
+    const eyebrowVal = mode === "history" ? (state.era || state.year || "") : (state.metric || "");
+    if (eyebrowVal) {
+      eyebrow.style.display = "block";
+      eyebrow.textContent = eyebrowVal;
+    } else {
+      eyebrow.style.display = "none";
+    }
+
+    const headlineEl = document.getElementById("callout-headline");
+    headlineEl.textContent = state.headline || "";
+    autoFitText(headlineEl, mode === "history" ? 48 : 44, 32);
+
+    const bodyEl = document.getElementById("insight-body");
+    bodyEl.textContent = state.body || "";
+    autoFitText(bodyEl, 38, 26);
+
+    const srcEl = document.getElementById("source-text");
+    srcEl.textContent = state.source ? `Source: ${state.source}` : "Source: Verified Archive";
+    return true;
+  };
+</script>
+</body>
+</html>

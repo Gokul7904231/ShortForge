@@ -12,7 +12,42 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { randomUUID } from "node:crypto";
 
+import type { KokoroNarratorVoice } from "../../../lib/kokoro-voices";
+
 export type CredentialState = "MISSING" | "PRESENT" | "INVALID_SHAPE" | "INVALID" | "UNKNOWN";
+
+export type VoiceErrorCategory =
+  | "VOICE_ENGINE_UNCONFIGURED"
+  | "VOICE_SERVICE_UNREACHABLE"
+  | "VOICE_SYNTH_FAILED";
+
+export class VoiceServiceError extends Error {
+  readonly category: VoiceErrorCategory;
+  readonly providerId: string;
+  readonly targetUrl?: string;
+  readonly httpStatus?: number;
+  readonly causeDetail?: string;
+
+  constructor(
+    message: string,
+    options: {
+      category: VoiceErrorCategory;
+      providerId: string;
+      targetUrl?: string;
+      httpStatus?: number;
+      causeDetail?: string;
+      cause?: unknown;
+    },
+  ) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "VoiceServiceError";
+    this.category = options.category;
+    this.providerId = options.providerId;
+    this.targetUrl = options.targetUrl;
+    this.httpStatus = options.httpStatus;
+    this.causeDetail = options.causeDetail;
+  }
+}
 
 export function detectCredentialState(key?: string): "MISSING" | "PRESENT" | "INVALID_SHAPE" {
   if (!key || key.trim() === "") return "MISSING";
@@ -38,7 +73,7 @@ export interface VoiceProfile {
   readonly pitch: number;   // -1.0 to 1.0
   readonly speed: number;   // 0.5 to 2.0
   readonly tone: "DRAMATIC" | "ENERGETIC" | "CALM" | "CURIOUS" | "AUTHORITATIVE";
-  readonly preferredEngine?: "GEMINI" | "ELEVENLABS" | "EDGE" | "IBM_TTS" | "AUDEXUM" | "SYSTEM";
+  readonly preferredEngine?: "GEMINI" | "ELEVENLABS" | "EDGE" | "IBM_TTS" | "AUDEXUM" | "KOKORO" | "SYSTEM";
 }
 
 export type VoicePreflightStatus = "NOT_CONFIGURED" | "CONFIGURED" | "READY" | "UNAVAILABLE";
@@ -439,9 +474,8 @@ export class EdgeVoiceEngine implements IVoiceEngine {
 
   getCredentialState(): CredentialState {
     const val = process.env.EDGE_TTS_ENABLED;
-    if (!val || val === "false") return "MISSING";
-    if (val === "true") return "PRESENT";
-    return "INVALID_SHAPE";
+    if (val === "false" || val === "0") return "MISSING";
+    return "PRESENT";
   }
 
   async isAvailable(): Promise<boolean> {
@@ -457,12 +491,12 @@ export class EdgeVoiceEngine implements IVoiceEngine {
     let audioBuffer: Buffer;
     try {
       const { EdgeTTS } = await import("@travisvn/edge-tts");
-      const voice = "en-US-GuyNeural";
+      const voice = profile.gender === "MALE" ? "en-US-GuyNeural" : "en-US-AvaNeural";
       const tts = new EdgeTTS(text, voice);
       const res = await Promise.race([
         tts.synthesize(),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("Edge TTS network connection timed out")), 5000)
+          setTimeout(() => reject(new Error("Edge TTS network connection timed out")), 15000)
         ),
       ]);
       const arrayBuffer = await (res as any).audio.arrayBuffer();
@@ -485,6 +519,196 @@ export class EdgeVoiceEngine implements IVoiceEngine {
       providerRequestId: undefined,
       synthesisLatencyMs: latency,
     });
+  }
+}
+
+/**
+ * Kokoro-82M served locally by services/rendering-engine/tts_api.py.
+ * Local model inference, so F04 voice is independent of hosted TTS quotas.
+ */
+// Deterministic narrator voice per profile, always inside KOKORO_NARRATOR_VOICES:
+// dramatic voices are the American pair, everything else the British pair.
+function selectKokoroNarratorVoice(profile: VoiceProfile): KokoroNarratorVoice {
+  if (profile.gender === "FEMALE") {
+    if (profile.tone === "DRAMATIC") return "af_heart";
+    if (profile.tone === "CURIOUS") return "af_bella";
+    return "bf_emma";
+  }
+  if (profile.gender === "MALE") {
+    return profile.tone === "DRAMATIC" ? "am_michael" : "bm_fable";
+  }
+  return "af_heart";
+}
+
+export class KokoroVoiceEngine implements IVoiceEngine {  readonly id = "KOKORO";
+  readonly name = "Kokoro-82M local ONNX TTS";
+  readonly isProductionReady = true;
+  readonly isPrimaryRoutable = true;
+  readonly isEmergencyFallback = false;
+  lastHealthTargetUrl?: string;
+  lastHealthError?: string;
+
+  private baseUrl(): string | undefined {
+    const raw = process.env.KOKORO_TTS_URL?.trim();
+    return raw ? raw.replace(/\/+$/, "") : undefined;
+  }
+
+  getCredentialState(): CredentialState {
+    return this.baseUrl() ? "PRESENT" : "MISSING";
+  }
+
+  async isAvailable(): Promise<boolean> {
+    const base = this.baseUrl();
+    if (!base) {
+      this.lastHealthTargetUrl = undefined;
+      this.lastHealthError = "KOKORO_TTS_URL is not set";
+      return false;
+    }
+    const healthUrl = `${base}/health`;
+    this.lastHealthTargetUrl = healthUrl;
+    try {
+      const res = await fetch(healthUrl, { signal: AbortSignal.timeout(5000) });
+      if (res.ok) {
+        this.lastHealthError = undefined;
+        return true;
+      }
+      this.lastHealthError = `HTTP ${res.status}`;
+    } catch (err: any) {
+      this.lastHealthError = err?.cause?.message || err?.message || String(err);
+    }
+
+    // Optional dev-only lazy-start on first TTS request; production remains strictly decoupled.
+    if (
+      process.env.NODE_ENV !== "production" &&
+      process.env.KOKORO_LAZY_START === "true" &&
+      /^https?:\/\/(127\.0\.0\.1|localhost):8200$/i.test(base)
+    ) {
+      try {
+        const { spawn } = await import("node:child_process");
+        const repoRoot = path.resolve(process.cwd(), "..", "..");
+        const renderDir = fs.existsSync(path.join(repoRoot, "services", "rendering-engine"))
+          ? path.join(repoRoot, "services", "rendering-engine")
+          : path.join(process.cwd(), "services", "rendering-engine");
+        if (fs.existsSync(path.join(renderDir, "tts_api.py"))) {
+          const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
+          const child = spawn(
+            python,
+            ["-m", "uvicorn", "tts_api:app", "--host", "127.0.0.1", "--port", "8200"],
+            {
+              cwd: renderDir,
+              env: { ...process.env, ORT_INTRA_OP_THREADS: process.env.ORT_INTRA_OP_THREADS || "2" },
+              detached: true,
+              stdio: "ignore",
+            },
+          );
+          child.unref();
+          for (let i = 0; i < 15; i += 1) {
+            await new Promise((r) => setTimeout(r, 1000));
+            try {
+              const probe = await fetch(healthUrl, { signal: AbortSignal.timeout(1500) });
+              if (probe.ok) {
+                this.lastHealthError = undefined;
+                return true;
+              }
+            } catch {}
+          }
+        }
+      } catch (lazyErr: any) {
+        this.lastHealthError = lazyErr?.message || String(lazyErr);
+      }
+    }
+    return false;
+  }
+
+  async synthesize(text: string, profile: VoiceProfile, outputDir?: string): Promise<VoiceArtifact> {
+    const base = this.baseUrl();
+    if (!base) {
+      throw new VoiceServiceError(
+        "[KokoroVoiceEngine] LIVE_PROVIDER_REQUIRED: VOICE_ENGINE_UNCONFIGURED: KOKORO_TTS_URL is not configured (Kokoro service not running).",
+        { category: "VOICE_ENGINE_UNCONFIGURED", providerId: "KOKORO" },
+      );
+    }
+
+    const startTime = Date.now();
+    const voice = selectKokoroNarratorVoice(profile);
+    const speed = Math.min(3, Math.max(0.5, profile.speed || 1));
+    const synthUrl = `${base}/synthesize`;
+
+    let res: Response;
+    try {
+      res = await fetch(synthUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, voice, lang: "en-us", speed }),
+        signal: AbortSignal.timeout(180_000),
+      });
+    } catch (err: any) {
+      const causeDetail = err?.cause?.message || err?.message || String(err);
+      throw new VoiceServiceError(
+        `[KokoroVoiceEngine] KOKORO_TTS_FAILED: VOICE_SERVICE_UNREACHABLE at ${synthUrl} (${causeDetail})`,
+        {
+          category: "VOICE_SERVICE_UNREACHABLE",
+          providerId: "KOKORO",
+          targetUrl: synthUrl,
+          causeDetail,
+          cause: err,
+        },
+      );
+    }
+
+    if (!res.ok) {
+      const body = (await res.text()).slice(0, 300);
+      throw new VoiceServiceError(
+        `[KokoroVoiceEngine] KOKORO_TTS_FAILED: HTTP ${res.status} from ${synthUrl}: ${body}`,
+        {
+          category: "VOICE_SYNTH_FAILED",
+          providerId: "KOKORO",
+          targetUrl: synthUrl,
+          httpStatus: res.status,
+          causeDetail: body,
+        },
+      );
+    }
+
+    let payload: any;
+    try {
+      payload = await res.json();
+    } catch (err: any) {
+      throw new VoiceServiceError(
+        `[KokoroVoiceEngine] KOKORO_TTS_FAILED: invalid JSON from ${synthUrl}: ${err?.message}`,
+        {
+          category: "VOICE_SYNTH_FAILED",
+          providerId: "KOKORO",
+          targetUrl: synthUrl,
+          httpStatus: res.status,
+          causeDetail: err?.message,
+          cause: err,
+        },
+      );
+    }
+
+    const wavB64 = payload?.wav_b64;
+    if (typeof wavB64 !== "string" || wavB64.length === 0) {
+      throw new Error("[KokoroVoiceEngine] KOKORO_TTS_FAILED: response carried no wav_b64 payload");
+    }
+    const audioBuffer = Buffer.from(wavB64, "base64");
+    if (audioBuffer.toString("ascii", 0, 4) !== "RIFF") {
+      throw new Error("[KokoroVoiceEngine] KOKORO_TTS_FAILED: decoded payload is not a RIFF/WAVE container");
+    }
+
+    const dir = outputDir || path.join(process.cwd(), "data", "audio");
+    return verifyAndPublishAudioArtifact(
+      audioBuffer,
+      dir,
+      `voice_kokoro_${randomUUID().substring(0, 8)}`,
+      {
+        provider: "KOKORO",
+        expectedFormat: "wav",
+        qualityClass: "PRIMARY",
+        providerRequestId: typeof payload?.cacheKey === "string" ? payload.cacheKey : undefined,
+        synthesisLatencyMs: Date.now() - startTime,
+      }
+    );
   }
 }
 
@@ -942,9 +1166,17 @@ export class SilentWavVoiceEngine implements IVoiceEngine {
   }
 }
 
+export class VoiceSynthesisFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VoiceSynthesisFailedError";
+  }
+}
+
 export interface VoiceSynthesisOptions {
   allowFallback?: boolean;
   allowSilentFallback?: boolean;
+  allowSilentTestFallback?: boolean;
   allowSystemFallback?: boolean;
   outputDir?: string;
   isProduction?: boolean;
@@ -1088,6 +1320,7 @@ export class VoiceFabric {
     this.engines.set("EDGE", new EdgeVoiceEngine());
     this.engines.set("IBM_TTS", new IBMWatsonTTSVoiceEngine());
     this.engines.set("AUDEXUM", new AudexumTTSVoiceEngine());
+    this.engines.set("KOKORO", new KokoroVoiceEngine());
     this.engines.set("SYSTEM", new SystemVoiceEngine());
     this.engines.set("SILENT_WAV_FALLBACK", new SilentWavVoiceEngine());
 
@@ -1286,39 +1519,130 @@ export class VoiceFabric {
       : (profileIdOrProfile ? this.getProfile(profileIdOrProfile) : this.getProfile("profile_narrator_dramatic"));
 
     const options: VoiceSynthesisOptions = typeof optionsOrOutputDir === "string"
-      ? { outputDir: optionsOrOutputDir, allowFallback: true, isProduction: false }
-      : { allowFallback: false, isProduction: false, ...optionsOrOutputDir };
+      ? { outputDir: optionsOrOutputDir, allowFallback: false, isProduction: process.env.NODE_ENV === "production" }
+      : { allowFallback: false, isProduction: process.env.NODE_ENV === "production", ...optionsOrOutputDir };
 
-    if (options.isProduction === true) {
+    if (options.isProduction === true || process.env.NODE_ENV === "production") {
       options.allowFallback = false;
       options.allowSilentFallback = false;
+      options.allowSilentTestFallback = false;
     }
 
-    const preferredId = profile?.preferredEngine || "GEMINI";
-    const primaryEngine = this.engines.get(preferredId);
+    const envPrimary = (process.env.VOICE_PRIMARY_PROVIDER || "").trim().toUpperCase();
+    const hasKokoroUrl = Boolean(process.env.KOKORO_TTS_URL?.trim());
+    const defaultPrimary = envPrimary || (hasKokoroUrl ? "KOKORO" : "EDGE");
+    const preferredId = profile?.preferredEngine || defaultPrimary;
+    const isDefaultAudibleChain = preferredId === "GEMINI" || preferredId === "EDGE" || preferredId === "KOKORO";
 
+    const primaryEngine = this.engines.get(preferredId);
     let primaryFailure: Error | null = null;
+    let primaryAttemptedLive = false;
     if (primaryEngine && primaryEngine.id !== "SILENT_WAV_FALLBACK") {
       try {
         if (await primaryEngine.isAvailable()) {
+          primaryAttemptedLive = true;
           return await primaryEngine.synthesize(text, profile, options.outputDir);
         } else {
-          primaryFailure = new Error(
-            `[VoiceFabric] LIVE_PROVIDER_REQUIRED: Primary engine ${preferredId} credentials not configured (state: ${primaryEngine.getCredentialState()})`
-          );
+          const credState = primaryEngine.getCredentialState();
+          const targetUrl = (primaryEngine as KokoroVoiceEngine).lastHealthTargetUrl;
+          const healthErr = (primaryEngine as KokoroVoiceEngine).lastHealthError;
+          if (credState === "PRESENT") {
+            primaryFailure = new VoiceServiceError(
+              `[VoiceFabric] VOICE_SERVICE_UNREACHABLE: Primary engine ${preferredId} is configured (state: PRESENT) but unreachable${targetUrl ? ` at ${targetUrl}` : ""}${healthErr ? ` (${healthErr})` : ""}`,
+              {
+                category: "VOICE_SERVICE_UNREACHABLE",
+                providerId: preferredId,
+                targetUrl,
+                causeDetail: healthErr,
+              },
+            );
+          } else {
+            primaryFailure = new VoiceServiceError(
+              `[VoiceFabric] LIVE_PROVIDER_REQUIRED: VOICE_ENGINE_UNCONFIGURED: Primary engine ${preferredId} credentials not configured (state: ${credState})`,
+              {
+                category: "VOICE_ENGINE_UNCONFIGURED",
+                providerId: preferredId,
+                causeDetail: `credential state: ${credState}`,
+              },
+            );
+          }
         }
       } catch (err: any) {
+        primaryAttemptedLive = true;
         primaryFailure = err;
         console.warn(`[VoiceFabric] Primary engine ${primaryEngine.id} failed: ${err.message}.`);
       }
     }
 
-    // Production paths strictly refuse any degraded fallback
+    // Audible-to-audible live provider failover (never silent WAV):
+    // When a live provider in the chain hits 429 / 5xx / timeout / unreachable,
+    // immediately fail over to the next configured live audible provider.
+    if (primaryAttemptedLive || isDefaultAudibleChain) {
+      const baseChain = hasKokoroUrl ? ["KOKORO", "EDGE", "GEMINI"] : ["EDGE", "KOKORO", "GEMINI"];
+      const failoverOrder = baseChain.filter((id) => id !== preferredId);
+      for (const candidateId of failoverOrder) {
+        const candidate = this.engines.get(candidateId);
+        if (!candidate || !(await candidate.isAvailable())) continue;
+        try {
+          const substituted = await candidate.synthesize(text, profile, options.outputDir);
+          VoiceFabric.assertAudibleAudio(substituted.localPath);
+          console.warn(
+            `[VoiceFabric] VOICE_PROVIDER_FAILOVER: primary ${preferredId} failed (${primaryFailure?.message || "unavailable"}); narration produced by live audible provider ${candidateId}.`,
+          );
+          return {
+            ...substituted,
+            qualityClass: "FALLBACK",
+            isFallback: true,
+            fallbackReason: primaryFailure?.message || `Primary engine ${preferredId} unavailable`,
+          };
+        } catch (substituteErr: any) {
+          console.warn(`[VoiceFabric] Audible failover engine ${candidateId} failed: ${substituteErr.message}`);
+        }
+      }
+    }
+
+    // Production paths strictly refuse any silent/degraded fallback
     if (options.allowFallback === false || options.isProduction === true) {
+      if (primaryFailure instanceof VoiceServiceError) {
+        throw new VoiceServiceError(
+          `[VoiceFabric:LIVE_PROVIDER_REQUIRED] ${primaryFailure.message} (silent fallback is disabled on production synthesis path).`,
+          {
+            category: primaryFailure.category,
+            providerId: primaryFailure.providerId,
+            targetUrl: primaryFailure.targetUrl,
+            httpStatus: primaryFailure.httpStatus,
+            causeDetail: primaryFailure.causeDetail,
+            cause: primaryFailure,
+          },
+        );
+      }
       const detail = primaryFailure ? primaryFailure.message : `Primary engine ${preferredId} credentials not configured`;
       throw new Error(
         `[VoiceFabric:LIVE_PROVIDER_REQUIRED] ${detail} (silent fallback is disabled on production synthesis path).`
       );
+    }
+
+    // A configured-but-unreachable primary must not be answered with silence while a
+    // real engine is healthy. Production never reaches this point (fallback is off).
+    for (const candidateId of ["GEMINI", "EDGE", "KOKORO"]) {
+      if (candidateId === preferredId) continue;
+      const candidate = this.engines.get(candidateId);
+      if (!candidate || !(await candidate.isAvailable())) continue;
+      try {
+        const substituted = await candidate.synthesize(text, profile, options.outputDir);
+        VoiceFabric.assertAudibleAudio(substituted.localPath);
+        console.warn(
+          `[VoiceFabric] VOICE_PROVIDER_SUBSTITUTED: primary ${preferredId} unavailable (${primaryFailure?.message || "not routable"}); narration produced by ${candidateId}.`,
+        );
+        return {
+          ...substituted,
+          qualityClass: "FALLBACK",
+          isFallback: true,
+          fallbackReason: primaryFailure?.message || `Primary engine ${preferredId} unavailable`,
+        };
+      } catch (substituteErr: any) {
+        console.warn(`[VoiceFabric] Substitute engine ${candidateId} failed: ${substituteErr.message}`);
+      }
     }
 
     // Optional system speech fallback if explicitly requested
@@ -1336,6 +1660,12 @@ export class VoiceFabric {
     }
 
     // Explicitly marked DEGRADED_FALLBACK for test/development opt-in only
+    if (options.allowSilentTestFallback !== true || process.env.NODE_ENV === "production") {
+      throw new VoiceSynthesisFailedError(
+        `[VoiceFabric] Silent/degraded audio fallback is disabled (primary: ${preferredId}${primaryFailure ? `, error: ${primaryFailure.message}` : ""}).`,
+      );
+    }
+
     const fallbackEngine = this.engines.get("SILENT_WAV_FALLBACK") as SilentWavVoiceEngine;
     return fallbackEngine.synthesize(
       text,
@@ -1354,6 +1684,9 @@ export class VoiceFabric {
   }
 
   private registerDefaultProfiles(): void {
+    // A configured local Kokoro service takes precedence so narration does not
+    // depend on hosted TTS quotas (KOKORO_TTS_URL is opt-in per deployment).
+    const preferredEngine = process.env.KOKORO_TTS_URL?.trim() ? "KOKORO" : "EDGE";
     this.registerProfile({
       profileId: "profile_narrator_dramatic",
       name: "Deep Dramatic Narrator",
@@ -1362,7 +1695,7 @@ export class VoiceFabric {
       pitch: -0.2,
       speed: 1.05,
       tone: "DRAMATIC",
-      preferredEngine: "GEMINI",
+      preferredEngine,
     });
 
     this.registerProfile({
@@ -1373,7 +1706,7 @@ export class VoiceFabric {
       pitch: 0.1,
       speed: 1.15,
       tone: "CURIOUS",
-      preferredEngine: "GEMINI",
+      preferredEngine,
     });
   }
 }

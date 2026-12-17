@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,6 +23,42 @@ from floors.floor02_scripting.app.domain.script_models import NarrativeFormat
 
 logger = structlog.get_logger(__name__)
 
+# A burst of concurrent floor calls can hit the provider's per-minute limit even
+# when the key is healthy. Retry only rate limits and transient transport
+# failures, with a bounded budget so the DAG never hangs on a provider.
+LLM_MAX_ATTEMPTS = int(os.getenv("FLOOR02_LLM_MAX_ATTEMPTS", "3"))
+LLM_BACKOFF_SECONDS = (2.0, 4.0)
+# Gemini's free tier counts requests per minute and reports the reset window, so
+# a burst that saturates the minute needs a wait that crosses it (up to 60 s).
+LLM_MAX_TOTAL_WAIT_SECONDS = float(os.getenv("FLOOR02_LLM_MAX_TOTAL_WAIT_SECONDS", "60"))
+RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
+class ProviderRateLimited(RuntimeError):
+    """Retry budget exhausted on a retryable provider response."""
+
+    code = "PROVIDER_RATE_LIMITED"
+
+
+def _retry_after_seconds(exc: urllib.error.HTTPError) -> Optional[float]:
+    headers = getattr(exc, "headers", None)
+    raw = headers.get("Retry-After") if headers else None
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        pass
+    # Providers that omit the header carry the wait in the body, e.g. Gemini's
+    # "retryDelay": "13s" or "Please try again in 13.32s".
+    try:
+        body = exc.read().decode("utf-8", "replace")
+    except Exception:
+        return None
+    match = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body) or re.search(
+        r"try again in (\d+(?:\.\d+)?)\s*s", body, re.IGNORECASE
+    )
+    return float(match.group(1)) if match else None
+
+
 
 class LLMNarrativeAdapter:
     """Provider-neutral model adapter with explicit deterministic fallback."""
@@ -32,10 +70,19 @@ class LLMNarrativeAdapter:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
     ) -> None:
-        self.provider = provider or settings.DEFAULT_LLM_PROVIDER
-        self.model = model or settings.DEFAULT_LLM_MODEL
-        self.api_key = api_key or os.getenv("FLOOR02_LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")
-        self.base_url = base_url or settings.DEFAULT_LLM_BASE_URL
+        omni_base = (os.getenv("OMNIROUTE_BASE_URL") or "").strip()
+        omni_key = (os.getenv("OMNIROUTE_API_KEY") or "").strip()
+        omni_model = (os.getenv("OMNIROUTE_MODEL") or "").strip()
+        if not api_key and not base_url and omni_base and omni_key:
+            self.provider = "openai_compatible"
+            self.model = model or omni_model or settings.DEFAULT_LLM_MODEL
+            self.api_key = omni_key
+            self.base_url = omni_base
+        else:
+            self.provider = provider or settings.DEFAULT_LLM_PROVIDER
+            self.model = model or settings.DEFAULT_LLM_MODEL
+            self.api_key = api_key or os.getenv("FLOOR02_LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")
+            self.base_url = base_url or settings.DEFAULT_LLM_BASE_URL
 
     def is_available(self) -> bool:
         return bool(self.api_key and self.api_key.strip())
@@ -47,22 +94,94 @@ class LLMNarrativeAdapter:
 
     def _post_json(self, url: str, payload: Dict[str, Any], headers: Dict[str, str]) -> Dict[str, Any]:
         body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={"Content-Type": "application/json", **headers},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=settings.REQUEST_TIMEOUT_SECONDS) as resp:
-            raw = resp.read(settings.MAX_RESPONSE_BYTES + 1)
-            if len(raw) > settings.MAX_RESPONSE_BYTES:
-                raise RuntimeError("LLM response exceeded configured size limit")
-            return json.loads(raw.decode("utf-8"))
+        waited = 0.0
+        for attempt in range(1, LLM_MAX_ATTEMPTS + 1):
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json", **headers},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=settings.REQUEST_TIMEOUT_SECONDS) as resp:
+                    raw = resp.read(settings.MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > settings.MAX_RESPONSE_BYTES:
+                        raise RuntimeError("LLM response exceeded configured size limit")
+                    return json.loads(raw.decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                # Contract errors (bad request, auth, unknown model) are not
+                # transient: retrying them only burns the budget.
+                if exc.code not in RETRYABLE_HTTP_STATUS:
+                    raise
+                if attempt >= LLM_MAX_ATTEMPTS:
+                    raise ProviderRateLimited(
+                        f"PROVIDER_RATE_LIMITED after {attempt} attempts (HTTP {exc.code})"
+                    ) from exc
+                retry_after = _retry_after_seconds(exc)
+                wait = (
+                    retry_after
+                    if retry_after is not None
+                    else LLM_BACKOFF_SECONDS[min(attempt - 1, len(LLM_BACKOFF_SECONDS) - 1)]
+                )
+                if waited + wait > LLM_MAX_TOTAL_WAIT_SECONDS:
+                    raise ProviderRateLimited(
+                        f"PROVIDER_RATE_LIMITED: retry after {wait:.0f}s exceeds the "
+                        f"{LLM_MAX_TOTAL_WAIT_SECONDS:.0f}s budget"
+                    ) from exc
+                logger.warning(
+                    "floor02_llm_retry_http", attempt=attempt, status=exc.code, wait_seconds=wait
+                )
+                time.sleep(wait)
+                waited += wait
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if attempt >= LLM_MAX_ATTEMPTS:
+                    raise ProviderRateLimited(
+                        f"PROVIDER_RATE_LIMITED: provider unreachable after {attempt} attempts ({exc})"
+                    ) from exc
+                wait = LLM_BACKOFF_SECONDS[min(attempt - 1, len(LLM_BACKOFF_SECONDS) - 1)]
+                if waited + wait > LLM_MAX_TOTAL_WAIT_SECONDS:
+                    raise ProviderRateLimited(
+                        f"PROVIDER_RATE_LIMITED: retry wait exceeds the "
+                        f"{LLM_MAX_TOTAL_WAIT_SECONDS:.0f}s budget ({exc})"
+                    ) from exc
+                logger.warning(
+                    "floor02_llm_retry_transport", attempt=attempt, error=str(exc), wait_seconds=wait
+                )
+                time.sleep(wait)
+                waited += wait
+        raise ProviderRateLimited("PROVIDER_RATE_LIMITED: retry budget exhausted")
 
-    def _generate_json_model(self, prompt: str, system: str) -> Dict[str, Any]:
-        if not self.is_available():
-            raise RuntimeError("Floor 02 model credentials are not configured")
+    @staticmethod
+    def _extract_json_object(raw_text: str) -> Dict[str, Any]:
+        cleaned = (raw_text or "").strip()
+        fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, re.IGNORECASE)
+        if fence_match:
+            cleaned = fence_match.group(1).strip()
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+            if isinstance(parsed, list):
+                return {"candidates": parsed}
+        except json.JSONDecodeError:
+            pass
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            candidate = cleaned[start : end + 1]
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                repaired = re.sub(r",\s*([}\]])", r"\1", candidate)
+                repaired = re.sub(r'([{\[,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)', r'\1"\2"\3', repaired)
+                parsed = json.loads(repaired)
+                if isinstance(parsed, dict):
+                    return parsed
+        raise json.JSONDecodeError("No JSON object found", cleaned, 0)
 
+    def _call_json_model_once(self, prompt: str, system: str, temperature: float = 0.35) -> str:
         provider = self.provider.lower()
         if provider == "gemini":
             url = (
@@ -76,30 +195,45 @@ class LLMNarrativeAdapter:
                 "systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": {
-                    "temperature": 0.35,
+                    "temperature": temperature,
                     "responseMimeType": "application/json",
                 },
             }
             data = self._post_json(url, payload, {})
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
-        else:
-            url = self._openai_base() + "/chat/completions"
-            payload = {
-                "model": self.model,
-                "temperature": 0.35,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-            }
-            data = self._post_json(url, payload, {"Authorization": f"Bearer {self.api_key}"})
-            text = data["choices"][0]["message"]["content"]
+            return data["candidates"][0]["content"]["parts"][0]["text"] or ""
+        url = self._openai_base() + "/chat/completions"
+        payload = {
+            "model": self.model,
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        data = self._post_json(url, payload, {"Authorization": f"Bearer {self.api_key}"})
+        msg = data["choices"][0]["message"]
+        return msg.get("content") or msg.get("reasoning_content") or ""
 
+    def _generate_json_model(self, prompt: str, system: str) -> Dict[str, Any]:
+        if not self.is_available():
+            raise RuntimeError("Floor 02 model credentials are not configured")
+
+        text = self._call_json_model_once(prompt, system, temperature=0.35)
         try:
-            return json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError("Model returned non-JSON structured output") from exc
+            return self._extract_json_object(text)
+        except json.JSONDecodeError:
+            logger.warning("floor02_llm_json_retry", raw_len=len(text or ""), raw_head=(text or "")[:160])
+            retry_prompt = (
+                f"{prompt}\n\nCRITICAL: Return ONLY a single valid JSON object. "
+                "Do not include markdown fences, commentary, or trailing text."
+            )
+            retry_text = self._call_json_model_once(retry_prompt, system, temperature=0.1)
+            try:
+                return self._extract_json_object(retry_text)
+            except json.JSONDecodeError as exc:
+                logger.error("floor02_llm_json_failed", raw_len=len(retry_text or ""), raw_head=(retry_text or "")[:160])
+                raise RuntimeError("Model returned non-JSON structured output") from exc
 
     def generate_candidates(
         self,

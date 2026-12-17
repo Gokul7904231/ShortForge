@@ -1,0 +1,25 @@
+filters:
+  and:
+    - file.inFolder("team/daily-reports")
+    - team_doc_type == "daily-report"
+properties:
+  report_date:
+    displayName: Date
+  worked_staff:
+    displayName: Worked Staff
+  completed_count:
+    displayName: Completed
+  blocked_count:
+    displayName: Blocked
+  top_blocker:
+    displayName: Top Blocker
+views:
+  - type: table
+    name: Daily Engraved Reports
+    order:
+      - report_date
+      - file.name
+      - worked_staff
+      - completed_count
+      - blocked_count
+      - top_blocker

@@ -33,6 +33,7 @@ export async function POST(request: NextRequest) {
       jobId,
       status,
       attemptId,
+      workerId,
       videoUrl,
       videoSizeMb,
       renderDurationSeconds,
@@ -56,6 +57,13 @@ export async function POST(request: NextRequest) {
     if (!jobId || !status) {
       return NextResponse.json(
         { success: false, error: "Missing required fields: jobId and status" },
+        { status: 400 }
+      );
+    }
+
+    if (attemptId === undefined || attemptId === null || typeof attemptId !== "number" || !Number.isFinite(attemptId)) {
+      return NextResponse.json(
+        { success: false, error: "Missing or invalid required field: attemptId" },
         { status: 400 }
       );
     }
@@ -133,39 +141,90 @@ export async function POST(request: NextRequest) {
       await releaseLegacyGenerationSlot(userId, jobId);
     };
 
-    // 2. Remote Render State Machine — Attempt Monotonicity & Idempotency
-    const stateMachine = RemoteRenderStateMachine.getInstance();
-    if (!stateMachine.getJob(jobId)) {
-      stateMachine.registerJob({
-        jobId,
-        attemptId: (jobData as any).attemptId || 1,
-      });
-    }
-    const smResult = stateMachine.handleCallback(jobId, attemptId, {
-      status,
-      videoUrl,
-      artifactSha256,
-      error,
-    });
+    // 2. Durable Attempt Monotonicity & Idempotency (Firestore transaction when db available, else state machine)
+    if (db) {
+      const txResult = await db.runTransaction(async (tx) => {
+        const docRef = db!.collection("videos").doc(jobId);
+        const snap = await tx.get(docRef);
+        const data = (snap.exists ? snap.data() : jobData) as any;
+        const activeAttempt = typeof data?.attemptId === "number" ? data.attemptId : 1;
 
-    if (!smResult.accepted) {
-      return NextResponse.json(
-        { success: false, error: smResult.reason, currentAttempt: smResult.currentAttempt },
-        { status: 409 }
-      );
-    }
-
-    if (smResult.idempotent || (jobData.status === "completed" && status === "completed")) {
-      return NextResponse.json({
-        success: true,
-        jobId,
-        status: "completed",
-        videoUrl: jobData.videoUrl,
-        driveFileId: (jobData as any).driveFileId || null,
-        driveUrl: (jobData as any).driveUrl || null,
-        artifactSha256: (jobData as any).artifactSha256 || null,
-        message: "Job already marked completed (idempotent callback).",
+        if (data?.workerId && workerId && data.workerId !== workerId) {
+          return { accepted: false, status: 409, reason: `WORKER_MISMATCH: expected ${data.workerId}, got ${workerId}`, currentAttempt: activeAttempt };
+        }
+        if (attemptId !== activeAttempt) {
+          return {
+            accepted: false,
+            status: 409,
+            reason: attemptId < activeAttempt
+              ? `STALE_ATTEMPT: Callback attempt (${attemptId}) < active attempt (${activeAttempt})`
+              : `FUTURE_ATTEMPT: Callback attempt (${attemptId}) > active attempt (${activeAttempt})`,
+            currentAttempt: activeAttempt,
+          };
+        }
+        if (data?.status === "completed" || data?.status === "failed") {
+          return { accepted: true, deduplicated: true, existingStatus: data.status };
+        }
+        if (status === "completed") {
+          tx.set(docRef, { status: "verifying", updatedAt: new Date().toISOString() }, { merge: true });
+        }
+        return { accepted: true, deduplicated: false };
       });
+
+      if (!txResult.accepted) {
+        return NextResponse.json(
+          { success: false, error: txResult.reason, currentAttempt: txResult.currentAttempt },
+          { status: txResult.status || 409 }
+        );
+      }
+      if (txResult.deduplicated) {
+        return NextResponse.json({
+          success: true,
+          deduplicated: true,
+          jobId,
+          status: txResult.existingStatus,
+          videoUrl: jobData.videoUrl || null,
+          driveFileId: (jobData as any).driveFileId || null,
+          driveUrl: (jobData as any).driveUrl || null,
+          artifactSha256: (jobData as any).artifactSha256 || null,
+          message: `Job already marked ${txResult.existingStatus} (idempotent callback).`,
+        });
+      }
+    } else {
+      const stateMachine = RemoteRenderStateMachine.getInstance();
+      if (!stateMachine.getJob(jobId)) {
+        stateMachine.registerJob({
+          jobId,
+          attemptId: (jobData as any).attemptId || 1,
+        });
+      }
+      const smResult = stateMachine.handleCallback(jobId, attemptId, {
+        status,
+        videoUrl,
+        artifactSha256,
+        error,
+      });
+
+      if (!smResult.accepted) {
+        return NextResponse.json(
+          { success: false, error: smResult.reason, currentAttempt: smResult.currentAttempt },
+          { status: 409 }
+        );
+      }
+
+      if (smResult.idempotent || (jobData.status === "completed" && status === "completed") || (jobData.status === "failed" && status === "failed")) {
+        return NextResponse.json({
+          success: true,
+          deduplicated: true,
+          jobId,
+          status: jobData.status,
+          videoUrl: jobData.videoUrl || null,
+          driveFileId: (jobData as any).driveFileId || null,
+          driveUrl: (jobData as any).driveUrl || null,
+          artifactSha256: (jobData as any).artifactSha256 || null,
+          message: `Job already marked ${jobData.status} (idempotent callback).`,
+        });
+      }
     }
 
     // 3. Handle Status Transitions & Idempotent Quota Reconciliations
@@ -349,7 +408,7 @@ export async function POST(request: NextRequest) {
         videoUrl: finalVideoUrl,
         driveFileId: driveFileId || (jobData as any).driveFileId,
         driveUrl: driveUrl || (jobData as any).driveUrl,
-        artifactSha256: artifactSha256 || null,
+        artifactSha256: finalSha256,
         message: "Render completed, verified delivery artifact recorded, and quota consumption finalized successfully.",
       });
     }

@@ -84,6 +84,7 @@ class FrameEngine:
         caption_text: str = "",
         safe_top: int = 160,
         safe_bottom: int = 320,
+        platform: str = "union",
     ):
         shot_time = max(0.0, (frame_index - shot.start_frame) / float(max(1, self.fps)))
         shot_progress = self.clock.calculate_progress(
@@ -113,6 +114,7 @@ class FrameEngine:
             caption_text=caption_text,
             safe_top=safe_top,
             safe_bottom=safe_bottom,
+            platform=platform,
         )
         return render_feature_stack(
             img,
@@ -162,6 +164,7 @@ class FrameEngine:
         scene_frame_index: int,
         safe_top: int = 160,
         safe_bottom: int = 320,
+        platform: str = "union",
     ) -> bytes:
         """
         Renders a single composition frame, including lowered transforms,
@@ -180,6 +183,7 @@ class FrameEngine:
                 transparent=False,
                 safe_top=safe_top,
                 safe_bottom=safe_bottom,
+                platform=platform,
             )
             in_img = self._render_shot(
                 scene,
@@ -188,6 +192,7 @@ class FrameEngine:
                 transparent=False,
                 safe_top=safe_top,
                 safe_bottom=safe_bottom,
+                platform=platform,
             )
             return transition_mix(out_img, in_img, kind, progress).tobytes()
 
@@ -218,6 +223,7 @@ class FrameEngine:
                 caption_text=scene.narration_text,
                 safe_top=safe_top,
                 safe_bottom=safe_bottom,
+                platform=platform,
             )
             return empty.tobytes()
 
@@ -231,6 +237,7 @@ class FrameEngine:
                 caption_text=scene.narration_text if index == 0 else "",
                 safe_top=safe_top,
                 safe_bottom=safe_bottom,
+                platform=platform,
             )
             if frame_image is None:
                 frame_image = rendered

@@ -7,6 +7,7 @@ import { POST as claimPost } from "@/app/api/rendering/instabox/claim/route";
 import { InstaBoxFleetRegistry } from "../core/compute/instabox/InstaBoxFleetRegistry";
 import { ControlPlaneCircuitBreaker } from "../core/compute/instabox/ControlPlaneCircuitBreaker";
 import { ComputeGateway } from "../core/compute/gateway/ComputeGateway";
+import { KOKORO_NARRATOR_VOICES } from "@/lib/kokoro-voices";
 
 describe("SF-VOICE-001 V2: Voice Registry & Control-Plane Plumbing", () => {
   const originalEnv = { ...process.env };
@@ -98,6 +99,62 @@ describe("SF-VOICE-001 V2: Voice Registry & Control-Plane Plumbing", () => {
     expect([500, 502]).toContain(dispatchRes.status);
   });
 
+  it("accepts every selected Kokoro narrator voice and threads it into manifest.voiceId", async () => {
+    const acceptedVoices = ["am_michael", "bf_emma", "bm_fable"];
+
+    for (const [index, voiceId] of acceptedVoices.entries()) {
+      const jobId = `voice-plumbing-selected-${index}`;
+      const dispatchReq = new NextRequest(
+        "http://localhost:3000/api/rendering/instabox/dispatch",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${ADMIN_SECRET}`,
+          },
+          body: JSON.stringify({
+            jobId,
+            targetNodeId: "box2",
+            topic: "Selected narrator voice test",
+            duration: 1,
+            voiceId,
+          }),
+        },
+      );
+
+      const dispatchPromise = dispatchPost(dispatchReq);
+
+      let claimJson: any = null;
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const claimReq = new NextRequest("http://localhost:3000/api/rendering/instabox/claim", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${BOX2_SECRET}`,
+          },
+          body: JSON.stringify({ workerId: "instabox-box2" }),
+        });
+        const claimRes = await claimPost(claimReq);
+        claimJson = await claimRes.json();
+        if (claimJson.claimed) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      expect(claimJson?.claimed).toBe(true);
+      expect(claimJson?.manifest?.voiceId).toBe(voiceId);
+
+      registry.failActiveJob(
+        "instabox-box2",
+        claimJson.executionToken,
+        "Test cleanup after verifying a selected narrator voice",
+        1,
+      );
+      const dispatchRes = await dispatchPromise;
+      expect([500, 502]).toContain(dispatchRes.status);
+    }
+  });
+
   it("fails closed when dispatching voiceId='does_not_exist'", async () => {
     const dispatchReq = new NextRequest("http://localhost:3000/api/rendering/instabox/dispatch", {
       method: "POST",
@@ -128,11 +185,13 @@ describe("SF-VOICE-001 V2: Voice Registry & Control-Plane Plumbing", () => {
       "import json, sys",
       "sys.path.insert(0, 'services/rendering-engine')",
       "from core.voice_registry import DEFAULT_VOICE, VOICES, UnknownVoiceError, resolve",
+      "expected = json.loads(sys.argv[1])",
+      "assert sorted(VOICES) == sorted(expected), (sorted(VOICES), sorted(expected))",
+      "for vid in expected:",
+      "    entry = resolve(vid)",
+      "    assert entry['id'] == vid and entry['license'] == 'Apache-2.0' and entry['enabled'] is True",
       "assert DEFAULT_VOICE == 'af_heart'",
-      "assert VOICES['af_heart']['license'] == 'Apache-2.0' and VOICES['af_heart']['enabled'] is True",
-      "assert VOICES['af_bella']['license'] == 'Apache-2.0' and VOICES['af_bella']['enabled'] is True",
       "assert resolve(None)['id'] == 'af_heart'",
-      "assert resolve('af_bella')['id'] == 'af_bella'",
       "try:",
       "    resolve('does_not_exist')",
       "    raise AssertionError('Expected UnknownVoiceError')",
@@ -141,10 +200,14 @@ describe("SF-VOICE-001 V2: Voice Registry & Control-Plane Plumbing", () => {
       "print(json.dumps({'ok': True}))",
     ].join("\n");
 
-    const stdout = execFileSync("python", ["-c", script], {
-      cwd: repoRoot,
-      encoding: "utf-8",
-    });
+    const stdout = execFileSync(
+      "python",
+      ["-c", script, JSON.stringify(KOKORO_NARRATOR_VOICES)],
+      {
+        cwd: repoRoot,
+        encoding: "utf-8",
+      },
+    );
     expect(JSON.parse(stdout.trim())).toEqual({ ok: true });
   });
 });

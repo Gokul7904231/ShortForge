@@ -22,7 +22,14 @@ class EngineDiscoveryClass {
     if (this.initialized) return this.discovered;
 
     // 1. Discover official disk-based content engines
-    const entries = fs.readdirSync(ENGINES_DIR, { withFileTypes: true });
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(ENGINES_DIR, { withFileTypes: true });
+    } catch (err: any) {
+      // Serverless functions ship only traced files. The engine modules are
+      // bundled, so a missing directory must not fail the whole request.
+      console.warn(`[EngineDiscovery] Cannot scan ${ENGINES_DIR}: ${err?.message ?? err}`);
+    }
     const engineDirs = entries.filter(
       (e) => e.isDirectory() && !SKIP_DIRS.has(e.name)
     );

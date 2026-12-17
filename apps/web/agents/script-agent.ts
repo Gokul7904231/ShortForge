@@ -37,6 +37,7 @@ function safeJsonParse<T>(text: string): T | null {
     } catch {
       try {
         jsonStr = jsonStr.replace(/,\s*([}\]])/g, "$1");
+        jsonStr = jsonStr.replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g, '$1"$2"$3');
         return JSON.parse(jsonStr) as T;
       } catch {
         return null;
@@ -355,16 +356,26 @@ Return JSON only in this exact shape:
 {"scenes":[{"contactText":"...","imagePrompt":"..."}]}
 `;
 
-  const raw = await llm.generateText({
-    prompt,
-    system,
-    temperature: 0.7,
-    maxTokens: 950,
-  });
-
-  const parsed = safeJsonParse<{
-    scenes: Array<{ contactText: string; imagePrompt: string }>;
-  }>(raw);
+  let parsed: { scenes: Array<{ contactText: string; imagePrompt: string }> } | null = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const attemptPrompt =
+      attempt === 1
+        ? prompt
+        : `${prompt}\nCRITICAL: Your previous response was not valid JSON. Output ONLY a single raw JSON object matching {"scenes":[{"contactText":"...","imagePrompt":"..."}]} with no markdown or prose.`;
+    const raw = await llm.generateText({
+      prompt: attemptPrompt,
+      system,
+      temperature: attempt === 1 ? 0.7 : 0.2,
+      maxTokens: 950,
+    });
+    const candidate = safeJsonParse<{
+      scenes: Array<{ contactText: string; imagePrompt: string }>;
+    }>(raw);
+    if (candidate?.scenes && Array.isArray(candidate.scenes) && candidate.scenes.length > 0) {
+      parsed = candidate;
+      break;
+    }
+  }
 
   if (!parsed?.scenes || !Array.isArray(parsed.scenes)) {
     throw new Error("ScriptAgent failed to parse model output as JSON.");

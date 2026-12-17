@@ -18,7 +18,6 @@ import {
   LocalComputeProvider,
   KaggleComputeProvider,
   LightningComputeProvider,
-  PersistentWorkerComputeProvider,
   ComputeJob,
   DEFAULT_COMPUTE_POLICY,
   ContentAddressedStore,
@@ -34,11 +33,10 @@ describe('FactoryOS Distributed Compute Fabric: Provider Qualification', () => {
   });
 
   describe('1. Provider Activation Boundaries & Config Validation', () => {
-    it('validates configuration requirements for all 4 canonical providers', () => {
+    it('validates configuration requirements for canonical providers', () => {
       const local = new LocalComputeProvider();
       const kaggle = new KaggleComputeProvider();
       const lightning = new LightningComputeProvider();
-      const persistent = new PersistentWorkerComputeProvider();
 
       // Local provider: ready by default
       const localVal = local.validateConfiguration();
@@ -55,11 +53,6 @@ describe('FactoryOS Distributed Compute Fabric: Provider Qualification', () => {
       const lightningVal = lightning.validateConfiguration();
       expect(lightningVal.isConfigured).toBe(false);
       expect(lightningVal.missingKeys).toContain('LIGHTNING_API_KEY');
-
-      // Persistent Worker: blocked when unconfigured
-      const persistentVal = persistent.validateConfiguration();
-      expect(persistentVal.isConfigured).toBe(false);
-      expect(persistentVal.missingKeys).toContain('RENDER_WORKER_URL');
     });
 
     it('guarantees uncredentialed remote providers return FAILED code 126 and zero synthetic artifacts', async () => {

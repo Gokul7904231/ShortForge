@@ -30,7 +30,7 @@ export interface DeliveryArtifact {
   driveFileId?: string;
   driveFolderId?: string;
   uploadedAt?: string;
-  deliveryMethod: "GOOGLE_DRIVE" | "LOCAL_OUTBOX";
+  deliveryMethod: "GOOGLE_DRIVE" | "CLOUDINARY" | "LOCAL_OUTBOX";
   verified: boolean;
   storageUrl?: string;
   sha256?: string;

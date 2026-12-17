@@ -238,17 +238,19 @@ class CapabilityManagerClass {
   CUDA: ${cudaAvailable}
   FFmpeg: ${ffmpegVersion}`);
 
-    // Asynchronously warm up local voice models and run diagnostics
-    Promise.resolve().then(async () => {
-      try {
-        const { supertonicProvider } = await import("../voice/providers/supertonic");
-        const { VoiceDoctor } = await import("../voice/voice-doctor");
-        await supertonicProvider.preloadModel();
-        await VoiceDoctor.runDiagnostics();
-      } catch (err: any) {
-        console.warn("[CapabilityManager] Voice diagnostics warmup failed:", err.message);
-      }
-    });
+    // Asynchronously warm up local voice models and run diagnostics only when explicitly enabled.
+    if (process.env.ENABLE_BOOT_VOICE_DIAGNOSTICS === "true") {
+      Promise.resolve().then(async () => {
+        try {
+          const { supertonicProvider } = await import("../voice/providers/supertonic");
+          const { VoiceDoctor } = await import("../voice/voice-doctor");
+          await supertonicProvider.preloadModel();
+          await VoiceDoctor.runDiagnostics();
+        } catch (err: any) {
+          console.warn("[CapabilityManager] Voice diagnostics warmup failed:", err.message);
+        }
+      });
+    }
   }
 
   /** Check if the capability or encoder is available */

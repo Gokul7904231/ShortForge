@@ -65,10 +65,21 @@ class TopicIntelligenceWorker:
                 most_similar_topic = mem_topic
                 best_similarity_details = details
 
-        if not settings.allow_duplicate_topics and max_similarity >= settings.similarity_rejection_threshold:
-            verdict = UniquenessVerdict.DUPLICATE_IN_MEMORY
+        allow_duplicates = settings.allow_duplicate_topics or inp.topic_dedupe == "allow"
+
+        if max_similarity >= settings.similarity_rejection_threshold:
+            verdict = (
+                UniquenessVerdict.SIMILAR_TO_MEMORY
+                if allow_duplicates
+                else UniquenessVerdict.DUPLICATE_IN_MEMORY
+            )
+            prefix = (
+                "Duplicate topic allowed by dedupe policy"
+                if allow_duplicates
+                else "Topic is duplicate of memory record"
+            )
             reason = (
-                f"Topic is duplicate of memory record: '{most_similar_topic}' "
+                f"{prefix}: '{most_similar_topic}' "
                 f"(hybrid similarity: {max_similarity:.2f})"
             )
         elif max_similarity >= settings.similarity_warning_threshold:

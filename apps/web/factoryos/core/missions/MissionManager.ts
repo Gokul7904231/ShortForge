@@ -745,6 +745,8 @@ export class MissionManager {
       }
     }
 
+    // Progress is published by the DAG executor (OverseerControlPlane onProgress):
+    // the mission's own per-floor counter never sees F06/F07, so it froze at 5/7.
     this.activeMissions.set(missionId, updated);
     return structuredClone(updated);
   }

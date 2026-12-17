@@ -92,10 +92,25 @@ export class TaskDAGExecutor {
   async executeDAG(
     dag: TaskDAG,
     executors: Record<string, TaskExecutorFunction>,
-    options?: { maxParallelTasks?: number; executionTimeoutMs?: number; missionId?: string }
+    options?: {
+      maxParallelTasks?: number;
+      executionTimeoutMs?: number;
+      missionId?: string;
+      /** Called with (settledNodes, totalNodes) so callers can expose real progress. */
+      onProgress?: (completed: number, total: number) => void;
+    }
   ): Promise<TaskDAG> {
     dag.status = "RUNNING";
     await this.repository.saveDAG(dag);
+
+    const totalNodes = Object.keys(dag.nodes).length;
+    const reportProgress = () => {
+      const settled = Object.values(dag.nodes).filter(
+        (n) => n.status === "SUCCEEDED" || n.status === "FAILED" || n.status === "CANCELLED",
+      ).length;
+      options?.onProgress?.(settled, totalNodes);
+    };
+    reportProgress();
 
     const maxParallel = options?.maxParallelTasks && options.maxParallelTasks > 0 ? options.maxParallelTasks : Infinity;
     const executionTimeoutMs =
@@ -245,10 +260,11 @@ export class TaskDAGExecutor {
             }
           } catch (err) {
             const errorMsg = err instanceof Error ? err.message : String(err);
+            const nonRetryable = (err as { retryable?: boolean } | null)?.retryable === false;
             console.error(
               `[TaskDAGExecutor] run=${dag.goalId} task=${node.taskId} phase=execute-error attempt=${node.attemptCount}: ${errorMsg}`,
             );
-            if (node.attemptCount < node.maxAttempts) {
+            if (!nonRetryable && node.attemptCount < node.maxAttempts) {
               node.status = "RETRYING";
               if (this.eventBus) {
                 await this.eventBus.publish("TASK_RETRYING", {
@@ -285,6 +301,7 @@ export class TaskDAGExecutor {
               }
             }
           } finally {
+            reportProgress();
             if (heartbeatTimer) clearInterval(heartbeatTimer);
             if (this.leaseManager && leaseAcquired) {
               if (leaseFencingToken !== undefined) {

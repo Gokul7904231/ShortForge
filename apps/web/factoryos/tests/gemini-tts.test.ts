@@ -1,7 +1,7 @@
-import { describe, it, expect } from "vitest";
+﻿import { describe, it, expect, vi } from "vitest";
 import { GeminiTTSProvider } from "../core/voice/GeminiTTSProvider";
 
-describe("FactoryOS — Gemini 3.1 Flash TTS Live Voice Suite", () => {
+describe("FactoryOS â€” Gemini 3.1 Flash TTS Live Voice Suite", () => {
   it("01: Configures Gemini 3.1 Flash TTS as the preferred model", () => {
     expect(GeminiTTSProvider.PREFERRED_MODEL).toBe("gemini-3.1-flash-tts-preview");
   });
@@ -20,4 +20,30 @@ describe("FactoryOS — Gemini 3.1 Flash TTS Live Voice Suite", () => {
       provider.synthesizeSpeech({ transcript: "Testing live audio generation." })
     ).rejects.toThrow("VOICE_GENERATION_UNAVAILABLE");
   });
+
+  it("04: The timeout is configurable because a 60s narration takes ~20s to render", async () => {
+    const original = process.env.GEMINI_TTS_TIMEOUT_MS;
+    process.env.GEMINI_TTS_TIMEOUT_MS = "30";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_input: any, init?: any) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const abort = new Error("aborted");
+            abort.name = "AbortError";
+            reject(abort);
+          });
+        }),
+    );
+    const provider = new GeminiTTSProvider("test_key_value", "https://example.invalid");
+    try {
+      await expect(
+        provider.synthesizeSpeech({ transcript: "Hanging provider." })
+      ).rejects.toThrow("VOICE_PROVIDER_TIMEOUT");
+    } finally {
+      fetchSpy.mockRestore();
+      if (original === undefined) delete process.env.GEMINI_TTS_TIMEOUT_MS;
+      else process.env.GEMINI_TTS_TIMEOUT_MS = original;
+    }
+  });
 });
+

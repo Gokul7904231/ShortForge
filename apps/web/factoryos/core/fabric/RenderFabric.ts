@@ -45,6 +45,12 @@ export interface RenderTreasuryContext {
   readonly scopeDigest: string;
   readonly priority?: TreasuryPriority;
   readonly idempotencyKey?: string;
+  /**
+   * Disambiguates retries of the same render. Without it a reservation released
+   * by a failed attempt finalizes the command id, and every later attempt is
+   * rejected with "idempotency key is already finalized".
+   */
+  readonly attemptKey?: string;
 }
 
 export interface RenderPreviewResult {
@@ -129,6 +135,30 @@ export interface RenderFabricExecutionOptions {
   readonly preferredProviderType?: ProviderType;
   readonly outputDir?: string;
   readonly treasury?: RenderTreasuryContext;
+}
+
+export const CANONICAL_V2_TEMPLATE_MAP: Record<string, string> = {
+  quiz: "quiz.universal.cinematic.v2",
+  quiz_shorts: "quiz.universal.cinematic.v2",
+  facts: "facts.editorial.v2",
+  facts_shorts: "facts.editorial.v2",
+  history: "history.editorial.v2",
+  history_shorts: "history.editorial.v2",
+};
+
+export const CANONICAL_BRAND_LOGO_PATH = "assets/branding/shortforge-watermark.png";
+
+export function resolveCanonicalV2Template(
+  compositionTypeOrEngine: string,
+): { templateId: string; backend: "html_chromium"; brandLogoPath: string } | undefined {
+  const key = String(compositionTypeOrEngine || "").trim().toLowerCase();
+  const templateId = CANONICAL_V2_TEMPLATE_MAP[key];
+  if (!templateId) return undefined;
+  return {
+    templateId,
+    backend: "html_chromium",
+    brandLogoPath: CANONICAL_BRAND_LOGO_PATH,
+  };
 }
 
 export class RenderFabric {
@@ -239,15 +269,87 @@ export class RenderFabric {
           : undefined
       );
 
+    // Upload local narration WAVs to S3 CAS presigned https:// URLs for remote InstaBox workers
+    const { S3CasDriver, loadS3CasConfig } = await import("../compute/cas/S3CasDriver");
+    let casConfigAvailable = false;
+    try {
+      loadS3CasConfig();
+      casConfigAvailable = true;
+    } catch {
+      casConfigAvailable = false;
+    }
+    if (casConfigAvailable) {
+      const fsSync = await import("node:fs");
+      const cryptoMod = await import("node:crypto");
+      const casDriver = new S3CasDriver();
+      const uploadedAudioCache = new Map<string, string>();
+      const resolveRemoteAudioUrl = async (src: string | undefined): Promise<string | undefined> => {
+        if (!src || src.startsWith("http://") || src.startsWith("https://")) return src;
+        if (uploadedAudioCache.has(src)) return uploadedAudioCache.get(src)!;
+        if (!fsSync.existsSync(src)) return src;
+        const buf = fsSync.readFileSync(src);
+        const sha = cryptoMod.createHash("sha256").update(buf).digest("hex");
+        const casUri = await casDriver.putFile(src, sha, ".wav", "audio/wav");
+        const { key } = casDriver.parseUri(casUri);
+        const presigned = casDriver.getPresignedUrl("GET", key, 3600);
+        uploadedAudioCache.set(src, presigned);
+        return presigned;
+      };
+      for (const scene of localRenderIntent.scenes) {
+        if (scene.audio_track?.audio_path) {
+          scene.audio_track.audio_path = (await resolveRemoteAudioUrl(scene.audio_track.audio_path)) || scene.audio_track.audio_path;
+        }
+        if (Array.isArray(scene.audio_tracks)) {
+          for (const t of scene.audio_tracks) {
+            if (t?.audio_path) {
+              t.audio_path = (await resolveRemoteAudioUrl(t.audio_path)) || t.audio_path;
+            }
+          }
+        }
+      }
+      if (Array.isArray(localRenderIntent.metadata?.audioTracks)) {
+        for (const t of localRenderIntent.metadata.audioTracks) {
+          if (t?.audio_path) {
+            t.audio_path = (await resolveRemoteAudioUrl(t.audio_path)) || t.audio_path;
+          }
+        }
+      }
+    }
+
+    const v2Routing = resolveCanonicalV2Template(intent.compositionType);
+    if (v2Routing?.backend === "html_chromium") {
+      for (const scene of localRenderIntent.scenes) {
+        const bgVal = scene.background?.value;
+        const shotSrcs = (scene.shots || [])
+          .map((sh) => sh.props?.background_image || sh.props?.image_path || sh.props?.source)
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+        const candidates = [...(typeof bgVal === "string" && bgVal.trim() ? [bgVal.trim()] : []), ...shotSrcs];
+        const hasValidHttpsBg = candidates.some((u) => u.startsWith("https://") && !u.startsWith("/api/images/"));
+        if (!hasValidHttpsBg) {
+          throw new Error(
+            `[RenderFabric] html_chromium pre-dispatch guard rejected scene '${scene.scene_id}': missing reachable https:// background image URL (found: ${JSON.stringify(candidates)}).`,
+          );
+        }
+      }
+    }
+
     const computeJob: ComputeJob = {
       jobId: intent.jobId,
       factoryExecutionId: `factory_render_${intent.intentId}`,
       missionId: intent.missionId,
       workloadType: "RENDER",
       manifest: {
+        platform: (intent as any).platform || "youtube_shorts",
         renderIntent: intent,
         localRenderIntent,
         compilerPlan: compilation.commandOrPayload,
+        ...(v2Routing
+          ? {
+              backend: v2Routing.backend,
+              template_id: v2Routing.templateId,
+              brand_logo_path: v2Routing.brandLogoPath,
+            }
+          : {}),
       },
       inputArtifacts: {
         bundleId: `bundle_${intent.intentId}`,
@@ -260,6 +362,7 @@ export class RenderFabric {
         estimatedDurationSeconds: intent.durationSeconds,
         networkAccessRequired: false,
         diskSpaceMb: 1024,
+        ...(v2Routing ? { chromiumRequired: true } : {}),
       },
       priority: "HIGH",
       timeoutMs: Math.max(60000, Math.ceil(intent.durationSeconds * 5000)),
@@ -284,8 +387,11 @@ export class RenderFabric {
         throw new Error("[RenderFabric] Treasury command identity does not match RenderIntent.overseerCommandId");
       }
 
+      const attemptSuffix = options.treasury.attemptKey
+        ? `:${options.treasury.attemptKey}`
+        : "";
       const reservation = await options.treasury.service.reserve({
-        commandId: `treasury_render_${intent.jobId}`,
+        commandId: `treasury_render_${intent.jobId}${attemptSuffix}`,
         overseerCommandId: options.treasury.overseerCommandId,
         issuer: { authority: "OVERSEER", issuerId: options.treasury.overseerCommandId },
         accountId: options.treasury.accountId,
@@ -307,7 +413,9 @@ export class RenderFabric {
         expiresAt: new Date(
           Date.now() + Math.max(60_000, options.treasury.budgetEnvelope.maxDurationMs ?? computeJob.timeoutMs),
         ).toISOString(),
-        idempotencyKey: options.treasury.idempotencyKey ?? `render:${intent.missionId}:${intent.jobId}`,
+        idempotencyKey:
+          options.treasury.idempotencyKey ??
+          `render:${intent.missionId}:${intent.jobId}${attemptSuffix}`,
         scopeDigest: options.treasury.scopeDigest,
       });
       treasuryReservationId = reservation.reservation.reservationId;
@@ -340,6 +448,18 @@ export class RenderFabric {
         `[RenderFabric] ComputeRouter did not complete the render: ${receipt.failureReason || receipt.status}`
       );
     }
+
+    const f06RenderMs = Date.now() - startedAt;
+    console.log(
+      "[RenderFabric] F06 render telemetry",
+      JSON.stringify({
+        jobId: intent.jobId,
+        missionId: intent.missionId,
+        providerType: receipt.providerType,
+        f06_render_ms: f06RenderMs,
+        failovers: failovers.length,
+      }),
+    );
 
     const artifactRef = receipt.outputArtifacts[0];
     if (!artifactRef?.sha256 || !artifactRef.uri) {
@@ -453,6 +573,7 @@ export class RenderFabric {
       props: {
         source: asset.src,
         image_path: asset.src,
+        background_image: asset.src,
         assetType: asset.type,
         zIndex: asset.zIndex,
         transform: asset.transform,
@@ -466,9 +587,10 @@ export class RenderFabric {
       assets: [],
     }));
 
+    const v2Routing = resolveCanonicalV2Template(intent.compositionType);
     const scenes: LocalRenderIntent["scenes"] = [{
       scene_id: `scene_${intent.intentId}`,
-      template_id: `render.${intent.compositionType.toLowerCase()}.v2`,
+      template_id: v2Routing ? v2Routing.templateId : `render.${intent.compositionType.toLowerCase()}.v2`,
       narration_text: captionText || intent.compositionType,
       duration_seconds: intent.durationSeconds,
       captions: intent.tracks.captions.map((cue) => ({
@@ -493,7 +615,12 @@ export class RenderFabric {
             kind: intent.background.kind,
             value: intent.background.value,
           }
-        : undefined,
+        : intent.tracks.visualAssets[0]?.src
+          ? {
+              kind: "image",
+              value: intent.tracks.visualAssets[0].src,
+            }
+          : undefined,
       shots,
     }];
 
@@ -520,6 +647,13 @@ export class RenderFabric {
       metadata: {
         intentId: intent.intentId,
         compositionType: intent.compositionType,
+        ...(v2Routing
+          ? {
+              backend: v2Routing.backend,
+              template_id: v2Routing.templateId,
+              brand_logo_path: v2Routing.brandLogoPath,
+            }
+          : {}),
         captions: intent.tracks.captions,
         audioTracks,
         sourceComposition: intent.sourceCompositionCanonicalJson

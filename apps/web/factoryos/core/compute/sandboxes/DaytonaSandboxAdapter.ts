@@ -22,7 +22,7 @@ function loadDaytona(): DaytonaModule {
     // Optional runtime dependency. The sandbox plane fails closed if the SDK
     // is not installed in the runtime that activates Daytona.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require("@daytona/sdk") as DaytonaModule;
+    return require(/* turbopackIgnore: true */ "@daytona/sdk") as DaytonaModule;
   } catch (error: any) {
     throw new Error(
       "DAYTONA_SDK_MISSING: install @daytona/sdk in the runtime that activates Daytona." +

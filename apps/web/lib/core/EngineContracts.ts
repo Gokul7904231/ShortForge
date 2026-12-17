@@ -26,6 +26,8 @@ export type EngineCategory =
   | "STORY"
   | "MOTIVATION"
   | "EDUCATION"
+  | "GUESS_FLAG"
+  | "GUESS_LOGO"
   | "OTHER";
 
 export interface EngineDefinition {

@@ -12,6 +12,10 @@ from .frame_engine import FrameEngine
 from ..contracts.composition import CompositionScene
 from ..backends.ffmpeg import FFmpegBackend
 
+# Bump when the frame layout or brand layer changes: the scene cache is keyed by
+# scene definition alone, so a layout change would otherwise replay stale clips.
+FRAME_LAYOUT_VERSION = "2026-12-g12-safe-content-layer"
+
 class SceneEngine:
     def __init__(self, ffmpeg: FFmpegBackend, width: int = 1080, height: int = 1920, fps: int = 30):
         self.ffmpeg = ffmpeg
@@ -23,7 +27,10 @@ class SceneEngine:
     def calculate_scene_hash(self, scene: CompositionScene) -> str:
         """Deterministic content-addressed hash of scene definition."""
         payload = json.dumps(
-            asdict(scene),
+            {
+                "layout_version": FRAME_LAYOUT_VERSION,
+                "scene": asdict(scene),
+            },
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
@@ -36,7 +43,8 @@ class SceneEngine:
         output_mp4_path: str,
         progress_callback: Optional[Callable[[int, int], None]] = None,
         safe_top: int = 160,
-        safe_bottom: int = 320
+        safe_bottom: int = 320,
+        platform: str = "union",
     ) -> str:
         """
         Renders an entire scene into output_mp4_path.
@@ -76,7 +84,8 @@ class SceneEngine:
                     scene=scene,
                     scene_frame_index=mid_frame,
                     safe_top=safe_top,
-                    safe_bottom=safe_bottom
+                    safe_bottom=safe_bottom,
+                    platform=platform,
                 )
                 from PIL import Image
                 master_img = Image.frombytes("RGBA", (self.width, self.height), raw)
@@ -119,7 +128,8 @@ class SceneEngine:
                     scene=scene,
                     scene_frame_index=frame_idx,
                     safe_top=safe_top,
-                    safe_bottom=safe_bottom
+                    safe_bottom=safe_bottom,
+                    platform=platform,
                 )
                 encoder_proc.stdin.write(frame_bytes)
                 if progress_callback and frame_idx % 15 == 0:

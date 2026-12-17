@@ -156,6 +156,48 @@ class IntelligentRouterClass {
       );
     }
 
+    const omniBase = (process.env.OMNIROUTE_BASE_URL || "").trim().replace(/\/+$/, "");
+    const omniKey = (process.env.OMNIROUTE_API_KEY || "").trim();
+    const omniModel = (process.env.OMNIROUTE_MODEL || "cc-fast").trim();
+    if (
+      omniBase &&
+      omniKey &&
+      typeof params?.prompt === "string" &&
+      (normalizedContext.capability === "SCRIPT" ||
+        normalizedContext.capability === "CLASSIFICATION")
+    ) {
+      try {
+        const messages: Array<{ role: string; content: string }> = [];
+        if (params.system) {
+          messages.push({ role: "system", content: String(params.system) });
+        }
+        messages.push({ role: "user", content: params.prompt });
+        const resp = await fetch(`${omniBase}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${omniKey}`,
+          },
+          body: JSON.stringify({
+            model: omniModel,
+            messages,
+            temperature: typeof params.temperature === "number" ? params.temperature : 0.4,
+            max_tokens: typeof params.maxTokens === "number" ? params.maxTokens : 1200,
+          }),
+          signal: AbortSignal.timeout(Math.max(30_000, Number(process.env.AI_EXECUTION_TIMEOUT_MS ?? "45000"))),
+        });
+        if (resp.ok) {
+          const data: any = await resp.json();
+          const content = data?.choices?.[0]?.message?.content;
+          if (typeof content === "string" && content.trim().length > 0) {
+            return content;
+          }
+        }
+      } catch (omniErr: any) {
+        console.warn(`[IntelligentRouter] OmniRoute fast-path fallback: ${omniErr?.message || omniErr}`);
+      }
+    }
+
     const candidates = this.getCandidatesSorted(normalizedContext);
     if (candidates.length === 0) {
       throw new Error(

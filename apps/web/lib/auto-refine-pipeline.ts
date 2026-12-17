@@ -15,6 +15,8 @@ export type AutoRefineInput = {
   scenes: Array<{ id?: string; text: string; imagePrompt: string }>;
   provider?: any;
   maxAttempts?: number;
+  /** Wall-clock budget for refinement; past it the best draft so far is used. */
+  maxWallClockMs?: number;
   faster?: boolean;
   treasuryContext?: TreasuryModelExecutionContext;
 };
@@ -92,6 +94,10 @@ async function scoreEverything(input: {
 export async function autoRefinePipeline(input: AutoRefineInput): Promise<AutoRefineOutput> {
   const maxAttempts = input.maxAttempts ?? 3;
   const faster = !!input.faster;
+  const deadline =
+    input.maxWallClockMs && input.maxWallClockMs > 0
+      ? Date.now() + input.maxWallClockMs
+      : Number.POSITIVE_INFINITY;
 
   let hook = input.hook;
   let script = input.script;
@@ -172,7 +178,7 @@ export async function autoRefinePipeline(input: AutoRefineInput): Promise<AutoRe
     initialErrors: last.errors,
   });
 
-  while (!last.approved && attempts < maxAttempts) {
+  while (!last.approved && attempts < maxAttempts && Date.now() < deadline) {
     attempts++;
 
     // 1) If hook is weak: regenerate only opening scene.

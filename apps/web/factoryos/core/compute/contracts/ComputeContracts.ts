@@ -59,6 +59,7 @@ export interface ProviderCapability {
   maxConcurrency: number;
   maxJobDurationSeconds: number;
   isCredentialConfigured: boolean;
+  chromiumReady?: boolean;
 }
 
 export interface ProviderConfigValidationResult {
@@ -76,6 +77,7 @@ export interface ComputeRequirements {
   estimatedDurationSeconds?: number;
   networkAccessRequired?: boolean;
   diskSpaceMb?: number;
+  chromiumRequired?: boolean;
   workloadType: ComputeWorkloadType;
 }
 
@@ -207,8 +209,8 @@ export interface ComputePolicy {
 
 export const DEFAULT_COMPUTE_POLICY: ComputePolicy = {
   policyVersion: "1.0.0",
-  allowedProviders: ["LOCAL", "KAGGLE", "DAYTONA", "INSTAVM", "INSTABOX"],
-  preferredOrder: ["LOCAL", "DAYTONA", "INSTAVM", "KAGGLE", "INSTABOX"],
+  allowedProviders: ["INSTABOX", "LOCAL"],
+  preferredOrder: ["INSTABOX", "LOCAL"],
   maxRetries: 2,
   failoverAllowed: true,
   preferLocalForShortVideos: true,

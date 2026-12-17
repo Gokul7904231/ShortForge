@@ -69,6 +69,23 @@
 - [x] **TASK-14**: Execute Fleet Resilience & Chaos Recovery Run (Done — node draining, pre-flight rejection, undraining restoration, and daemon restart verified).
 - [x] **TASK-16**: Compile Final Physical Evidence Acceptance Dossier (Done — documented in `docs/instabox/instabox_final_production_acceptance.md`).
 
+### Milestone 5: Consolidated Audit Remediation (`m-5`) — 100% Done
+- [x] **SF-SEC-01**: Removed hardcoded bootstrap owner email/password fallbacks from `auth.ts`, `constants.ts`, `session/route.ts` (`d5516ff5`).
+- [x] **SF-SEC-04**: Scoped `INTERNAL_API_SECRET_KEY` to `ADMIN` (never `OWNER`) with `crypto.timingSafeEqual` and rejected `?key=` query auth (`a8252670`).
+- [x] **SF-SEC-05**: Added per-IP rate limiting (`429` + `Retry-After`) to `POST /api/rendering/instabox/dispatch` and `POST /api/settings/api` (`4f767c60`).
+- [x] **SF-SEC-02-kernel**: Reclassified from unauthenticated to static-secret hardening (`GET` returns `401` without token); enforced `>=16` char secret, SHA-256 `timingSafeEqual`, `INSTABOX_CONTROL_PLANE_ALLOWED_IPS` allowlist, and `GET` rate limiting (`d93955af`).
+- [x] **SF-DATA-01**: Enforced 100% S3 SHA-256/ffprobe audit verification on `flagship`/`paid`/`pro`/`enterprise` tiers while retaining ~10% sampling on `free` tier (`c7005849`).
+- [x] **QA-02**: Replaced hardcoded `50` progress fallback in `GET /api/job-status/[id]` with `null` (`c9b551ae`).
+- [x] **SF-REL-01 (`async-dispatch`)**: Added `async: true` (`202 Accepted` + `GET ?jobId=...` polling) to `POST /api/rendering/instabox/dispatch` to mitigate Vercel 30s edge timeouts on cold-start wakes (`7c883e61`).
+- [x] **Disputed Audit Findings Verified as Env Artifacts**: `okf:authority` (31/31) and `quiz-draft-async.test.ts`, `classification-capability.test.ts`, `f01-conditional-f00.test.ts` (3/3 suites, 7/7 tests) pass when run with `apps/web/vitest.config.ts`.
+- [x] **Honest SLOs**: `f1000b` 1,000 zero-failure run = **99.7%** 95% lower bound (Hanley's Rule of Three: `1 - 3/1000`); wall-clock availability on sleeping free-tier backend (`19.3%` wall-clock / `99.87%` awake) != `99.9%`.
+- [x] **Legacy Routing Correctness**: `DEFAULT_COMPUTE_POLICY` restricted to `["INSTABOX", "LOCAL"]`; legacy `ComputeGateway` & `sandboxRegistry` registrations gated behind `ENABLE_LEGACY_PROVIDERS=true` (default `false`) (`dc9ee3a0`).
+- [x] **Gitleaks Secret Gate (`8.30.1`)**: Official `gitleaks_8.30.1_windows_x64.zip` verified (`d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e`). Tree `--no-git` scan (`50.14 MB`, `36` hits, SHA-256 `E824009077414297A1474268E8B6D21534C60B03B92713FCCFA10F49EFA2C694`) and git history scan (`461` commits, `13` hits, SHA-256 `ACF25A1C023A88BE7C766E63BFAD79B674EF01C6A488236E8B861054A5F586F7`) triaged: **0 real secrets** (100% synthetic test/training/example/CI fixtures).
+
+### Milestone 6: Post-Release Legacy Provider Removal (`m-6`) — Planned
+- [ ] **CLEANUP-LEGACY-1**: Remove legacy compute provider files (`KaggleComputeProvider.ts`, `KaggleNotebookComputeProvider.ts`, `LightningComputeProvider.ts`, `PersistentWorkerComputeProvider.ts`, `HostedSandboxComputeProvider.ts`) and `sandboxes/{Daytona,InstaVM,GitHubCodespaces,CodeSandbox}Adapter.ts` after `ProviderType` union decoupling.
+- [ ] **CLEANUP-LEGACY-2**: Remove `instavm` dependency from `apps/web/package.json` and `package-lock.json`, plus legacy provider tests (`sandbox-fabric.test.ts`, `compute-connection-hub.test.ts`, `kaggle-provider-config.test.ts`, `lightning-credential-validation.test.ts`, `live-hosted-sandbox.test.ts`), MCP/service/workflow references.
+
 ---
 
 ## 4. Super-Backlog Pipeline Reference

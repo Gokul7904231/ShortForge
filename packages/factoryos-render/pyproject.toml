@@ -22,6 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 gpu = ["torch", "opencv-python"]
 bundle = ["imageio-ffmpeg"]
+chromium = ["playwright>=1.40.0"]
 
 [project.scripts]
 factoryos-render = "factoryos_render.cli:main"

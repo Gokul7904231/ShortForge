@@ -3,18 +3,15 @@ import { z } from "zod";
 import crypto from "crypto";
 
 import { saveJobManifest } from "@/lib/jobs-history";
-import { validateContent } from "@/lib/content-pipeline";
+import { admitMission } from "@/lib/mission-queue";
+import { handOffMission } from "@/lib/generate-video-mission";
 import { EngineRegistry } from "@/lib/core/EngineRegistry";
 import { compileProductionSpec } from "@/factoryos/core/engines/ProductionSpecCompiler";
 import { EngineJobSnapshot } from "@/lib/core/EngineContracts";
 import { advancePointer, hasHardcodedCountry } from "@/lib/quiz/GeoRotationService";
 import { resolveTreasuryEntitlementTier } from "@/factoryos/core/treasury/TreasuryEntitlementPolicy";
-import {
-  TreasuryQuotaAdmission,
-  type TreasuryQuotaReservationResult,
-} from "@/factoryos/core/treasury/TreasuryQuotaAdmission";
-import type { AutonomousFactoryController } from "@/factoryos/core/controller/AutonomousFactoryController";
-import type { TreasuryModelExecutionContext } from "@/ai/provider";
+import { getUserQuota } from "@/lib/quota/quota-service";
+import { checkFloorHealthPreflight } from "@/factoryos/core/bridge/FloorHealthPreflight";
 
 const SceneInputSchema = z.object({
   id: z.union([z.number(), z.string()]).optional(),
@@ -69,97 +66,82 @@ const GenerateVideoRequestSchema = z.object({
   durationSeconds: z.number().optional(),
 });
 
-function mapQuizErrorToCode(errors: string[]): string {
-  const msg = errors.join(" ").toLowerCase();
-  if (msg.includes("missing hook")) return "HOOK_MISSING";
-  if (msg.includes("hook score")) return "HOOK_SCORE_LOW";
-  if (msg.includes("scene quality")) return "SCENE_QUALITY_LOW";
-  if (msg.includes("hashtags")) return "HASHTAGS_INVALID";
-  if (msg.includes("title too generic") || msg.includes("generic title")) return "TITLE_GENERIC";
-  if (msg.includes("duplicate") && msg.includes("topic")) return "TOPIC_DUPLICATE";
-  if (msg.includes("duplicate question")) return "QUESTION_DUPLICATE";
-  if (msg.includes("thumbnail")) return "THUMBNAIL_NOT_READY";
-  return "QUESTION_INVALID";
-}
 
-function validateQuizContent(quiz: { hook?: string; questions?: any[] }) {
-  const errors: string[] = [];
-  if (!quiz.hook) errors.push("Missing hook");
-  if (!Array.isArray(quiz.questions) || quiz.questions.length === 0) {
-    errors.push(`Quiz must contain at least 1 question, got ${quiz.questions?.length ?? 0}`);
-  } else {
-    const seen = new Set<string>();
-    const expectedLength = quiz.questions.length;
-    for (let i = 0; i < expectedLength; i++) {
-      const q = quiz.questions[i];
-      const num = i + 1;
-      if (!q.question || typeof q.question !== "string" || q.question.trim().length === 0) {
-        errors.push(`Question ${num} text is missing or invalid`);
-        continue;
-      }
-      if (!Array.isArray(q.options) || q.options.length < 2) {
-        errors.push(`Question ${num} must have at least 2 options`);
-      } else {
-        const hasAnswerIndex = typeof q.answerIndex === "number" && q.answerIndex >= 0 && q.answerIndex < q.options.length;
-        const hasAnswer = typeof q.answer === "string" && q.answer.trim().length > 0;
-
-        if (!hasAnswer && !hasAnswerIndex) {
-          errors.push(`Question ${num} is missing a valid answer or answerIndex`);
-        } else if (hasAnswer && !hasAnswerIndex && !q.options.includes(q.answer)) {
-          errors.push(`Question ${num} answer "${q.answer}" must match one of the options`);
-        }
-      }
-
-      if (expectedLength === 10) {
-        const diff = String(q.difficulty ?? "").toLowerCase();
-        if (i >= 0 && i <= 2 && diff !== "easy") {
-          errors.push(`Question ${num} difficulty must be 'easy', got '${diff}'`);
-        } else if (i >= 3 && i <= 5 && diff !== "medium") {
-          errors.push(`Question ${num} difficulty must be 'medium', got '${diff}'`);
-        } else if (i >= 6 && i <= 9 && diff !== "hard") {
-          errors.push(`Question ${num} difficulty must be 'hard', got '${diff}'`);
-        }
-      }
-
-      const qText = q.question.trim().toLowerCase();
-      if (seen.has(qText)) {
-        errors.push(`Duplicate question detected: "${q.question}"`);
-      }
-      seen.add(qText);
-    }
-  }
-  return { approved: errors.length === 0, errors, code: errors.length ? mapQuizErrorToCode(errors) : undefined as string | undefined };
-}
 
 import { verifySession, verifyWritePermission } from "../../../lib/auth/auth";
 import { extractDeviceContext } from "../../../lib/fingerprint/server";
+import { db } from "../../../lib/firebase-admin";
+
+const RATE_WINDOW_MS = 60_000;
+const HOUR_WINDOW_MS = 3_600_000;
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const userMinuteTimestamps = new Map<string, number[]>();
+const userHourTimestamps = new Map<string, number[]>();
+const localIdempotencyCache = new Map<string, { jobId: string; missionId: string; status: string; expiresAt: number }>();
+
+function checkSlidingWindowRateLimit(userId: string, role: string): { allowed: boolean; retryAfterSec?: number; reason?: string } {
+  const now = Date.now();
+  const upperRole = role.toUpperCase();
+  const isAdmin = upperRole === "ADMIN" || upperRole === "OWNER";
+  const maxPerMin = isAdmin ? 60 : 10;
+
+  const minList = (userMinuteTimestamps.get(userId) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (minList.length >= maxPerMin) {
+    const oldest = minList[0];
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - oldest)) / 1000));
+    userMinuteTimestamps.set(userId, minList);
+    return { allowed: false, retryAfterSec, reason: `Rate limit exceeded (${maxPerMin} req/min).` };
+  }
+
+  if (isAdmin) {
+    const hourList = (userHourTimestamps.get(userId) || []).filter((ts) => now - ts < HOUR_WINDOW_MS);
+    if (hourList.length >= 50) {
+      const oldest = hourList[0];
+      const retryAfterSec = Math.max(1, Math.ceil((HOUR_WINDOW_MS - (now - oldest)) / 1000));
+      userHourTimestamps.set(userId, hourList);
+      return { allowed: false, retryAfterSec, reason: "Safety ceiling exceeded (50 renders/hour)." };
+    }
+    hourList.push(now);
+    userHourTimestamps.set(userId, hourList);
+  }
+
+  minList.push(now);
+  userMinuteTimestamps.set(userId, minList);
+  return { allowed: true };
+}
+
+async function countActiveJobs(userId: string): Promise<number> {
+  if (db) {
+    try {
+      const snap = await db
+        .collection("videos")
+        .where("userId", "==", userId)
+        .where("status", "in", ["queued", "processing"])
+        .get();
+      return snap.size;
+    } catch {
+      // Non-fatal fallback to 0 if index/query unavailable
+    }
+  }
+  return 0;
+}
 
 export async function POST(req: Request) {
   let userId = "";
   let jobId = "";
   let missionId = "";
   let userRole = "USER";
-  let controller: AutonomousFactoryController | undefined;
-  let preparedEconomicCommand:
-    | { runId: string; overseerCommandId: string; missionId: string }
-    | undefined;
-  let treasuryQuotaAdmission: TreasuryQuotaAdmission | undefined;
-  let treasuryQuotaReservation: TreasuryQuotaReservationResult | undefined;
+  const traceId = crypto.randomUUID();
 
-  const releaseGenerationAdmission = async () => {
-    if (treasuryQuotaReservation?.reservation && treasuryQuotaAdmission) {
-      await treasuryQuotaAdmission.releaseGenerationSlot(
-        treasuryQuotaReservation.reservation.reservationId,
-        userId,
-        userRole,
-        jobId,
-      ).catch(() => {});
-      treasuryQuotaReservation = undefined;
-      return;
-    }
-    // No Treasury reservation exists to release. This can occur before
-    // admission is established; do not re-enter the legacy quota authority.
-    return;
+  // Per-phase admission timing: the 202 must stay inside the control-plane
+  // budget, so each phase is attributable instead of one opaque number.
+  const startedAt = Date.now();
+  const timings: Record<string, number> = {};
+  let markAt = startedAt;
+  const mark = (label: string) => {
+    const now = Date.now();
+    timings[label] = now - markAt;
+    markAt = now;
   };
 
   const deviceContext = extractDeviceContext(req);
@@ -182,14 +164,80 @@ export async function POST(req: Request) {
     userId = authenticatedUser.uid;
     userRole = (authenticatedUser.role || "USER").toUpperCase();
     const tier = resolveTreasuryEntitlementTier(userRole);
+    mark("auth");
+
+    // Sliding-window burst rate limiting + active concurrency caps
+    const rateCheck = checkSlidingWindowRateLimit(userId, userRole);
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { error: rateCheck.reason, code: "RATE_LIMIT_EXCEEDED", traceId },
+        { status: 429, headers: { "Retry-After": String(rateCheck.retryAfterSec || 60) } },
+      );
+    }
+
+    const isAdminRole = userRole === "ADMIN" || userRole === "OWNER";
+    const maxActive = isAdminRole ? 5 : 1;
+    const activeCount = await countActiveJobs(userId);
+    if (activeCount >= maxActive) {
+      return NextResponse.json(
+        { error: `Active render concurrency cap reached (${activeCount}/${maxActive}).`, code: "CONCURRENCY_CAP_EXCEEDED", traceId },
+        { status: 429, headers: { "Retry-After": "15" } },
+      );
+    }
 
     const body = await req.json();
     const parsed = GenerateVideoRequestSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid request", details: parsed.error.flatten() },
+        { error: "Invalid request", details: parsed.error.flatten(), traceId },
         { status: 400 }
       );
+    }
+
+    // Idempotency-Key deduplication (24h TTL in Firestore / local cache)
+    const rawIdempotencyKey = (req.headers.get("idempotency-key") || req.headers.get("x-idempotency-key") || "").trim();
+    const timeBucket = Math.floor(Date.now() / 60_000);
+    const idempotencyKey = rawIdempotencyKey
+      ? crypto.createHash("sha256").update(`${userId}:${rawIdempotencyKey}`).digest("hex")
+      : crypto
+          .createHash("sha256")
+          .update(`${userId}:${parsed.data.templateId || ""}:${parsed.data.topic}:${parsed.data.contentEngine || ""}:${timeBucket}`)
+          .digest("hex");
+
+    const cachedLocal = localIdempotencyCache.get(idempotencyKey);
+    if (cachedLocal && cachedLocal.expiresAt > Date.now()) {
+      return NextResponse.json(
+        {
+          jobId: cachedLocal.jobId,
+          videoId: cachedLocal.jobId,
+          missionId: cachedLocal.missionId,
+          status: cachedLocal.status,
+          deduplicated: true,
+          traceId,
+        },
+        { status: 202 },
+      );
+    }
+    if (db) {
+      try {
+        const idemDoc = await db.collection("idempotency_keys").doc(idempotencyKey).get();
+        if (idemDoc.exists) {
+          const idemData = idemDoc.data() as any;
+          if (idemData?.expiresAtMs > Date.now()) {
+            return NextResponse.json(
+              {
+                jobId: idemData.jobId,
+                videoId: idemData.jobId,
+                missionId: idemData.missionId,
+                status: idemData.status || "queued",
+                deduplicated: true,
+                traceId,
+              },
+              { status: 202 },
+            );
+          }
+        }
+      } catch {}
     }
 
     jobId = `job_${crypto.randomBytes(8).toString("hex")}`;
@@ -197,7 +245,6 @@ export async function POST(req: Request) {
     missionId = `mis_${jobId.replace(/^job_/, "")}`;
     const executionAuthority =
       (process.env.EXECUTION_AUTHORITY || "factoryos").toLowerCase();
-    const production = process.env.NODE_ENV === "production";
 
     if (executionAuthority !== "factoryos") {
       throw new Error(
@@ -205,135 +252,45 @@ export async function POST(req: Request) {
       );
     }
 
-    controller =
-      (global as any).__factoryOSController as
-        | AutonomousFactoryController
-        | undefined;
-
-    if (!controller) {
-      const { AutonomousFactoryController } =
-        await import("../../../factoryos/core/controller/AutonomousFactoryController");
-      const mongoUri = process.env.FACTORYOS_MONGO_URI || process.env.MONGODB_URI;
-      controller = new AutonomousFactoryController({
-        storageType: mongoUri ? (production ? "mongo" : "memory") : "memory",
-        mongoUri: mongoUri || undefined,
-        strictPersistence: false,
-      });
-      await controller.boot();
-      (global as any).__factoryOSController = controller;
-    }
-
-    if (!controller.overseer) {
-      throw new Error("[generate-video] Overseer control plane is unavailable");
-    }
-
-    preparedEconomicCommand =
-      controller.overseer.prepareEconomicCommand({
-        command: `Generate Video: ${parsed.data.topic}`,
-        missionId,
-        mode: "autonomous",
-      });
-
-    if (!controller.treasuryService) {
-      throw new Error(
-        "TreasuryService is unavailable; production generation requires the Treasury economic admission path.",
-      );
-    }
-
-    const factoryAccountId = process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos";
-    await controller.treasuryService.getLedger().atomic(async (tx) => {
-      const current = await tx.getAccount(factoryAccountId);
-      if (current && current.mode === "FROZEN") {
-        await tx.putAccount({
-          ...current,
-          mode: "OPEN",
-          version: current.version + 1,
-          updatedAt: new Date().toISOString(),
-        });
-      }
-    });
-
-    treasuryQuotaAdmission = new TreasuryQuotaAdmission(
-      controller.treasuryService,
-    );
-      try {
-        treasuryQuotaReservation =
-          await treasuryQuotaAdmission.reserveGenerationSlot({
-            userId,
-            role: userRole,
-            jobId,
-            missionId,
-            runId: preparedEconomicCommand.runId,
-            overseerCommandId: preparedEconomicCommand.overseerCommandId,
-            expiresAt: new Date(
-              Date.now() + 15 * 60 * 1000,
-            ).toISOString(),
-          });
-      } catch (quotaErr: any) {
-        if (
-          quotaErr?.name === "QuotaExceededError"
-        ) {
-          return NextResponse.json(
-            {
-              error: quotaErr.message,
-              quota: quotaErr.quotaInfo,
-              code: "QUOTA_EXCEEDED",
-            },
-            { status: 429 },
-          );
-        }
-        throw quotaErr;
-      }
-
-    const treasuryModelContext: TreasuryModelExecutionContext | undefined =
-      controller?.treasuryService && preparedEconomicCommand
-        ? {
-            treasuryService: controller.treasuryService,
-            accountId:
-              process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos",
-            overseerCommandId:
-              preparedEconomicCommand.overseerCommandId,
-            missionId,
-            runId: preparedEconomicCommand.runId,
-            floorId: "floor02_scripting",
-            taskId: jobId + ":model",
-            scopeFingerprint: crypto
-              .createHash("sha256")
-              .update(
-                JSON.stringify({
-                  jobId,
-                  missionId,
-                  topic: parsed.data.topic,
-                  contentType: parsed.data.contentType || "MOTIVATIONAL",
-                }),
-              )
-              .digest("hex"),
-            priority: "NORMAL",
-            maxRetries: 0,
-            maxCostUsd: Number(
-              process.env.FACTORYOS_MAX_INFERENCE_RESERVATION_USD || "0.10",
-            ),
-            preferredProviderId:
-              parsed.data.provider || parsed.data.providerOverride,
-            subtask: "content_generation",
-          }
-        : undefined;
-
-    if (production && !treasuryModelContext) {
-      throw new Error(
-        "[generate-video] Production model work requires a Treasury model execution context",
+    // Read-only quota precheck. Admission must not boot the controller or
+    // write local state on the control plane: Treasury owns the authoritative
+    // generation-slot reservation, and it runs inside the mission on the
+    // orchestrator. This projection-only read keeps an exhausted user from
+    // queueing a job the orchestrator would have to reject.
+    const quota = await getUserQuota(userId, userRole);
+    if (!quota.isUnlimited && quota.isExceeded) {
+      return NextResponse.json(
+        {
+          error: `Generation quota exhausted (used ${quota.totalUsed}/${quota.limit}).`,
+          quota,
+          code: "QUOTA_EXCEEDED",
+        },
+        { status: 429 },
       );
     }
 
     // Resolve and compile the Content Engine configuration before content
     // generation. The compiled ProductionSpec becomes the mission snapshot.
+    const PUBLIC_V1_ENGINES = new Set(["quiz", "facts", "history"]);
     const engineId =
       parsed.data.engineId ||
+      parsed.data.contentEngine ||
       (parsed.data.contentType === "QUIZ_SHORTS" ? "quiz" : "facts");
+    const normalizedEngineId = engineId.trim().toLowerCase();
+    const experimentalEnabled = process.env.SHORTFORGE_ENABLE_EXPERIMENTAL_ENGINES === "true";
+    if (!PUBLIC_V1_ENGINES.has(normalizedEngineId) && !isAdminRole && !experimentalEnabled) {
+      return NextResponse.json(
+        {
+          error: `Content engine "${engineId}" is gated behind ADMIN / EXPERIMENTAL access. Public v1 supports: quiz, facts, history.`,
+          code: "ENGINE_EXPERIMENTAL_GATED",
+          traceId,
+        },
+        { status: 403 },
+      );
+    }
     const engineDef = await EngineRegistry.getEngine(engineId);
 
     if (!engineDef) {
-      await releaseGenerationAdmission();
       return NextResponse.json(
         { error: `Unknown Content Engine "${engineId}".`, code: "ENGINE_NOT_FOUND" },
         { status: 422 }
@@ -402,7 +359,6 @@ export async function POST(req: Request) {
         userConfig: filteredConfig,
       }).spec;
     } catch (specError: any) {
-      await releaseGenerationAdmission();
       return NextResponse.json(
         {
           error: specError?.message ?? "Invalid engine configuration",
@@ -416,184 +372,66 @@ export async function POST(req: Request) {
       productionSpec.configuration.media.durationSeconds ?? 45
     );
 
-    let finalPayload: any = null;
-
-    const targetWorkerPool = process.env.DEFAULT_RENDER_WORKER_POOL || (tier === "ADMIN" ? "github-actions" : "basic-fastapi");
-
-    // Clamp duration to YouTube Shorts range (30–178 s; hard guard at 178 s)
-    const rawDuration = configuredDuration;
-    const durationSeconds = Math.min(
-      178,
-      Math.max(30, Number.isFinite(rawDuration) ? rawDuration : 45)
-    );
-
     const isQuizContent =
       parsed.data.contentType === "QUIZ_SHORTS" ||
+      parsed.data.contentEngine === "quiz" ||
       parsed.data.engineId === "quiz" ||
       parsed.data.style === "quiz" ||
       parsed.data.formatFamily === "quiz" ||
       (Array.isArray(parsed.data.questions) && parsed.data.questions.length > 0);
 
-    if (isQuizContent) {
-      let quizHook = parsed.data.hook ?? "";
-      let quizQuestions = parsed.data.questions ?? [];
-      let quizTitle = parsed.data.title ?? "";
-      let quizDescription = parsed.data.description ?? "";
-      let quizHashtags = parsed.data.hashtags ?? [];
+    const targetWorkerPool =
+      process.env.DEFAULT_RENDER_WORKER_POOL || (tier === "ADMIN" ? "github-actions" : "basic-fastapi");
+    const rawDuration = configuredDuration;
+    const durationSeconds = Math.min(
+      178,
+      Math.max(30, Number.isFinite(rawDuration) ? rawDuration : 45),
+    );
 
-      if (!quizHook || quizQuestions.length === 0) {
-        const { scriptAgent } = await import("../../../agents/script-agent");
-        const draft = await scriptAgent({
-          topic: parsed.data.topic,
-          durationSeconds,
-          style: parsed.data.style,
-          contentType: "QUIZ_SHORTS",
-          treasuryContext: treasuryModelContext,
-        });
-        quizHook = draft?.hook ?? "";
-        quizQuestions = draft?.questions ?? [];
-        quizTitle = draft?.title ?? parsed.data.title ?? "";
-        quizDescription = draft?.description ?? parsed.data.description ?? "";
-        quizHashtags = draft?.hashtags ?? parsed.data.hashtags ?? [];
-      }
-
-      const validate = validateQuizContent({
-        hook: quizHook,
-        questions: quizQuestions,
-      });
-      if (!validate.approved) {
-        await releaseGenerationAdmission();
-        return NextResponse.json(
-          { error: "Content rejected", details: validate, code: (validate as any).code ?? "VALIDATION_FAILED" },
-          { status: 422 }
-        );
-      }
-
-      finalPayload = {
-        userId,
-        tier,
-        topic: parsed.data.topic,
-        style: parsed.data.style ?? "",
-        script: quizHook,
-        scenes: [],
-        contentType: "QUIZ_SHORTS",
-        quizData: {
-          hook: quizHook,
-          questions: quizQuestions,
-          title: quizTitle,
-          description: quizDescription,
-          hashtags: quizHashtags,
-        },
-        renderProfile:
-          parsed.data.renderProfile ||
-          engineDef.generationConfig.renderProfile ||
-          "FAST_QUIZ",
-        durationSeconds,
-        platforms: Array.isArray(productionSpec.configuration.delivery.platforms)
-          ? productionSpec.configuration.delivery.platforms
-          : [],
-        productionSpec,
-        status: "queued",
-        createdAt: new Date().toISOString(),
-        deviceFingerprint: deviceContext.fingerprint,
-        clientIp: deviceContext.ipAddress,
-        renderDurationSeconds: 0,
-        videoSizeMb: 0.0,
-      };
-    } else {
-      let scenes = parsed.data.scenes ?? [];
-      let script = parsed.data.script ?? "";
-
-      if (scenes.length === 0) {
-        const { scriptAgent } = await import("../../../agents/script-agent");
-        const draft = await scriptAgent({
-          topic: parsed.data.topic,
-          durationSeconds,
-          style: parsed.data.style,
-          treasuryContext: treasuryModelContext,
-        });
-        scenes = draft?.scenes?.map((s: any) => ({
-          contactText: s.contactText,
-          imagePrompt: s.imagePrompt,
-        })) ?? [];
-        script = draft?.scenes?.map((s: any) => s.contactText).join("\n") ?? "";
-      }
-
-      const hookFromScenes = (() => {
-        const lines = String(script).split("\n").map((l) => l.trim());
-        return lines.find((l) => l.length > 0) ?? "";
-      })();
-
-      const validate = await validateContent({
-        topic: parsed.data.topic,
-        script: script,
-        hook: hookFromScenes,
-        scenes: scenes.map((s: any) => ({ text: s.text ?? s.contactText ?? "", imagePrompt: s.imagePrompt ?? "" })),
-        hashtags: [],
-        treasuryContext: treasuryModelContext,
-      }).catch((e) => ({
-        approved: false,
-        score: 0,
-        errors: [e?.message ?? "Validation failed"],
-        warnings: [],
-      }));
-
-      let finalScript = script;
-      let finalScenes = scenes;
-
-      if (!validate.approved) {
-        const { autoRefinePipeline } = await import("../../../lib/auto-refine-pipeline");
-        const refined = await autoRefinePipeline({
-          topic: parsed.data.topic,
-          style: parsed.data.style,
-          hook: hookFromScenes,
-          script: script,
-          scenes: scenes.map((s: any) => ({
-            id: s.id,
-            text: s.text ?? s.contactText ?? "",
-            imagePrompt: s.imagePrompt ?? "",
-          })),
-          provider: undefined,
-          treasuryContext: treasuryModelContext,
-        });
-
-        if (!refined.approved) {
-          console.warn("[generate-video] Content auto-refine did not meet strict approval thresholds, proceeding with best-effort refined content:", refined.errors);
-        }
-
-        finalScript = refined.script;
-        finalScenes = refined.scenes.map((s: any) => ({
-          contactText: s.text,
-          imagePrompt: s.imagePrompt,
-        }));
-      }
-
-      finalPayload = {
-        userId,
-        tier,
-        targetWorkerPool,
-        topic: parsed.data.topic,
-        style: parsed.data.style ?? "",
-        script: finalScript,
-        scenes: finalScenes,
-        contentType: parsed.data.contentType || "MOTIVATIONAL",
-        renderProfile:
-          parsed.data.renderProfile ||
-          engineDef.generationConfig.renderProfile ||
-          "STANDARD_SHORTS",
-        durationSeconds,
-        platforms: Array.isArray(productionSpec.configuration.delivery.platforms)
-          ? productionSpec.configuration.delivery.platforms
-          : [],
-        productionSpec,
-        status: "queued",
-        createdAt: new Date().toISOString(),
-        deviceFingerprint: deviceContext.fingerprint,
-        clientIp: deviceContext.ipAddress,
-        renderDurationSeconds: 0,
-        videoSizeMb: 0.0,
-      };
-    }
+    // Admission only. Content generation, refinement and the F01-F07 DAG run on
+    // the orchestrator inside the mission, never inside this request.
+    const finalPayload: any = {
+      userId,
+      tier,
+      targetWorkerPool,
+      topic: parsed.data.topic,
+      style: parsed.data.style ?? "",
+      script: parsed.data.script ?? "",
+      scenes: parsed.data.scenes ?? [],
+      contentEngine: engineId,
+      contentType: isQuizContent
+        ? "QUIZ_SHORTS"
+        : engineId === "history"
+          ? "HISTORY"
+          : engineId === "facts"
+            ? "FACTS"
+            : parsed.data.contentType || "MOTIVATIONAL",
+      quizData: isQuizContent
+        ? {
+            hook: parsed.data.hook ?? "",
+            questions: parsed.data.questions ?? [],
+            title: parsed.data.title ?? parsed.data.topic,
+            description: parsed.data.description ?? "",
+            hashtags: parsed.data.hashtags ?? [],
+          }
+        : undefined,
+      renderProfile:
+        parsed.data.renderProfile ||
+        engineDef.generationConfig.renderProfile ||
+        (isQuizContent ? "FAST_QUIZ" : "STANDARD_SHORTS"),
+      durationSeconds,
+      platforms: Array.isArray(productionSpec.configuration.delivery.platforms)
+        ? productionSpec.configuration.delivery.platforms
+        : [],
+      productionSpec,
+      status: "queued",
+      progress: 0,
+      createdAt: new Date().toISOString(),
+      deviceFingerprint: deviceContext.fingerprint,
+      clientIp: deviceContext.ipAddress,
+      renderDurationSeconds: 0,
+      videoSizeMb: 0.0,
+    };
 
     // Advance per-country rotation for BASIC geo hardcoded sets (best-effort — never blocks render)
     // Only advances when the draft was actually served from the hardcoded set (source === "hardcoded")
@@ -641,6 +479,7 @@ export async function POST(req: Request) {
     finalPayload.engineId = engineId;
     finalPayload.engineSnapshot = engineSnapshot;
     finalPayload.productionSpec = productionSpec;
+    mark("spec");
 
     // Execution token: strong crypto — never jobId fallback (const-time compared in callback)
     const executionToken = crypto.randomBytes(32).toString("hex");
@@ -650,77 +489,74 @@ export async function POST(req: Request) {
 
     finalPayload.missionId = missionId;
     finalPayload.executionAuthority = executionAuthority;
-    finalPayload.overseerCommandId = preparedEconomicCommand?.overseerCommandId;
-    finalPayload.treasuryQuotaReservationId =
-      treasuryQuotaReservation?.reservation?.reservationId;
+    finalPayload.traceId = traceId;
 
-    // Initialize document in Firestore as single source of truth
-    await saveJobManifest(jobId, finalPayload);
-
-    if (executionAuthority === "factoryos") {
-      // 🔒 Primary Authoritative FactoryOS Control Plane Execution Path
-      if (!controller) {
-        throw new Error("[generate-video] FactoryOS controller was not initialized");
-      }
-
-      const missionParams = {
-        missionId,
-        goal: `Generate Video: ${parsed.data.topic}`,
-        objective: `Execute 6-Floor DAG for Job ${jobId}`,
-        owner: userId,
-        scope: {
-          jobId,
-          missionId,
-          executionToken,
-          tier,
-          userId,
-          topic: parsed.data.topic,
-          style: parsed.data.style,
-          templateId: parsed.data.templateId,
-          templateVersion: parsed.data.templateVersion,
-          contentEngine: parsed.data.contentEngine,
-          formatFamily: parsed.data.formatFamily,
-          userInputs: parsed.data.userInputs,
-          productionSpec,
-          renderProfile: finalPayload.renderProfile,
-          contentType: finalPayload.contentType,
-          quizData: finalPayload.quizData,
-          script: finalPayload.script,
-          scenes: finalPayload.scenes,
-          engineSnapshot,
-          overseerCommandId: preparedEconomicCommand?.overseerCommandId,
-          treasuryQuotaReservationId:
-            treasuryQuotaReservation?.reservation?.reservationId,
+    // Preflight floor health in non-production before admitting a 202 job.
+    const preflight = await checkFloorHealthPreflight();
+    if (!preflight.ok) {
+      const summary = preflight.unhealthyFloors
+        .map((f) => `${f.floor} (${f.url}: ${f.reason})`)
+        .join("; ");
+      return NextResponse.json(
+        {
+          error: `Floor preflight failed: ${summary}`,
+          code: "FLOOR_PREFLIGHT_FAILED",
+          unhealthyFloors: preflight.unhealthyFloors,
         },
-      };
+        { status: 503 },
+      );
+    }
 
-      await controller.startMission(missionParams, preparedEconomicCommand);
+    // One committed batch: the manifest and its queue request become durable
+    // before any 202 is returned, so a client can never poll a ghost job.
+    await admitMission({ jobId, missionId, manifest: finalPayload });
+    const expiresAtMs = Date.now() + IDEMPOTENCY_TTL_MS;
+    localIdempotencyCache.set(idempotencyKey, { jobId, missionId, status: "queued", expiresAt: expiresAtMs });
+    if (db) {
+      await db.collection("idempotency_keys").doc(idempotencyKey).set({
+        jobId,
+        missionId,
+        userId,
+        status: "queued",
+        createdAt: new Date().toISOString(),
+        expiresAtMs,
+      }).catch(() => {});
+    }
+    mark("persist");
 
-      return NextResponse.json({
+    // FactoryOS is the sole execution authority. Admission persists the job and
+    // hands the mission to the orchestrator; Treasury reserves the generation
+    // slot inside that mission. The client polls /api/job-status, which reads
+    // the manifest the orchestrator updates.
+    const handOff = await handOffMission(jobId);
+    mark("handoff");
+    if (!handOff.ok) {
+      const reason = `Orchestrator hand-off failed: ${handOff.reason}`;
+      await saveJobManifest(jobId, { status: "failed", error: reason });
+      return NextResponse.json(
+        { error: reason, jobId, code: "ORCHESTRATOR_UNREACHABLE" },
+        { status: 503 },
+      );
+    }
+
+    timings.total = Date.now() - startedAt;
+    console.log("[generate-video] admission timings", JSON.stringify({ traceId, jobId, missionId, timings }));
+    return NextResponse.json(
+      {
         jobId,
         videoId: jobId,
         missionId,
+        traceId,
         status: "queued",
         authority: "factoryos",
-      });
-    }
-    // FactoryOS is the sole production execution authority.
-    // Legacy external render-plane dispatch is intentionally removed.
-    const authorityError =
-      `Unsupported execution authority "${executionAuthority}". Production generation must use FactoryOS.`;
-    await releaseGenerationAdmission();
-    await saveJobManifest(jobId, {
-      ...finalPayload,
-      status: "failed",
-      error: authorityError,
-    });
-    return NextResponse.json({ error: authorityError, jobId }, { status: 409 });;
+        execution: handOff.mode,
+        timingsMs: timings,
+      },
+      { status: 202 },
+    );
+
   } catch (err: any) {
-    if (userId && jobId) {
-      try {
-        await releaseGenerationAdmission();
-      } catch {}
-    }
+    console.error("[generate-video] admission failed:", err?.stack ?? err);
     return NextResponse.json(
       { error: err?.message ?? "Failed to generate video" },
       { status: 500 }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 import json
 
 from floor01_strategy.app.core.input_safety import (
@@ -102,6 +102,9 @@ class Floor01Input(BaseModel):
     learning_level: str = Field(default="beginner", min_length=1, max_length=32)
     constraints: Dict[str, Any] = Field(default_factory=dict)
     research_context: Optional[ResearchContext] = None
+    # Regenerable content (quiz, educational) may plan a topic that is already in
+    # memory; documentaries keep strict dedupe so the same video is not republished.
+    topic_dedupe: Literal["allow", "strict"] = "strict"
 
     @field_validator(
         "topic_query",

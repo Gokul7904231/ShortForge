@@ -171,7 +171,7 @@ export class LocalRenderAdapter {
    */
   public async healthCheck(): Promise<RendererHealth> {
     try {
-      const response = await this.executeCommand<{ diagnostics: any }>('doctor', {});
+      const response = await this.executeCommand<{ diagnostics: any }>('doctor', {}, undefined, 15_000);
       if (response && response.diagnostics) {
         const d = response.diagnostics;
         return {
@@ -212,12 +212,13 @@ export class LocalRenderAdapter {
   public async render(
     intent: LocalRenderIntent,
     runId?: string,
-    onProgress?: (progressMessage: string) => void
+    onProgress?: (progressMessage: string) => void,
+    timeoutMs = 300_000,
   ): Promise<RenderReceipt> {
     const response = await this.executeCommand<{ receipt: RenderReceipt }>('render', {
       renderIntent: intent,
       runId: runId || `node_${Date.now()}`
-    }, onProgress);
+    }, onProgress, timeoutMs);
 
     if (!response || !response.receipt) {
       throw new Error('Local renderer failed to produce a valid RenderReceipt');
@@ -232,9 +233,17 @@ export class LocalRenderAdapter {
   private executeCommand<T = any>(
     command: string,
     payload: Record<string, any>,
-    onProgress?: (msg: string) => void
+    onProgress?: (msg: string) => void,
+    timeoutMs = 300_000,
   ): Promise<T> {
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
       const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const requestPayload = {
         protocolVersion: '1.0',
@@ -291,23 +300,30 @@ export class LocalRenderAdapter {
         }
       });
 
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        finish(() => reject(new Error(`factoryos-render timed out after ${timeoutMs}ms (${command})`)));
+      }, timeoutMs);
+
       child.on('error', (err) => {
-        reject(new Error(`Failed to spawn factoryos-render: ${err.message}`));
+        finish(() => reject(new Error(`Failed to spawn factoryos-render: ${err.message}`)));
       });
 
       child.on('close', (code) => {
         if (!stdoutData.trim()) {
-          return reject(new Error(`factoryos-render exited with code ${code}. Stderr: ${stderrData}`));
+          return finish(() => reject(new Error(`factoryos-render exited with code ${code}. Stderr: ${stderrData}`)));
         }
 
         try {
           const parsed = JSON.parse(stdoutData.trim());
           if (parsed.status === 'FAILED') {
-            return reject(new Error(`Render failed [${parsed.error?.code}]: ${parsed.error?.message}`));
+            return finish(() => reject(new Error(`Render failed [${parsed.error?.code}]: ${parsed.error?.message}`)));
           }
-          resolve(parsed as T);
+          finish(() => resolve(parsed as T));
         } catch (parseErr: any) {
-          reject(new Error(`Failed to parse renderer output: ${stdoutData}. Stderr: ${stderrData}`));
+          finish(() => reject(new Error(`Failed to parse renderer output: ${stdoutData}. Stderr: ${stderrData}`)));
         }
       });
 

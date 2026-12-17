@@ -50,6 +50,7 @@ export interface AdminUser {
   uid: string;
   email: string;
   role: UserRole;
+  serviceScopes?: string[];
   active: boolean;
   disabled: boolean;
   name?: string;

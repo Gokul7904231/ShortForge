@@ -43,6 +43,7 @@
     "@clerk/nextjs": "^6.0.0",
     "@fingerprintjs/fingerprintjs": "^5.2.0",
     "@google/genai": "^2.9.0",
+    "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/postcss": "^4",
     "@tanstack/react-query": "^5.101.2",
     "@travisvn/edge-tts": "^1.0.2",

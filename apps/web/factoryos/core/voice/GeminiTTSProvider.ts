@@ -112,7 +112,7 @@ export class GeminiTTSProvider {
 [Transcript]: "${options.transcript}"`;
 
     const controller = new AbortController();
-    const timeoutMs = options.timeoutMs ?? 15000;
+    const timeoutMs = options.timeoutMs ?? (Number(process.env.GEMINI_TTS_TIMEOUT_MS) || 180_000);
     const timeoutTimer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {

@@ -88,6 +88,7 @@ class RenderIntent:
     scenes: List[SceneIntent]
     output: OutputSettings = field(default_factory=OutputSettings)
     safe_area: SafeArea = field(default_factory=SafeArea)
+    platform: str = "union"
     background_music: Optional[AudioTrack] = None
     render_mode: str = "LOCAL_NATIVE"  # LOCAL_NATIVE | LOCAL_BROWSER | LOCAL_HYBRID
     metadata: Dict[str, Any] = field(default_factory=dict)
@@ -243,6 +244,7 @@ class RenderIntent:
             scenes=scenes,
             output=output,
             safe_area=safe_area,
+            platform=str(data.get("platform", "union")),
             background=data.get("background", {}),
             background_music=bgm,
             render_mode=data.get("render_mode", "LOCAL_NATIVE"),

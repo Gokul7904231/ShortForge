@@ -46,32 +46,18 @@ export default function Sidebar() {
   const selectedAvatar = useOSStore((state) => state.selectedAvatar);
 
   const activeEngines = useFactoryStore((state) => state.activeEngines);
-  const initSSE = useFactoryStore((state) => state.initSSE);
   const fetchState = useFactoryStore((state) => state.fetchState);
 
-  const [userRole, setUserRole] = useState<string>("VIEWER");
-  const [userName, setUserName] = useState<string>("User");
-  const [userEmail, setUserEmail] = useState<string>("");
-
   const displayAvatar = user?.photoURL || selectedAvatar || "/avatars/factory-avatar-01.png";
-  const effectiveRole = user?.role || userRole;
-  const effectiveName = user?.name || (user?.email ? user.email.split("@")[0] : userName);
+  const effectiveRole = user?.role || "VIEWER";
+  const effectiveName = user?.name || (user?.email ? user.email.split("@")[0] : "User");
   const roleBadge = effectiveRole === "EDITOR" ? "CREATOR" : effectiveRole;
 
   useEffect(() => {
-    initSSE();
+    // Engines for the nav come from a one-shot REST read, never a held stream:
+    // the global sidebar must not open factory telemetry SSE on every page.
     fetchState();
-    fetch("/api/auth/session")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.authenticated && data?.user) {
-          setUserRole(data.user.role || "EDITOR");
-          setUserName(data.user.name || data.user.email?.split("@")[0] || "User");
-          setUserEmail(data.user.email || "");
-        }
-      })
-      .catch(() => {});
-  }, [initSSE, fetchState]);
+  }, [fetchState]);
 
   const visibleSections = getNavigationForRole(effectiveRole);
   const creatorSections = visibleSections.filter((s) => s.surface === "creator");

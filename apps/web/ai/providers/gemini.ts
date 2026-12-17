@@ -1,6 +1,7 @@
 import { LLMProviderAdapter } from "../provider";
 
-const DEFAULT_MODEL = "gemini-1.5-flash";
+// gemini-1.5-flash is retired on v1beta; every fallback to it returned 404.
+const DEFAULT_MODEL = "gemini-2.5-flash";
 
 export function createGeminiProvider(ctx: { apiKey?: string }): LLMProviderAdapter {
   return {

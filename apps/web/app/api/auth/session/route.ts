@@ -20,8 +20,8 @@ export async function POST(request: NextRequest) {
 
     let safeUser = { ...rawUser };
 
-    const bootstrapOwner = (process.env.BOOTSTRAP_OWNER_EMAIL || "gokul32499@gmail.com").toLowerCase().trim();
-    const isOwner = cleanEmail === bootstrapOwner || cleanEmail === "gokul32499@gmail.com" || rawUser.role === "OWNER";
+    const bootstrapOwner = (process.env.BOOTSTRAP_OWNER_EMAIL || "").toLowerCase().trim();
+    const isOwner = (Boolean(bootstrapOwner) && cleanEmail === bootstrapOwner) || rawUser.role === "OWNER";
 
     if (isOwner) {
       safeUser.role = "OWNER";

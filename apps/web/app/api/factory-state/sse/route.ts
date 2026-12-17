@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/firebase-admin";
 import { CapabilityManager } from "@/lib/capabilities/CapabilityManager";
 import { AIProviderRegistry } from "@/ai/capability-registry";
@@ -8,41 +8,49 @@ import { StorageQueue } from "@/storage/upload-queue";
 import { PublisherQueue } from "@/publishing/publisher-queue";
 import { verifySession } from "@/lib/auth/auth";
 import { isAdminUser } from "@/lib/auth/roles";
+import type { AdminUser } from "@/lib/auth/types";
+import { getFactoryOSController } from "@/lib/overseer/factoryos-runtime";
 import os from "os";
 
 export const dynamic = "force-dynamic";
 
-async function getAggregateState(req?: NextRequest) {
+const STATE_CACHE_TTL_MS = 5000;
+const stateCache = new Map<string, { expiresAt: number; payload: any }>();
+const capInitPromise = CapabilityManager.init().catch((err: any) => {
+  console.warn("[SSE /factory-state/sse] CapabilityManager init warning:", err?.message);
+});
+
+async function getAggregateState(authenticatedUser: AdminUser) {
+  const isAdmin = isAdminUser(authenticatedUser.role);
+  const cacheKey = isAdmin ? "admin" : authenticatedUser.uid;
+  const cached = stateCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.payload;
+  }
+
   // 1. Fetch Video Jobs from Firestore — scoped by userId for non-admins (IDOR mitigation)
   let jobs: any[] = [];
-  let authenticatedUser: any = null;
   try {
-    if (req) {
-      try {
-        const { user } = await verifySession(req as any);
-        authenticatedUser = user;
-      } catch {
-        // unauthenticated SSE probe — fall through to unscoped (graceful) or empty
+    if (db) {
+      let query: any = db.collection("videos");
+      if (!isAdmin) {
+        query = query.where("userId", "==", authenticatedUser.uid);
       }
+      const snapshot = await query.orderBy("createdAt", "desc").limit(50).get();
+      jobs = snapshot.docs.map((doc: any) => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          jobId: data.jobId ?? doc.id,
+          topic: data.topic ?? "Unknown Topic",
+          status: data.status ?? "queued",
+          createdAt: data.createdAt ?? new Date().toISOString(),
+          renderDurationSeconds: data.renderDurationSeconds ?? 0,
+          videoUrl: data.videoUrl ?? null,
+          telemetry: data.telemetry ?? null,
+        };
+      });
     }
-    let query: any = db.collection("videos");
-    if (authenticatedUser && !isAdminUser(authenticatedUser.role)) {
-      query = query.where("userId", "==", authenticatedUser.uid);
-    }
-    const snapshot = await query.orderBy("createdAt", "desc").limit(50).get();
-    jobs = snapshot.docs.map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        jobId: data.jobId ?? doc.id,
-        topic: data.topic ?? "Unknown Topic",
-        status: data.status ?? "queued",
-        createdAt: data.createdAt ?? new Date().toISOString(),
-        renderDurationSeconds: data.renderDurationSeconds ?? 0,
-        videoUrl: data.videoUrl ?? null,
-        telemetry: data.telemetry ?? null,
-      };
-    });
   } catch (e: any) {
     console.warn("[SSE /factory-state/sse] Firestore jobs read skipped:", e.message);
   }
@@ -50,7 +58,7 @@ async function getAggregateState(req?: NextRequest) {
   if (jobs.length === 0) {
     try {
       const { getJobsIndex } = await import("@/lib/jobs-history");
-      const effectiveUser = authenticatedUser && !isAdminUser(authenticatedUser.role) ? authenticatedUser.uid : "anonymous";
+      const effectiveUser = !isAdmin ? authenticatedUser.uid : "admin";
       const localJobs = await getJobsIndex(effectiveUser);
       if (localJobs && localJobs.length > 0) {
         jobs = localJobs.slice(0, 50).map((data: any) => ({
@@ -97,8 +105,8 @@ async function getAggregateState(req?: NextRequest) {
     )
   );
 
-  // Hardware Report
-  await CapabilityManager.init();
+  // Hardware Report (initialized once at module startup)
+  await capInitPromise;
   const capReport = CapabilityManager.getReport();
 
   // 4. AI registry status
@@ -123,13 +131,15 @@ async function getAggregateState(req?: NextRequest) {
 
   let factoryOSProjection: any = null;
   try {
-    const controller = (global as any).__factoryOSController;
+    const controller =
+      (global as any).__FACTORYOS_CONTROLLER_INSTANCE__ ||
+      (global as any).__factoryOSController;
     if (controller?.projectionService) {
       factoryOSProjection = await controller.projectionService.getRealtimeProjection();
     }
   } catch {}
 
-  return {
+  const payload = {
     success: true,
     timestamp: Date.now(),
     system: {
@@ -158,38 +168,126 @@ async function getAggregateState(req?: NextRequest) {
     events,
     factoryOS: factoryOSProjection,
   };
+  stateCache.set(cacheKey, { expiresAt: Date.now() + STATE_CACHE_TTL_MS, payload });
+  return payload;
 }
 
 export async function GET(req: NextRequest) {
-  const responseStream = new TransformStream();
-  const writer = responseStream.writable.getWriter();
+  let authenticatedUser: AdminUser;
+  try {
+    ({ user: authenticatedUser } = await verifySession(req));
+  } catch (err: any) {
+    const status = err?.status || 401;
+    return NextResponse.json(
+      { success: false, error: err?.message || "Unauthorized" },
+      { status }
+    );
+  }
+
   const encoder = new TextEncoder();
 
-  // Initial event immediately — pass request for userId scoping (IDOR guard)
-  try {
-    const data = await getAggregateState(req);
-    await writer.write(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
-  } catch {}
+  // The presence replay cursor rides in on the request so a reconnect resumes.
+  const lastSeqParam = parseInt(
+    req.nextUrl.searchParams.get("lastEventId") || req.headers.get("last-event-id") || "0",
+    10
+  );
 
-  const intervalId = setInterval(async () => {
-    try {
-      const data = await getAggregateState(req);
-      await writer.write(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
-    } catch (e: any) {
-      console.warn("[SSE] write failed, client connection likely closed:", e.message);
-    }
-  }, 4000);
+  const stream = new ReadableStream({
+    start(controller) {
+      let closed = false;
+      let presenceUnsub: (() => void) | null = null;
+      let tickId: ReturnType<typeof setInterval> | null = null;
+      let keepaliveId: ReturnType<typeof setInterval> | null = null;
 
-  req.signal.addEventListener("abort", () => {
-    clearInterval(intervalId);
-    writer.close();
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (keepaliveId) {
+          clearInterval(keepaliveId);
+          keepaliveId = null;
+        }
+        if (tickId) {
+          clearInterval(tickId);
+          tickId = null;
+        }
+        if (presenceUnsub) {
+          presenceUnsub();
+          presenceUnsub = null;
+        }
+        try {
+          controller.close();
+        } catch {}
+      };
+
+      const send = (frame: string) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(frame));
+        } catch {
+          cleanup();
+        }
+      };
+
+      // Flush immediately with an SSE comment so the client gets a live stream
+      // even if the first state projection is slow or a dependency is down.
+      send(`: os-stream connected\n\n`);
+
+      // Factory-state frames.
+      void (async () => {
+        try {
+          const data = await getAggregateState(authenticatedUser);
+          send(`data: ${JSON.stringify(data)}\n\n`);
+        } catch {}
+        let tickInFlight = false;
+        tickId = setInterval(async () => {
+          if (tickInFlight || closed) return;
+          tickInFlight = true;
+          try {
+            const data = await getAggregateState(authenticatedUser);
+            send(`data: ${JSON.stringify(data)}\n\n`);
+          } catch (e: any) {
+            console.warn("[SSE] write failed, client connection likely closed:", e.message);
+            cleanup();
+          } finally {
+            tickInFlight = false;
+          }
+        }, 4000);
+      })();
+
+      // Overseer presence rides THIS SAME connection — one stream, not two.
+      void (async () => {
+        try {
+          const controller2 = await getFactoryOSController();
+          const presenceEngine = controller2.overseer.getPresenceEngine();
+          const { current, replay } = presenceEngine.getSnapshot(Number.isNaN(lastSeqParam) ? 0 : lastSeqParam);
+          send(`event: snapshot\ndata: ${JSON.stringify(current)}\n\n`);
+          for (const item of replay) {
+            send(`event: presence\ndata: ${JSON.stringify(item)}\n\n`);
+          }
+          const unsub = controller2.eventBus.subscribe("OVERSEER_PRESENCE_STATE", (event: any) => {
+            const envelope = event?.payload || event;
+            send(`event: presence\ndata: ${JSON.stringify(envelope)}\n\n`);
+          });
+          if (closed) unsub();
+          else presenceUnsub = unsub;
+        } catch (e: any) {
+          console.warn("[SSE] presence frames unavailable:", e?.message);
+        }
+      })();
+
+      // Keepalive comment keeps the socket warm across slow periods.
+      keepaliveId = setInterval(() => send(`: keepalive\n\n`), 15000);
+
+      req.signal.addEventListener("abort", cleanup);
+    },
   });
 
-  return new Response(responseStream.readable, {
+  return new Response(stream, {
     headers: {
-      "Content-Type": "text/event-stream",
+      "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
-      "Connection": "keep-alive",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     },
   });
 }

@@ -374,7 +374,10 @@ def test_quiz_resume_after_tts_does_not_recall_tts(tmp_path: Path, monkeypatch) 
         kwargs["out_mp4"].write_bytes(b"MP4")
 
     monkeypatch.setattr(create_short, "assemble_canonical_mp4", fake_encode)
-    monkeypatch.setattr("subprocess.run", lambda *a, **kw: MagicMock(returncode=0))
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda *a, **kw: MagicMock(returncode=0, stdout="{}", stderr="I: -16.0 LUFS\nPeak: -1.0 dBFS\n"),
+    )
     monkeypatch.setattr("cloudinary.uploader.upload", lambda *a, **kw: {"secure_url": "https://example.com/v.mp4"})
     monkeypatch.setattr("core.recovery.time.sleep", lambda _s: None)
 

@@ -43,7 +43,7 @@ export interface CandidateAsset {
   width: number;
   height: number;
   tags: string[];
-  source: "wikimedia" | "openverse" | "ai_fallback" | "pexels" | "pixabay" | "pexafy" | "internal" | "cdn_fallback";
+  source: "wikimedia" | "openverse" | "ai_fallback" | "pexels" | "pixabay" | "pexafy" | "internal" | "cdn_fallback" | "flag-icons";
   usageCount: number;
   lastUsed?: string | null;
   /** Provider-specific downstream usage constraints preserved with the candidate. */

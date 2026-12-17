@@ -112,7 +112,8 @@ export class LocalComputeProvider extends BaseComputeProvider {
       const renderReceipt = await this.adapter.render(
         localIntent,
         executionId,
-        (msg) => onProgress?.(msg)
+        (msg) => onProgress?.(msg),
+        job.timeoutMs,
       );
 
       if (!renderReceipt.validation?.is_valid || !renderReceipt.output_path || !fs.existsSync(renderReceipt.output_path)) {
@@ -190,15 +191,19 @@ export class LocalComputeProvider extends BaseComputeProvider {
   }
 }
 
+let cachedGpuModel: string | null | undefined;
+
 function detectLocalGpuModel(): string | null {
+  if (cachedGpuModel !== undefined) return cachedGpuModel;
   try {
     const smi = execSync(
       "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader",
       { encoding: "utf8", timeout: 2000 },
     );
     const name = smi.trim().split(",")[0]?.trim();
-    return name ? name : null;
+    cachedGpuModel = name ? name : null;
   } catch {
-    return null;
+    cachedGpuModel = null;
   }
+  return cachedGpuModel;
 }

@@ -4,7 +4,7 @@
   "charter": {
     "path": ".okf/charter.md",
     "version": "1.0.0",
-    "sha256": "ce765cf848db7c8868267c85f205746dde958ea8be532a00cf15250439b6a78e"
+    "sha256": "0709605c2fc6fa22c3e6a02fba4049e7d7c9ec267233c12b13704def6b1bb284"
   },
   "supremeAuthority": {
     "id": "human-co-leads",

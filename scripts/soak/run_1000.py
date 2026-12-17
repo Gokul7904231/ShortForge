@@ -14,8 +14,6 @@ PHASE P6-REAL (Option B) — Single-Host Real Soak + Chaos + Bad-Fixture Gate
 from __future__ import annotations
 
 import argparse
-import hashlib
-import hmac
 import http.server
 import json
 import os
@@ -24,16 +22,13 @@ import shutil
 import socketserver
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +58,7 @@ WORKER_SECRETS = {
     "box3": "soak-secret-box3-1234567890",
 }
 RUN_ID = os.environ.get("SOAK_RUN_ID") or uuid.uuid4().hex[:8]
+
 # Locked media invariants (SF-SOAK-200). Measured on the artifact; a 200 alone proves nothing.
 LUFS_TARGET, LUFS_TOLERANCE = -14.0, 1.0
 DBTP_MAX, MAX_DRIFT_MS = -1.0, 40.0
@@ -220,61 +216,18 @@ def _start_worker(repo_root: Path, port: int, node_id: str, staging_root: Path, 
     )
 
 
-def _fetch_s3_to_temp(s3_uri: str, tmp_dir: Path) -> Path:
-    """Download s3://bucket/key from B2/S3 endpoint to a temporary MP4 file for ffprobe."""
-    rest = s3_uri[len("s3://"):]
-    bucket, key = rest.split("/", 1)
-    endpoint = (
-        os.environ.get("B2_ENDPOINT_URL")
-        or os.environ.get("S3_ENDPOINT_URL")
-        or os.environ.get("B2_ENDPOINT")
-        or ""
-    ).strip().removeprefix("https://").removeprefix("http://").rstrip("/")
-    region = (os.environ.get("B2_REGION") or os.environ.get("S3_REGION") or "us-east-1").strip()
-    key_id = (os.environ.get("B2_APPLICATION_KEY_ID") or os.environ.get("S3_ACCESS_KEY_ID") or "").strip()
-    app_key = (os.environ.get("B2_APPLICATION_KEY") or os.environ.get("S3_SECRET_ACCESS_KEY") or "").strip()
-    if not endpoint or not key_id or not app_key:
-        raise RuntimeError("Missing B2/S3 credentials or endpoint for soak s3:// fetch")
-
-    canonical_uri = f"/{bucket}/" + "/".join(urllib.parse.quote(seg, safe="") for seg in key.split("/"))
-    url = f"https://{endpoint}{canonical_uri}"
-    now = datetime.now(timezone.utc)
-    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
-    date_stamp = now.strftime("%Y%m%d")
-    payload_hash = hashlib.sha256(b"").hexdigest()
-    canonical_headers = f"host:{endpoint}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-    signed_headers = "host;x-amz-content-sha256;x-amz-date"
-    canonical_request = "\n".join(["GET", canonical_uri, "", canonical_headers, signed_headers, payload_hash])
-    scope = f"{date_stamp}/{region}/s3/aws4_request"
-    string_to_sign = "\n".join([
-        "AWS4-HMAC-SHA256",
-        amz_date,
-        scope,
-        hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-    ])
-    k_date = hmac.new(f"AWS4{app_key}".encode("utf-8"), date_stamp.encode("utf-8"), hashlib.sha256).digest()
-    k_region = hmac.new(k_date, region.encode("utf-8"), hashlib.sha256).digest()
-    k_service = hmac.new(k_region, b"s3", hashlib.sha256).digest()
-    k_signing = hmac.new(k_service, b"aws4_request", hashlib.sha256).digest()
-    sig = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
-    auth = f"AWS4-HMAC-SHA256 Credential={key_id}/{scope}, SignedHeaders={signed_headers}, Signature={sig}"
-
-    req = urllib.request.Request(
-        url,
-        method="GET",
-        headers={"host": endpoint, "x-amz-date": amz_date, "x-amz-content-sha256": payload_hash, "Authorization": auth},
-    )
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix="soak_s3_", suffix=".mp4", dir=str(tmp_dir))
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as out:
-            shutil.copyfileobj(resp, out)
-        return tmp_path
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+def _local_media(artifact: dict[str, Any]) -> tuple[Path, Path | None]:
+    """s3:// artifacts are fetched via the dispatch presigned GET before ffprobe."""
+    raw = artifact["localPhysicalPath"]
+    if not raw.startswith("s3://"):
+        return Path(raw), None
+    url = artifact.get("presignedGetUrl")
+    if not url:
+        raise RuntimeError(f"s3:// artifact without presignedGetUrl: {raw}")
+    tmp = Path("/tmp/sf-soak-downloads") / f"{artifact['sha256']}.mp4"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(url, tmp)
+    return tmp, tmp
 
 
 def _measure_media_every_job(mp4_path: Path) -> dict[str, Any]:
@@ -730,7 +683,7 @@ def main() -> None:
                 "latencyMs": latency_ms,
             }
             if ok:
-                artifact_uri = str(body["artifact"].get("localPhysicalPath") or body["artifact"].get("uri") or "")
+                cas_path, tmp_media = _local_media(body["artifact"])
                 rec["casSha256"] = body["artifact"]["computedSha256"]
                 rec["f06Status"] = body["verifierResult"]["status"]
                 rec["f07Status"] = body["f07Audit"]["overallStatus"]
@@ -739,14 +692,11 @@ def main() -> None:
                     ok = False
                     rec["passed"] = False
                     rec["error"] = "degraded_tts: Kokoro unavailable — refusing degraded artifact"
-                if artifact_uri.startswith("s3://"):
-                    tmp_mp4 = _fetch_s3_to_temp(artifact_uri, state_dir / "tmp_s3")
-                    try:
-                        rec.update(_measure_media_every_job(tmp_mp4))
-                    finally:
-                        tmp_mp4.unlink(missing_ok=True)
-                else:
-                    rec.update(_measure_media_every_job(Path(artifact_uri)))
+                try:
+                    rec.update(_measure_media_every_job(cas_path))
+                finally:
+                    if tmp_media:
+                        tmp_media.unlink(missing_ok=True)
                 violations = _invariant_violations(rec)
                 if violations:
                     ok = False

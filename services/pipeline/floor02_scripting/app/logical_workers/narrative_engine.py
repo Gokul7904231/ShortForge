@@ -397,31 +397,9 @@ class NarrativeCompiler:
         )
         return self._normalize_pacing(candidate, inp)
 
-    @staticmethod
-    def _expand_sentence(topic: str, objective: str, takeaway: str) -> str:
-        return (
-            f"Here is the practical way to think about {topic}: {objective}. "
-            f"The useful takeaway is {takeaway}. "
-            f"Notice how this connects the idea to an action you can actually apply."
-        )
-
     def _normalize_pacing(self, candidate: NarrativeCandidate, inp: Floor02Input) -> NarrativeCandidate:
-        low, high = _words_per_duration(inp.target_duration_seconds, settings.MIN_WORDS_PER_MINUTE, settings.MAX_WORDS_PER_MINUTE)
+        _low, high = _words_per_duration(inp.target_duration_seconds, settings.MIN_WORDS_PER_MINUTE, settings.MAX_WORDS_PER_MINUTE)
         total = sum(s.word_count for s in candidate.scenes)
-        topic = self._topic(inp)
-        objective = inp.floor01_payload.content_plan.core_objective if inp.floor01_payload else f"understand {topic}"
-        takeaways = inp.floor01_payload.content_plan.key_takeaways if inp.floor01_payload else [f"apply {topic} in practice"]
-        idx = 1
-        while total < low and candidate.scenes:
-            target = candidate.scenes[min(2, len(candidate.scenes) - 1)]
-            sentence = self._expand_sentence(topic, objective, takeaways[idx % len(takeaways)])
-            target.narration_text = (target.narration_text.rstrip(".!?") + ". " + sentence).strip()
-            target.word_count = count_words(target.narration_text)
-            target.estimated_speech_duration_seconds = round(target.word_count / inp.words_per_second, 1)
-            total = sum(s.word_count for s in candidate.scenes)
-            idx += 1
-            if idx > 12:
-                break
         if total > high:
             # Trim non-hook scenes first while preserving closure.
             for scene in reversed(candidate.scenes[1:]):

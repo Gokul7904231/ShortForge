@@ -1,49 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifySession } from "@/lib/auth/auth";
+import type { AdminUser } from "@/lib/auth/types";
 import { getTreasuryRuntime } from "@/factoryos/core/treasury/TreasuryRuntime";
 import { TreasuryQuotaAdmission } from "@/factoryos/core/treasury/TreasuryQuotaAdmission";
 
 export async function GET(request: NextRequest) {
+  let user: AdminUser;
   try {
-    const { user } = await verifySession(request);
-    
-    try {
-      const quota = await new TreasuryQuotaAdmission(
-        await getTreasuryRuntime(),
-      ).getGenerationQuota(user.uid, user.role);
-
-      return NextResponse.json({
-        success: true,
-        quota,
-      });
-    } catch (quotaErr: any) {
-      console.warn("[Quota API] Treasury quota admission error, using resilient basic tier fallback:", quotaErr.message);
-      const isUnlimited = (user.role || "").toUpperCase() === "ADMIN" || (user.role || "").toUpperCase() === "OWNER";
-      return NextResponse.json({
-        success: true,
-        quota: {
-          userId: user.uid,
-          tier: isUnlimited ? user.role.toUpperCase() : "BASIC",
-          periodType: "LIFETIME",
-          limit: isUnlimited ? Infinity : 5,
-          completed: 0,
-          reserved: 0,
-          totalUsed: 0,
-          remaining: isUnlimited ? Infinity : 5,
-          isUnlimited,
-          isExceeded: false,
-        },
-        resilientFallback: true,
-      });
-    }
+    ({ user } = await verifySession(request));
   } catch (err: any) {
-    const status = err.status || (err.message?.includes("Unauthorized") ? 401 : 500);
+    const status = err?.status ?? (err?.message?.includes("Unauthorized") ? 401 : 503);
     return NextResponse.json(
-      {
-        success: false,
-        error: err.message || "Failed to retrieve quota",
-      },
-      { status }
+      { success: false, error: err?.message || "Authentication verification failed" },
+      { status },
+    );
+  }
+
+  try {
+    const quota = await new TreasuryQuotaAdmission(
+      await getTreasuryRuntime(),
+    ).getGenerationQuota(user.uid, user.role);
+
+    const normalizedLimit = Number.isFinite(quota.limit) ? quota.limit : null;
+    const normalizedRemaining = Number.isFinite(quota.remaining) ? quota.remaining : null;
+    return NextResponse.json({
+      success: true,
+      quota: { ...quota, limit: normalizedLimit, remaining: normalizedRemaining },
+    });
+  } catch (quotaErr: any) {
+    console.error("[Quota API] Treasury quota unavailable:", quotaErr?.message);
+    return NextResponse.json(
+      { success: false, error: "Quota service temporarily unavailable", retryable: true },
+      { status: 503 },
     );
   }
 }

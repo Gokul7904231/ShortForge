@@ -42,6 +42,11 @@ import type {
 } from "../treasury/TreasuryEconomicIntelligence";
 import { projectTreasuryEconomicAdvice } from "../treasury/TreasuryEconomicAdvice";
 import { computeTreasuryExecutionScopeDigest } from "../treasury/TreasuryScope";
+import {
+  buildEditorialBeatFields,
+  selectRelevantImageCandidate,
+  type ImageCandidateMeta,
+} from "./v2-content-helpers";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
 import type { MemoryLifecycleService } from "../intelligence/memory/MemoryLifecycleService";
@@ -61,6 +66,8 @@ import { Floor02RuntimeAdapter } from "../adapters/Floor02RuntimeAdapter";
 import { LocalRenderAdapter, type LocalRenderIntent } from "../render/LocalRenderAdapter";
 import { DecisionEngine } from "../intelligence/decision/DecisionEngine";
 import { Floor01RuntimeAdapter } from "../bridge/Floor01RuntimeAdapter";
+import { resolveTopicDedupe } from "@/lib/topic-dedupe";
+import { checkFloorHealthPreflight } from "../bridge/FloorHealthPreflight";
 import { Floor03RuntimeAdapter } from "../bridge/Floor03RuntimeAdapter";
 import { Floor03DurableHandoffStore } from "../bridge/Floor03DurableHandoffStore";
 import { TemplateProductionPipeline } from "../templates/TemplateProductionPipeline";
@@ -536,10 +543,12 @@ export class OverseerControlPlane {
     const nodes = this.generateTaskNodesForGoal(run.command);
     const dag = this.dagPlanner.createDAG(run.runId, nodes);
     let maxParallelTasks = 3;
+    let progressJobId: string | undefined;
 
     if (missionId && this.missionManager) {
       const mission = await this.missionManager.getMission(missionId);
       if (mission) {
+        progressJobId = (mission.scope as Record<string, any> | undefined)?.jobId;
         maxParallelTasks = mission.budget.maxParallelTasks || 3;
         await this.missionManager.addTaskToMission(missionId, dag.dagId);
         await this.missionManager.syncDAGTasksToMission(missionId, dag);
@@ -547,50 +556,123 @@ export class OverseerControlPlane {
       }
     }
 
-    const executors = this.getTaskExecutorsForFloors(missionId, run.runId);
-
-    // Execute Task DAG asynchronously across target floor executors
-    const completedDag = await this.dagExecutor.executeDAG(dag, executors, {
-      maxParallelTasks,
-      missionId,
-    });
-
-    if (run.command.toLowerCase().includes("operate the factory")) {
-      this.activeMissionGoal = run.command;
-      this.worldState.setGlobalGoal(run.command);
-      this.worldState.setFactoryStatus("OPERATIONAL");
-      run.result = {
-        message: "Persistent autonomous mission initiated. Task DAG executed across floors.",
-        mode: assessment.mode,
-        decisionId: decision.decisionId,
-        dagId: completedDag.dagId,
-        dagStatus: completedDag.status,
-      };
-      run.status = completedDag.status === "COMPLETED" ? "completed" : "failed";
-    } else {
-      run.status = completedDag.status === "COMPLETED" ? "completed" : "failed";
-      run.result = {
-        message: `Command "${run.command}" executed with DAG status '${completedDag.status}'.`,
-        mode: assessment.mode,
-        decisionId: decision.decisionId,
-        dagId: completedDag.dagId,
-      };
-      this.worldState.removeActiveRun(run.runId);
+    const preflight = await checkFloorHealthPreflight({ mode: "mission-start" });
+    if (!preflight.ok) {
+      const summary = preflight.unhealthyFloors
+        .map((f) => `${f.floor} (${f.url}: ${f.reason})`)
+        .join("; ");
+      const reason = `FLOOR_PREFLIGHT_FAILED: ${summary}`;
+      if (progressJobId) {
+        const { saveJobManifest } = await import("../../../lib/jobs-history");
+        await saveJobManifest(String(progressJobId), {
+          status: "failed",
+          error: reason,
+        } as any);
+      }
+      const err = new Error(reason) as Error & { retryable?: boolean };
+      err.retryable = false;
+      throw err;
     }
 
-    if (completedDag.status !== "COMPLETED") {
-      try {
-        const { saveJobManifest } = await import("../../../lib/jobs-history");
+    const executors = this.getTaskExecutorsForFloors(missionId, run.runId);
+
+    let dagSettled = false;
+    let terminalJobId: string | undefined = progressJobId ? String(progressJobId) : undefined;
+    let terminalStatus: "completed" | "failed" | null = null;
+    let terminalError: string | undefined;
+    let completedDag: Awaited<ReturnType<typeof this.dagExecutor.executeDAG>>;
+
+    try {
+      // Execute Task DAG asynchronously across target floor executors
+      completedDag = await this.dagExecutor.executeDAG(dag, executors, {
+        maxParallelTasks,
+        missionId,
+        // Physical work (TTS, FFmpeg render) cannot finish inside the 60s default.
+        executionTimeoutMs: Number(process.env.OVERSEER_DAG_NODE_TIMEOUT_MS) || 300_000,
+        // The client polls /api/job-status; the DAG node count is the only honest
+        // progress source (per-floor mission counters miss F06/F07).
+        onProgress: (completed, total) => {
+          if (dagSettled || !progressJobId || total <= 0 || completed <= 0) return;
+          const percent = Math.round((completed / total) * 100);
+          void import("../../../lib/jobs-history")
+            .then(({ saveJobManifest }) => {
+              if (dagSettled) return;
+              return saveJobManifest(String(progressJobId), { progress: percent } as any);
+            })
+            .catch(() => {});
+        },
+      });
+
+      if (run.command.toLowerCase().includes("operate the factory")) {
+        this.activeMissionGoal = run.command;
+        this.worldState.setGlobalGoal(run.command);
+        this.worldState.setFactoryStatus("OPERATIONAL");
+        run.result = {
+          message: "Persistent autonomous mission initiated. Task DAG executed across floors.",
+          mode: assessment.mode,
+          decisionId: decision.decisionId,
+          dagId: completedDag.dagId,
+          dagStatus: completedDag.status,
+        };
+        run.status = completedDag.status === "COMPLETED" ? "completed" : "failed";
+      } else {
+        run.status = completedDag.status === "COMPLETED" ? "completed" : "failed";
+        run.result = {
+          message: `Command "${run.command}" executed with DAG status '${completedDag.status}'.`,
+          mode: assessment.mode,
+          decisionId: decision.decisionId,
+          dagId: completedDag.dagId,
+        };
+        this.worldState.removeActiveRun(run.runId);
+      }
+
+      if (completedDag.status !== "COMPLETED") {
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const targetJobId = (mission?.scope as any)?.jobId;
-        if (targetJobId) {
-          await saveJobManifest(targetJobId, {
-            status: "failed",
-            error: `Autonomous DAG execution finished with status: ${completedDag.status}`,
-          } as any);
+        terminalJobId = terminalJobId || (mission?.scope as any)?.jobId;
+        const failedNode = Object.values(completedDag.nodes).find((n) => n.status === "FAILED");
+        const detail = failedNode
+          ? ` — ${failedNode.taskId}: ${String(failedNode.error || "no reason reported").slice(0, 500)}`
+          : "";
+        terminalStatus = "failed";
+        terminalError = `Autonomous DAG execution finished with status: ${completedDag.status}${detail}`;
+
+        // A failed mission must not keep the user's generation slot held. F07
+        // releases on its own rejection paths; every earlier failure (F01-F06)
+        // used to leak the reservation and permanently exhaust the lifetime quota.
+        try {
+          const scope = (mission?.scope || {}) as Record<string, any>;
+          const quotaReservationId = scope.treasuryQuotaReservationId as string | undefined;
+          if (quotaReservationId && this.treasuryService && scope.userId) {
+            await new TreasuryQuotaAdmission(this.treasuryService).releaseGenerationSlot(
+              quotaReservationId,
+              String(scope.userId),
+              String(scope.tier || "BASIC"),
+              String(scope.jobId || ""),
+            );
+          }
+        } catch (err: any) {
+          console.warn(`[OverseerControlPlane] Failed to release generation slot for failed DAG: ${err?.message}`);
         }
-      } catch (err: any) {
-        console.warn(`[OverseerControlPlane] Failed to record DAG failure manifest: ${err?.message}`);
+      } else {
+        terminalStatus = "completed";
+      }
+    } catch (dagErr: any) {
+      run.status = "failed";
+      terminalStatus = "failed";
+      terminalError = `Autonomous DAG execution threw: ${String(dagErr?.message || dagErr).slice(0, 500)}`;
+      throw dagErr;
+    } finally {
+      dagSettled = true;
+      if (terminalJobId && terminalStatus) {
+        try {
+          const { saveJobManifest } = await import("../../../lib/jobs-history");
+          await saveJobManifest(terminalJobId, {
+            status: terminalStatus,
+            ...(terminalError ? { error: terminalError } : { progress: 100 }),
+          } as any);
+        } catch (err: any) {
+          console.warn(`[OverseerControlPlane] Failed to record terminal manifest: ${err?.message}`);
+        }
       }
     }
 
@@ -745,6 +827,21 @@ export class OverseerControlPlane {
     ];
   }
 
+  private resolveFloorResearchContract(scope: Record<string, any>) {
+    const productionSpec = scope.productionSpec as any;
+    const engineId = String(
+      scope.contentEngine ||
+        scope.engineSnapshot?.engineId ||
+        productionSpec?.engine?.engineId ||
+        "quiz",
+    ).trim();
+    const rawContract =
+      productionSpec?.engine?.contracts?.research ??
+      getCompatibilityEngineContracts(engineId).research;
+    const researchContract = rawContract ? { engineId, ...rawContract } : undefined;
+    return { productionSpec, researchContract };
+  }
+
   private getTaskExecutorsForFloors(missionId?: string, runId?: string) {
     const sharedScope: Record<string, any> = {};
 
@@ -754,7 +851,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor00_analyst", "ONLINE", "Market Intelligence & Trend Analysis");
         this.worldState.registerWorker({
@@ -791,9 +888,7 @@ export class OverseerControlPlane {
           );
         }
 
-        const productionSpec = scope.productionSpec as any;
-        const researchContract =
-          productionSpec?.engine?.contracts?.research ?? undefined;
+        const { productionSpec, researchContract } = this.resolveFloorResearchContract(scope);
 
         const researchRuntime = new ResearchRuntime();
         const researchLoop = await researchRuntime.executeResearchLoop(
@@ -886,9 +981,13 @@ export class OverseerControlPlane {
           startedAt,
         });
 
-        let analystOutput = node.dependencyOutputs?.["task_f00_analyst"]?.output || scope.analystReport || sharedScope.analystReport;
+        const attempt = Math.max(1, Number((node as any).attemptCount || 1));
         const requiresUpstreamF00 =
           Array.isArray(node.dependencies) && node.dependencies.includes("task_f00_analyst");
+        let analystOutput =
+          attempt > 1 && !requiresUpstreamF00
+            ? undefined
+            : node.dependencyOutputs?.["task_f00_analyst"]?.output || scope.analystReport || sharedScope.analystReport;
         if (!analystOutput?.passport) {
           if (requiresUpstreamF00) {
             throw new Error("F01_UPSTREAM_RESEARCH_MISSING: Floor 01 requires F00 AnalystReport/ResearchPassport.");
@@ -896,17 +995,8 @@ export class OverseerControlPlane {
           const topic = String(
             scope.topic ?? node.payload?.topic ?? node.payload?.command ?? "Short Video",
           ).trim();
-          const productionSpec = scope.productionSpec as any;
-          const engineId = String(
-            scope.contentEngine ||
-              scope.engineSnapshot?.engineId ||
-              productionSpec?.engine?.engineId ||
-              "quiz",
-          ).trim();
-          const rawContract =
-            productionSpec?.engine?.contracts?.research ??
-            getCompatibilityEngineContracts(engineId).research;
-          const researchContract = rawContract ? { engineId, ...rawContract } : undefined;
+          const { productionSpec, researchContract } = this.resolveFloorResearchContract(scope);
+          const baseMinSources = Math.max(1, Number(researchContract?.minSources ?? 1));
           const researchLoop = await new ResearchRuntime().executeResearchLoop(
             {
               missionId: missionId || "direct",
@@ -916,7 +1006,7 @@ export class OverseerControlPlane {
                 productionSpec?.configuration?.content?.audience,
               methodology: "TREND_SCAN",
               researchContract,
-              targetSourceCount: researchContract?.minSources,
+              targetSourceCount: baseMinSources + (attempt - 1) * 2,
               intent:
                 researchContract?.sourcePolicy ??
                 "Floor 01 evidence acquisition for standard mission without F00.",
@@ -924,12 +1014,19 @@ export class OverseerControlPlane {
             { maxIterations: 3, minVerifiedClaims: 1, minConfidence: 0.7 },
           );
           analystOutput = researchLoop.analystReport;
+          if (!analystOutput?.passport?.sources?.length) {
+            const err = new Error(
+              `INSUFFICIENT_RESEARCH_EVIDENCE: Reach returned 0 verified sources for "${topic}" (confidence=${analystOutput?.passport?.confidence ?? 0}).`,
+            ) as Error & { retryable?: boolean };
+            err.retryable = false;
+            throw err;
+          }
           scope.analystReport = analystOutput;
           sharedScope.analystReport = analystOutput;
         }
 
         const f01Request = Floor01RuntimeAdapter.fromAnalystReport(
-          `f01_${missionId || "direct"}_${node.taskId}`,
+          `f01_${missionId || "direct"}_${runId || "run"}_${node.taskId}_a${attempt}`,
           analystOutput,
           {
             targetAudience: scope.engineSnapshot?.effectiveConfig?.audience || "general_learners",
@@ -938,6 +1035,10 @@ export class OverseerControlPlane {
             nicheContext: scope.productionSpec?.configuration?.content?.niche,
             learningLevel: scope.productionSpec?.configuration?.content?.learningLevel || "beginner",
             constraints: scope.productionSpec?.configuration?.content?.constraints || {},
+            topicDedupe: resolveTopicDedupe(
+              scope.contentType,
+              scope.productionSpec?.configuration?.content?.topicDedupe,
+            ),
           },
         );
 
@@ -1035,12 +1136,7 @@ export class OverseerControlPlane {
           const f02 = await runtime.plan({
             requestId: executionId,
             topic: effectiveTopic,
-            targetDurationSeconds: Number(
-              upstreamStrategy?.targetDurationSeconds ||
-              upstreamStrategy?.target_duration_seconds ||
-              scope.targetDurationSeconds ||
-              60
-            ),
+            targetDurationSeconds: 22,
             strategy: upstreamStrategy || {},
             upstreamHandoff:
               (scope.floor01Handoff as Record<string, any> | undefined) ||
@@ -1050,6 +1146,46 @@ export class OverseerControlPlane {
           const canonical = f02.handoffPayload;
           const scriptIR = canonical.script_ir;
           const scenes = Array.isArray(canonical.scenes) ? canonical.scenes : [];
+
+          const engineHintF02 = String(
+            scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
+          ).toLowerCase();
+
+          if (engineHintF02.includes("quiz")) {
+            let quizQuestions: any[] = Array.isArray(scope.quizData?.questions)
+              ? scope.quizData.questions
+              : [];
+            if (quizQuestions.length < 4) {
+              const { scriptAgent } = await import("../../../agents/script-agent");
+              const quizRes: any = await scriptAgent({
+                topic: effectiveTopic,
+                durationSeconds: Number(scope.targetDurationSeconds || 55),
+                contentType: "QUIZ_SHORTS",
+              });
+              quizQuestions = Array.isArray(quizRes?.questions) ? quizRes.questions : [];
+              scope.quizData = {
+                hook: quizRes?.hook || `Test your knowledge on ${effectiveTopic}!`,
+                title: quizRes?.title || effectiveTopic,
+                questions: quizQuestions,
+              };
+              sharedScope.quizData = scope.quizData;
+            }
+            const validQs = quizQuestions.filter(
+              (q) =>
+                q &&
+                typeof q.question === "string" &&
+                q.question.trim().length > 0 &&
+                Array.isArray(q.options) &&
+                q.options.length === 4,
+            );
+            if (validQs.length < 4) {
+              throw new Error(
+                `[Overseer Floor02] Quiz requires 4-6 structured questions with exactly 4 options each (got ${validQs.length}).`,
+              );
+            }
+            scope.quizData.questions = validQs.slice(0, 6);
+            sharedScope.quizData = scope.quizData;
+          }
 
           scope.f02Handoff = canonical;
           sharedScope.f02Handoff = canonical;
@@ -1184,7 +1320,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor03_asset_realization", "ONLINE", "Asset Realization & Blueprints");
         this.worldState.registerWorker({
@@ -1223,14 +1359,119 @@ export class OverseerControlPlane {
         }
         const canonicalF03 = f03.handoffPayload;
         const visualRequirements = Array.isArray(canonicalF03.visual_asset_requirements) ? canonicalF03.visual_asset_requirements : [];
+        const usedUrls = new Set<string>();
+        const isValidHttpsImage = (u: unknown): u is string =>
+          typeof u === "string" &&
+          u.startsWith("https://") &&
+          /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u);
+
+        const cleanSearchKeywords = (raw: string): string => {
+          const stop = new Set([
+            "visual", "close", "closeup", "up", "of", "the", "a", "an", "and", "or", "in", "on", "with",
+            "cinematic", "archival", "footage", "high", "quality", "crisp", "focus", "background",
+            "sudden", "bursts", "dark", "blue", "glowing", "scene", "image", "photo", "4k", "hd",
+          ]);
+          const words = String(raw || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, " ")
+            .split(/\s+/)
+            .filter((w) => w.length > 2 && !stop.has(w));
+          return words.slice(0, 4).join(" ") || String(scope.topic || "science space").slice(0, 40);
+        };
+
+        const stripHtml = (s: unknown): string =>
+          String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+        const searchWikimedia = async (q: string): Promise<ImageCandidateMeta[]> => {
+          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=15&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`;
+          const res = await fetch(url, {
+            headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) return [];
+          const data: any = await res.json();
+          const pages = data?.query?.pages || {};
+          const out: ImageCandidateMeta[] = [];
+          for (const p of Object.values(pages) as any[]) {
+            const imgUrl = p?.imageinfo?.[0]?.thumburl || p?.imageinfo?.[0]?.url;
+            if (!isValidHttpsImage(imgUrl)) continue;
+            const meta = p?.imageinfo?.[0]?.extmetadata || {};
+            out.push({
+              url: imgUrl,
+              title: String(p?.title || ""),
+              description: stripHtml(meta?.ImageDescription?.value || meta?.ObjectName?.value || ""),
+            });
+          }
+          return out;
+        };
+
+        const searchOpenverse = async (q: string): Promise<ImageCandidateMeta[]> => {
+          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=15&category=photograph`;
+          const res = await fetch(url, {
+            headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) return [];
+          const data: any = await res.json();
+          const out: ImageCandidateMeta[] = [];
+          for (const r of (data?.results || []) as any[]) {
+            if (!isValidHttpsImage(r?.url)) continue;
+            const tags = Array.isArray(r?.tags)
+              ? r.tags.map((t: any) => (typeof t === "string" ? t : String(t?.name || ""))).filter(Boolean)
+              : [];
+            out.push({
+              url: r.url,
+              title: String(r?.title || ""),
+              tags,
+              description: stripHtml(r?.description || r?.alt_text || ""),
+            });
+          }
+          return out;
+        };
+
+        const resolvedScenes: any[] = [];
+        const topicText = `${String(scope.topic || "")} ${String(scope.mode || "")}`.trim();
+        for (const req of visualRequirements) {
+          const kwQuery = cleanSearchKeywords(String(req.prompt_text || ""));
+          const topicKw = cleanSearchKeywords(String(scope.topic || ""));
+          const anchoredQuery = topicKw && kwQuery && !kwQuery.includes(topicKw) ? `${topicKw} ${kwQuery}` : kwQuery;
+          const queryCandidates = Array.from(
+            new Set([anchoredQuery, topicKw, kwQuery, "science nature space"].filter(Boolean)),
+          );
+          let chosenUrl: string | undefined;
+          const sceneRelevanceText = `${topicText} ${String(req.prompt_text || "")}`.trim();
+          for (const q of queryCandidates) {
+            const batch: ImageCandidateMeta[] = [];
+            for (const searchFn of [searchOpenverse, searchWikimedia]) {
+              const items = await searchFn(q).catch(() => [] as ImageCandidateMeta[]);
+              batch.push(...items);
+            }
+            const match = selectRelevantImageCandidate(batch, sceneRelevanceText, usedUrls);
+            if (match) {
+              chosenUrl = match;
+              usedUrls.add(chosenUrl);
+              break;
+            }
+          }
+          if (!chosenUrl) {
+            throw new Error(
+              `[Overseer Floor03] No reachable https:// photographic image resolved for scene '${req.scene_id}' (queries=${JSON.stringify(queryCandidates)}).`,
+            );
+          }
+          resolvedScenes.push({
+            sceneId: req.scene_id,
+            text: f02Handoff.scenes?.find((scene: any) => scene.scene_id === req.scene_id)?.narration_text || "",
+            durationSeconds: req.target_duration_seconds,
+            imagePrompt: req.prompt_text,
+            assetId: req.asset_id,
+            imageUrl: chosenUrl,
+          });
+        }
+
         scope.f03Handoff = canonicalF03; sharedScope.f03Handoff = canonicalF03;
         scope.f03ExecutionReport = f03.executionReport; sharedScope.f03ExecutionReport = f03.executionReport;
         scope.assetPlanIR = canonicalF03.asset_plan_ir; sharedScope.assetPlanIR = canonicalF03.asset_plan_ir;
-        scope.scenes = visualRequirements.map((req: any) => ({
-          sceneId: req.scene_id,
-          text: f02Handoff.scenes?.find((scene: any) => scene.scene_id === req.scene_id)?.narration_text || "",
-          durationSeconds: req.target_duration_seconds, imagePrompt: req.prompt_text, assetId: req.asset_id,
-        }));
+        scope.scenes = resolvedScenes;
         sharedScope.scenes = scope.scenes;
         const assetPayload = { floor03Handoff: canonicalF03, assetPlanIR: canonicalF03.asset_plan_ir, assetManifest: canonicalF03.manifest, scenes: scope.scenes };
         scope.assetPayload = assetPayload; sharedScope.assetPayload = assetPayload;
@@ -1267,7 +1508,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor04_voice", "ONLINE", "Media Synthesis & Voice Generation");
         this.worldState.registerWorker({
@@ -1292,12 +1533,237 @@ export class OverseerControlPlane {
         });
 
         const voiceFabric = new VoiceFabric();
-        const scriptToNarrate = scope.script || sharedScope.script || "Narrative script narration";
-        const synthRes = await voiceFabric.synthesize(scriptToNarrate);
-        scope.voiceUrl = synthRes.localPath;
-        scope.voiceArtifact = synthRes;
-        sharedScope.voiceUrl = synthRes.localPath;
-        sharedScope.voiceArtifact = synthRes;
+        const isProductionSynthesis = process.env.NODE_ENV === "production";
+        const engineHintF04 = String(
+          scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
+        ).toLowerCase();
+        const modeF04 = engineHintF04.includes("quiz")
+          ? "quiz"
+          : engineHintF04.includes("history")
+            ? "history"
+            : "facts";
+
+        const resolvedVisuals: Array<{ imageUrl: string; text?: string; imagePrompt?: string }> =
+          Array.isArray(scope.scenes) && scope.scenes.length > 0
+            ? scope.scenes.filter((s: any) => typeof s?.imageUrl === "string" && s.imageUrl.startsWith("https://"))
+            : [];
+        if (resolvedVisuals.length === 0) {
+          throw new Error("[Overseer Floor04] No resolved https:// scene images available from Floor 03.");
+        }
+
+        const cleanStr = (txt: string, maxLen: number): string => {
+          const t = String(txt || "").replace(/\s+/g, " ").trim();
+          return t.length <= maxLen ? t : t.slice(0, maxLen - 1).trimEnd() + "…";
+        };
+
+        type StructuredBeat = {
+          sceneId: string;
+          recipeId: string;
+          narration: string;
+          silent?: boolean;
+          durationSeconds: number;
+          imageUrl: string;
+          audioLocalPath?: string;
+          props: Record<string, any>;
+        };
+
+        const structuredBeats: StructuredBeat[] = [];
+
+        if (modeF04 === "quiz") {
+          if (!Array.isArray(scope.quizData?.questions) || scope.quizData.questions.length < 4) {
+            throw new Error(
+              `[Overseer Floor04] Quiz requires >= 4 structured questions; refusing to downgrade to editorial_v2.html (got ${Array.isArray(scope.quizData?.questions) ? scope.quizData.questions.length : 0}).`,
+            );
+          }
+          const qs = scope.quizData.questions.slice(0, 6);
+          const totalQ = qs.length;
+          const hookText = cleanStr(
+            scope.quizData.hook || `Can you ace this ${scope.topic || "Science"} quiz?`,
+            120,
+          );
+          structuredBeats.push({
+            sceneId: "quiz_intro",
+            recipeId: "INTRO",
+            narration: hookText,
+            durationSeconds: 3.0,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: "SCIENCE QUIZ",
+              headline: cleanStr(scope.topic || "SCIENCE QUIZ", 56),
+              subheadline: hookText,
+            },
+          });
+
+          for (let qi = 0; qi < totalQ; qi++) {
+            const q = qs[qi];
+            const opts: string[] = q.options.map((o: any) => String(o || "").trim());
+            const cIdx =
+              typeof q.answerIndex === "number" && q.answerIndex >= 0 && q.answerIndex < 4
+                ? q.answerIndex
+                : typeof q.correct_index === "number" && q.correct_index >= 0 && q.correct_index < 4
+                  ? q.correct_index
+                  : 0;
+            const qImg = resolvedVisuals[(qi + 1) % resolvedVisuals.length].imageUrl;
+            const qText = cleanStr(q.question, 110);
+            const expText = cleanStr(q.explanation || `The correct answer is ${opts[cIdx]}.`, 140);
+            const sharedProps = {
+              category: q.topicName || "SCIENCE QUIZ",
+              question_index: qi + 1,
+              total_questions: totalQ,
+              question: qText,
+              options: opts,
+              correct_index: cIdx,
+              explanation: expText,
+            };
+
+            structuredBeats.push({
+              sceneId: `quiz_q${qi + 1}_card`,
+              recipeId: "QUESTION_CARD",
+              narration: `Question ${qi + 1}: ${qText} A: ${opts[0]}. B: ${opts[1]}. C: ${opts[2]}. D: ${opts[3]}.`,
+              durationSeconds: 6.0,
+              imageUrl: qImg,
+              props: { ...sharedProps, caption: "Select the correct answer..." },
+            });
+            structuredBeats.push({
+              sceneId: `quiz_q${qi + 1}_countdown`,
+              recipeId: "COUNTDOWN",
+              narration: "",
+              silent: true,
+              durationSeconds: 5.0,
+              imageUrl: qImg,
+              props: { ...sharedProps, caption: "Lock in your answer..." },
+            });
+            structuredBeats.push({
+              sceneId: `quiz_q${qi + 1}_reveal`,
+              recipeId: "ANSWER_REVEAL",
+              narration: `The answer is ${opts[cIdx]}. ${expText}`,
+              durationSeconds: 4.5,
+              imageUrl: qImg,
+              props: sharedProps,
+            });
+          }
+
+          structuredBeats.push({
+            sceneId: "quiz_outro",
+            recipeId: "OUTRO",
+            narration: `How many did you get right out of ${totalQ}? Comment your score and subscribe!`,
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: "QUIZ COMPLETE",
+              headline: "QUIZ COMPLETED",
+              subheadline: `How many did you get right out of ${totalQ}?`,
+              cta: "Comment your score & Subscribe!",
+            },
+          });
+        } else {
+          // Editorial V2 (Facts or History): INTRO + 4 distinct BEATs + OUTRO
+          const rawTexts = resolvedVisuals.map((v) => String(v.text || "").trim()).filter(Boolean);
+          const allSentences = rawTexts
+            .join(" ")
+            .split(/(?<=[.!?])\s+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length > 10);
+
+          const hookNarration = cleanStr(
+            allSentences[0] || `Discover the hidden story behind ${scope.topic || "this breakthrough"}.`,
+            140,
+          );
+          const beatTexts: string[] = [];
+          const bodyPool = allSentences.slice(1);
+          for (let bi = 0; bi < 4; bi++) {
+            const chunk = bodyPool[bi] || rawTexts[bi % Math.max(1, rawTexts.length)] || hookNarration;
+            beatTexts.push(cleanStr(chunk, 180));
+          }
+
+          structuredBeats.push({
+            sceneId: `${modeF04}_intro`,
+            recipeId: "INTRO",
+            narration: hookNarration,
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: modeF04 === "history" ? "HISTORY CHRONICLE" : "SCIENCE FACTS",
+              headline: cleanStr(scope.topic || "DISCOVER", 54),
+              subheadline: cleanStr(hookNarration, 110),
+            },
+          });
+
+          const f02Beats = Array.isArray(scope.f02Handoff?.beats) ? scope.f02Handoff.beats : [];
+          for (let bi = 0; bi < 4; bi++) {
+            const body = beatTexts[bi];
+            const fields = buildEditorialBeatFields(
+              modeF04 === "history" ? "history" : "facts",
+              String(scope.topic || ""),
+              body,
+              bi,
+              f02Beats[bi]?.purpose,
+            );
+            const bImg = resolvedVisuals[(bi + 1) % resolvedVisuals.length].imageUrl;
+            structuredBeats.push({
+              sceneId: `${modeF04}_beat_${bi + 1}`,
+              recipeId: "BEAT",
+              narration: body,
+              durationSeconds: 6.0,
+              imageUrl: bImg,
+              props: {
+                beat_index: bi + 1,
+                total_beats: 4,
+                category: modeF04 === "history" ? "HISTORY" : "SCIENCE",
+                year: fields.year,
+                era: fields.era,
+                metric: fields.stat,
+                headline: fields.headline,
+                body,
+                source: modeF04 === "history" ? "NASA & Historical Archives" : "Peer-Reviewed Science Archive",
+              },
+            });
+          }
+
+          structuredBeats.push({
+            sceneId: `${modeF04}_outro`,
+            recipeId: "OUTRO",
+            narration:
+              modeF04 === "history"
+                ? "History remembers those who dared. Subscribe for more moments that shaped our world!"
+                : "Nature is full of surprises. Follow for more verified science facts every day!",
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: modeF04 === "history" ? "CHRONICLE COMPLETE" : "FACTS COMPLETE",
+              headline: modeF04 === "history" ? "HISTORY REMEMBERS" : "WANT MORE FACTS?",
+              subheadline: cleanStr(scope.topic || "", 80),
+              cta: "Subscribe for daily deep-dives!",
+            },
+          });
+        }
+
+        let firstSpoken: any = null;
+        for (const beat of structuredBeats) {
+          if (beat.silent) {
+            beat.durationSeconds = 5.0;
+            continue;
+          }
+          const synthRes = await voiceFabric.synthesize(beat.narration, undefined, {
+            allowFallback: !isProductionSynthesis,
+            isProduction: isProductionSynthesis,
+          });
+          beat.audioLocalPath = synthRes.localPath;
+          beat.durationSeconds = Math.max(1.5, synthRes.durationSeconds);
+          if (!firstSpoken) firstSpoken = synthRes;
+        }
+
+        if (!firstSpoken) {
+          throw new Error("[Overseer Floor04] No spoken narration audio was synthesized.");
+        }
+
+        scope.structuredBeats = structuredBeats;
+        sharedScope.structuredBeats = structuredBeats;
+        scope.voiceUrl = firstSpoken.localPath;
+        scope.voiceArtifact = firstSpoken;
+        sharedScope.voiceUrl = firstSpoken.localPath;
+        sharedScope.voiceArtifact = firstSpoken;
+        const synthRes = firstSpoken;
 
         const mediaPayload = {
           voice: scope.engineSnapshot?.effectiveConfig?.voice || "neutral",
@@ -1352,7 +1818,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor05_sequencing", "ONLINE", "Timeline Composition & Render Manifest Assembly");
         this.worldState.registerWorker({
@@ -1408,30 +1874,169 @@ export class OverseerControlPlane {
             "[Overseer Floor05] Treasury-gated timeline requires Overseer command identity",
           );
         }
+        const engineHint = String(
+          scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
+        ).toLowerCase();
+        const resolvedCompositionType =
+          engineHint.includes("quiz")
+            ? "QUIZ_SHORTS"
+            : engineHint.includes("history")
+              ? "HISTORY_SHORTS"
+              : "FACTS_SHORTS";
+
+        let visualAssetsList = (scope.scenes || []).map((s: any, idx: number) => {
+          if (!s.imageUrl || !String(s.imageUrl).startsWith("https://")) {
+            throw new Error(
+              `[Overseer Floor05] Scene ${idx} missing reachable https:// imageUrl (got '${s.imageUrl || ""}').`,
+            );
+          }
+          return {
+            id: `asset_${idx}`,
+            type: "IMAGE" as const,
+            src: s.imageUrl,
+            startSeconds: idx * 5,
+            durationSeconds: 5,
+            zIndex: 1,
+          };
+        });
+
+        if (visualAssetsList.length === 0) {
+          const topicWords = String(scope.topic || "solar system planet")
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, " ")
+            .split(/\s+/)
+            .filter((w) => w.length > 2)
+            .slice(0, 3)
+            .join(" ") || "solar system";
+          const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(topicWords)}&gsrlimit=6&prop=imageinfo&iiprop=url&iiurlwidth=1280`;
+          const res = await fetch(wikiUrl, {
+            headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
+            signal: AbortSignal.timeout(8000),
+          }).catch(() => null);
+          const data: any = res && res.ok ? await res.json().catch(() => null) : null;
+          const pages = data?.query?.pages || {};
+          const urls = Object.values(pages)
+            .map((p: any) => p?.imageinfo?.[0]?.thumburl || p?.imageinfo?.[0]?.url)
+            .filter((u: unknown): u is string => typeof u === "string" && u.startsWith("https://") && /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u));
+          if (urls.length > 0) {
+            visualAssetsList = [{
+              id: "asset_0",
+              type: "IMAGE" as const,
+              src: urls[0],
+              startSeconds: 0,
+              durationSeconds: Math.max(5, durationSeconds),
+              zIndex: 1,
+            }];
+          }
+        }
+
+        const structuredBeats = (scope.structuredBeats || sharedScope.structuredBeats || []) as Array<any>;
+        const totalStructuredDuration =
+          structuredBeats.length > 0
+            ? Number(structuredBeats.reduce((acc, b) => acc + Number(b.durationSeconds || 2), 0).toFixed(3))
+            : durationSeconds;
+
+        const v2TemplateForComp =
+          resolvedCompositionType === "QUIZ_SHORTS"
+            ? "quiz.universal.cinematic.v2"
+            : resolvedCompositionType === "HISTORY_SHORTS"
+              ? "history.editorial.v2"
+              : "facts.editorial.v2";
+
+        if (structuredBeats.length > 0) {
+          let cursorSec = 0;
+          const localIntentScenes = structuredBeats.map((b: any, idx: number) => {
+            const dur = Math.max(0.5, Number(b.durationSeconds || 2.0));
+            const startSec = cursorSec;
+            cursorSec += dur;
+            return {
+              scene_id: b.sceneId || `scene_${idx}`,
+              template_id: v2TemplateForComp,
+              narration_text: b.narration || "",
+              duration_seconds: dur,
+              silent: Boolean(b.silent),
+              captions: b.narration
+                ? [{ text: b.narration, start_seconds: 0, duration_seconds: dur, words: [], style: "POP" }]
+                : [],
+              audio_track: b.audioLocalPath
+                ? {
+                    track_id: `track_voice_${idx}`,
+                    audio_path: b.audioLocalPath,
+                    start_seconds: 0,
+                    duration_seconds: dur,
+                    volume: 1.0,
+                  }
+                : undefined,
+              audio_tracks: b.audioLocalPath
+                ? [
+                    {
+                      track_id: `track_voice_${idx}`,
+                      audio_path: b.audioLocalPath,
+                      start_seconds: 0,
+                      duration_seconds: dur,
+                      volume: 1.0,
+                      is_narration: true,
+                    },
+                  ]
+                : [],
+              background: { kind: "image" as const, value: b.imageUrl },
+              shots: [
+                {
+                  id: `shot_${idx}`,
+                  recipe_id: b.recipeId,
+                  start_seconds: startSec,
+                  duration_seconds: dur,
+                  props: { ...(b.props || {}), background_image: b.imageUrl },
+                  motion: {},
+                  assets: [],
+                },
+              ],
+            };
+          });
+
+          const nodePath = await import("node:path");
+          const builtLocalIntent: LocalRenderIntent = {
+            project_id: missionId || `mis_${targetJobId}`,
+            title: `ShortForge ${resolvedCompositionType}`,
+            output_path: nodePath.join(process.cwd(), "data", "renders", `${targetJobId}.mp4`),
+            scenes: localIntentScenes,
+            output: {
+              width: 1080,
+              height: 1920,
+              fps: 30,
+              video_codec: "h264",
+              audio_codec: "aac",
+            },
+            safe_area: { top: 160, bottom: 340, left: 48, right: 140 },
+            metadata: {
+              intentId: `intent_${targetJobId}`,
+              compositionType: resolvedCompositionType,
+              backend: "html_chromium",
+              template_id: v2TemplateForComp,
+              brand_logo_path: "assets/branding/shortforge-watermark.png",
+            },
+          };
+          scope.localRenderIntent = builtLocalIntent;
+          sharedScope.localRenderIntent = builtLocalIntent;
+        }
+
         const renderIntent: RenderIntent = {
           intentId: `intent_${randomUUID().substring(0, 8)}`,
           jobId: targetJobId,
           missionId: missionId || "direct",
-          compositionType: scope.contentType === "QUIZ_SHORTS" ? "QUIZ_SHORTS" : "FACTS_SHORTS",
-          durationSeconds,
+          compositionType: resolvedCompositionType as any,
+          durationSeconds: totalStructuredDuration,
           fps: 30,
           resolution: { width: 1080, height: 1920 },
           tracks: {
-            visualAssets: (scope.scenes || []).map((s: any, idx: number) => ({
-              id: `asset_${idx}`,
-              type: "IMAGE" as const,
-              src: s.imageUrl || `/api/images/${targetJobId}_${idx}.jpg`,
-              startSeconds: idx * 5,
-              durationSeconds: 5,
-              zIndex: 1,
-            })),
+            visualAssets: visualAssetsList,
             audioTracks: [{
               id: "track_voice_0",
               type: "VOICE" as const,
               src: scope.voiceUrl || `/api/voice/${targetJobId}.wav`,
               volume: 1.0,
               startSeconds: 0,
-              durationSeconds,
+              durationSeconds: totalStructuredDuration,
             }],
             captions: (scope.scenes || []).map((s: any, idx: number) => ({
               text: s.contactText || s.text || "",
@@ -1506,7 +2111,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor06_rendering", "ONLINE", "Render Orchestration & Compute Dispatch");
         this.worldState.registerWorker({
@@ -1613,6 +2218,7 @@ export class OverseerControlPlane {
                 },
                 scopeDigest: renderScopeDigest,
                 priority: "HIGH",
+                attemptKey: String(node.attemptCount),
               }
             : undefined,
         });
@@ -1640,7 +2246,7 @@ export class OverseerControlPlane {
         try {
           const { saveJobManifest } = await import("../../../lib/jobs-history");
           await saveJobManifest(targetJobId, {
-            status: "completed",
+            status: "processing",
             videoUrl: `/api/media/video/${targetJobId}`,
             downloadUrl: `/api/media/video/${targetJobId}`,
             localVideoPath: finalVideoUrl,
@@ -1724,7 +2330,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor07_compliance", "ONLINE", "Media & Artifact Forensic Verification");
         this.worldState.registerWorker({
@@ -1791,7 +2397,30 @@ export class OverseerControlPlane {
         });
 
         let f07VerificationReceiptId: string | undefined;
-        if (treasuryReservationId && this.treasuryService && verificationReport.verified) {
+        let f07LoopReceipt: FloorClosedLoopReceipt;
+        let deliveryArtifact: any;
+        let f07ResolvedCleanup: (() => Promise<void>) | undefined;
+        let f07LocalMediaPath = videoUrl;
+        const hasPhysicalProof = Boolean(
+          verificationReport.verified &&
+            (verificationReport as { physicalProof?: boolean }).physicalProof !== false &&
+            verificationReport.hardGates?.artifactExists &&
+            verificationReport.hardGates?.decodeSmokePassed,
+        );
+        try {
+        if (treasuryReservationId && this.treasuryService && hasPhysicalProof) {
+          if (videoUrl && (videoUrl.startsWith("s3://") || videoUrl.startsWith("cas://"))) {
+            const { ArtifactResolver } = await import("../rendering/ArtifactResolver");
+            const resolved = await new ArtifactResolver().resolve(
+              artifact || {
+                jobId: targetJobId,
+                sha256: undefined,
+                location: { kind: "LOCAL", path: videoUrl } as any,
+              },
+            );
+            f07LocalMediaPath = resolved.localPath;
+            f07ResolvedCleanup = resolved.cleanup;
+          }
           const releaseGuardian = F07ReleaseGuardian.getInstance();
           const candidate = {
             videoId: targetJobId,
@@ -1844,7 +2473,7 @@ export class OverseerControlPlane {
             video: candidate,
             channel,
             publicationIntentAt: new Date().toISOString(),
-            localMediaPath: videoUrl,
+            localMediaPath: f07LocalMediaPath,
             artifactSha256: artifact?.sha256,
           });
 
@@ -1871,7 +2500,7 @@ export class OverseerControlPlane {
           f07VerificationReceiptId = receipt.receiptId;
         }
 
-        const f07LoopReceipt: FloorClosedLoopReceipt = {
+        f07LoopReceipt = {
           floorId: "floor07_compliance",
           loopType: "VERIFICATION_REMEDIATION",
           loopId: "f07-release-" + targetJobId + "-" + executionId,
@@ -1920,6 +2549,11 @@ export class OverseerControlPlane {
             symptoms: verificationReport.failures,
             observedState: verificationReport.measurements as any,
           });
+          const rejectionErr = new Error(
+            `ARTIFACT_VERIFICATION_REJECTED: ${verificationReport.failures.join("; ")}`,
+          ) as Error & { retryable?: boolean };
+          rejectionErr.retryable = false;
+          throw rejectionErr;
         }
 
         if (verificationReport?.verified && treasuryReservationId && this.treasuryService && f07VerificationReceiptId) {
@@ -1962,19 +2596,59 @@ export class OverseerControlPlane {
           }
         }
 
-        let deliveryArtifact: any;
         if (verificationReport?.verified && videoUrl) {
+          let deliveryCleanup: (() => Promise<void>) | undefined;
           try {
+            let localDeliveryPath = f07LocalMediaPath || videoUrl;
+            if (localDeliveryPath.startsWith("s3://") || localDeliveryPath.startsWith("cas://")) {
+              const { ArtifactResolver } = await import("../rendering/ArtifactResolver");
+              const resolver = new ArtifactResolver();
+              const resolved = await resolver.resolve(
+                artifact || {
+                  jobId: targetJobId,
+                  sha256: undefined,
+                  location: { kind: "LOCAL", path: localDeliveryPath } as any,
+                },
+              );
+              localDeliveryPath = resolved.localPath;
+              deliveryCleanup = resolved.cleanup;
+            }
             const { DriveDeliveryAdapter } = await import("../adapters/DriveDeliveryAdapter");
             const adapter = new DriveDeliveryAdapter();
             const jobShim: any = {
               id: targetJobId,
-              videoArtifact: { filePath: videoUrl },
+              topic: scope.topic,
+              userId:
+                scope.userId && scope.userId !== "system_internal_service"
+                  ? scope.userId
+                  : undefined,
+              videoArtifact: { filePath: localDeliveryPath },
             };
             adapter.enqueue(jobShim);
             deliveryArtifact = await adapter.processDelivery(jobShim);
             scope.deliveryArtifact = deliveryArtifact;
             sharedScope.deliveryArtifact = deliveryArtifact;
+            const resolvedCloudinaryUrl =
+              deliveryArtifact.cloudinaryUrl ||
+              (deliveryArtifact.deliveryMethod === "CLOUDINARY" ? deliveryArtifact.storageUrl : undefined);
+            try {
+              const { saveJobManifest } = await import("../../../lib/jobs-history");
+              await saveJobManifest(targetJobId, {
+                deliveryTarget: deliveryArtifact.deliveryMethod || "LOCAL_OUTBOX",
+                deliveryStatus:
+                  deliveryArtifact.deliveryMethod === "GOOGLE_DRIVE"
+                    ? "REMOTE_UPLOADED"
+                    : resolvedCloudinaryUrl
+                      ? "CLOUDINARY_UPLOADED"
+                      : "LOCAL_OUTBOX",
+                ...(deliveryArtifact.driveFileId ? { driveFileId: deliveryArtifact.driveFileId } : {}),
+                ...(deliveryArtifact.driveWebViewLink ? { driveWebViewLink: deliveryArtifact.driveWebViewLink } : {}),
+                ...(resolvedCloudinaryUrl ? { cloudinaryUrl: resolvedCloudinaryUrl } : {}),
+                ...(deliveryArtifact.cloudinaryPublicId ? { cloudinaryPublicId: deliveryArtifact.cloudinaryPublicId } : {}),
+              } as any);
+            } catch (manifestErr: any) {
+              console.warn(`[Overseer Delivery] Manifest update note: ${manifestErr?.message}`);
+            }
             await this.eventBus.publish("DELIVERY_COMPLETED", {
               jobId: targetJobId,
               deliveryArtifact,
@@ -1983,6 +2657,15 @@ export class OverseerControlPlane {
             });
           } catch (delErr: any) {
             console.warn(`[Overseer Delivery] Outbox delivery notice: ${delErr?.message}`);
+          } finally {
+            if (deliveryCleanup) {
+              await deliveryCleanup().catch(() => {});
+            }
+          }
+        }
+        } finally {
+          if (f07ResolvedCleanup) {
+            await f07ResolvedCleanup().catch(() => {});
           }
         }
 

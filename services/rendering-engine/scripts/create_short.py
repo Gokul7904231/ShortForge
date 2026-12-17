@@ -1,31 +1,21 @@
-import json
 import argparse
-import subprocess
-import os
-import time
-import shutil
-import math
-import socket
-import ipaddress
-import urllib.parse
-import sys
 import hashlib
+import ipaddress
+import json
+import math
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
 from pathlib import Path
-from typing import Optional
 
 _ENGINE_ROOT = Path(__file__).resolve().parent.parent
 if str(_ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(_ENGINE_ROOT))
 
-from core.commit import compute_file_sha256, emit_staged_result, post_fenced_dlq_callback
-from core.lattice import FPS, SAMPLES_PER_FRAME, SR, frames_for_samples
-from core.audio_truth import decode_audio_to_pcm48k, write_pcm48k_wav
-from core.preflight import (
-    get_pinned_font_path,
-    run_preflight_budget,
-    strip_uncovered_glyphs,
-    wrap_lines_pixel_exact,
-)
 from core.assemble import (
     BT709_SETPARAMS_VF,
     COVER_CROP_VF,
@@ -33,15 +23,34 @@ from core.assemble import (
     build_two_pass_audio_filter,
     measure_loudnorm_pass1,
 )
+from core.audio_truth import decode_audio_to_pcm48k, write_pcm48k_wav
+from core.commit import (
+    compute_file_sha256,
+    emit_staged_result,
+    post_fenced_dlq_callback,
+)
 from core.frames import render_pil_frame_to_rgb24
-from core.lexical import DEFAULT_MAX_PX_WIDTH, MIN_SCENE_FRAMES, validate_and_compile_scenes
+from core.lattice import FPS, SAMPLES_PER_FRAME, SR, frames_for_samples
+from core.lexical import (
+    DEFAULT_MAX_PX_WIDTH,
+    MIN_SCENE_FRAMES,
+    validate_and_compile_scenes,
+)
+from core.preflight import (
+    get_pinned_font_path,
+    run_preflight_budget,
+    strip_uncovered_glyphs,
+    wrap_lines_pixel_exact,
+)
 from core.recovery import (
     CheckpointedDAGRunner,
     GlobalBudgetExhaustedError,
     StageBudgetExhaustedError,
 )
+from core.stage_budget import remaining_seconds, tts_request_timeout_seconds
 from core.timeline import ScenePlan, TimelinePlan
-from core.voice_registry import DEFAULT_VOICE, resolve as resolve_voice
+from core.voice_registry import DEFAULT_VOICE
+from core.voice_registry import resolve as resolve_voice
 
 
 class VisualAssetGenerationError(RuntimeError):
@@ -51,6 +60,50 @@ class VisualAssetGenerationError(RuntimeError):
 _DEGRADED_TTS_USED = False
 _TTS_ENGINE_USED = "kokoro"
 _ACTIVE_VOICE_ID = DEFAULT_VOICE
+
+# Stage deadline owned by the mission runner and passed in the job JSON as
+# `ttsTimeoutSeconds`. Python uses it verbatim; it never re-derives a budget.
+_TTS_DEADLINE_MONOTONIC: float | None = None
+_TTS_TIMEOUT_SECONDS: float | None = None
+_DEFAULT_TTS_REQUEST_TIMEOUT_SECONDS = 30.0
+
+
+def _require_tts_budget(now: float | None = None) -> None:
+    """Fail closed once the armed stage deadline is spent (no fallback escapes it)."""
+    if _TTS_DEADLINE_MONOTONIC is not None and remaining_seconds(_TTS_DEADLINE_MONOTONIC, now) <= 0:
+        raise TimeoutError("TTS stage deadline exceeded")
+
+
+def _effective_tts_timeout(
+    timeout_seconds: float | None = None,
+    *,
+    now: float | None = None,
+) -> float:
+    """Per-request TTS timeout, drawn from what is left of the armed stage deadline."""
+    if timeout_seconds is not None:
+        return float(timeout_seconds)
+    if _TTS_DEADLINE_MONOTONIC is not None:
+        _require_tts_budget(now)
+        return tts_request_timeout_seconds(_TTS_DEADLINE_MONOTONIC, now=now)
+    if _TTS_TIMEOUT_SECONDS is not None:
+        return float(_TTS_TIMEOUT_SECONDS)
+    return _DEFAULT_TTS_REQUEST_TIMEOUT_SECONDS
+
+
+def _resolve_tts_timeout(job: dict) -> float | None:
+    """Return the mission-runner-supplied TTS stage timeout (seconds), or None.
+
+    The mission runner is the single source of truth: it computes the value and
+    ships it on the dispatched job as ``ttsTimeoutSeconds``. We only parse it —
+    never re-derive a budget here.
+    """
+    value = job.get("ttsTimeoutSeconds")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"invalid ttsTimeoutSeconds: {value!r}") from None
 
 
 def _rate_to_speed(rate: str | None) -> float:
@@ -101,14 +154,21 @@ def _local_tts(
     voice: str = DEFAULT_VOICE,
     lang: str = "en-us",
     speed: float = 1.0,
+    timeout_seconds: float | None = None,
 ) -> None:
-    """Synthesize speech via local Kokoro TTS service with CAS caching."""
+    """Synthesize speech via local Kokoro TTS service with CAS caching.
+
+    ``timeout_seconds`` is the stage deadline supplied by the mission runner (via
+    the job JSON ``ttsTimeoutSeconds`` field). Python uses it verbatim and never
+    re-derives it; the constant fallback only preserves behaviour for callers
+    that have not yet threaded a deadline.
+    """
     import base64
     import urllib.request
 
     cas_tts_dir = _get_tts_cas_dir()
     index_dir = cas_tts_dir / "index"
-    req_hash = hashlib.sha256(f"{text}|{voice}|{lang}|{speed:.4f}".encode("utf-8")).hexdigest()
+    req_hash = hashlib.sha256(f"{text}|{voice}|{lang}|{speed:.4f}".encode()).hexdigest()
     index_file = index_dir / f"{req_hash}.key"
 
     if index_file.exists():
@@ -132,7 +192,8 @@ def _local_tts(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    effective_timeout = _effective_tts_timeout(timeout_seconds)
+    with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
 
     wav_b64 = data.get("wav_b64")
@@ -456,7 +517,7 @@ def _safe_fetch_image_bytes(url: str, *, timeout: int = 15, max_bytes: int = _MA
     raise ValueError("Too many redirects")
 
 
-def _resolve_allowed_local_path(raw: str, allowed_bases: list[Path]) -> Optional[Path]:
+def _resolve_allowed_local_path(raw: str, allowed_bases: list[Path]) -> Path | None:
     """If raw resolves inside one of allowed_bases and is a file, return resolved Path else None."""
     try:
         candidate = Path(raw).resolve()
@@ -642,9 +703,10 @@ def _edge_tts(
     """Generates TTS audio: local Kokoro TTS primary, edge-tts secondary fallback."""
     global _DEGRADED_TTS_USED, _TTS_ENGINE_USED
     import asyncio
-    import edge_tts
     import time as _sleep
     import uuid
+
+    import edge_tts
 
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     target_voice = voice_id or _ACTIVE_VOICE_ID
@@ -657,6 +719,7 @@ def _edge_tts(
         print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed ({local_err}); falling back to edge-tts")
         _DEGRADED_TTS_USED = True
         _TTS_ENGINE_USED = "edge-tts"
+        _require_tts_budget()
 
     # Resolve shared memory path for temporary MP3 synthesis to prevent disk write
     shm_dir = Path("/dev/shm")
@@ -668,7 +731,9 @@ def _edge_tts(
     async def _async_compile():
         r = rate if rate else "+0%"
         communicate = edge_tts.Communicate(text, voice, rate=r)
-        await communicate.save(str(temp_audio))
+        await asyncio.wait_for(
+            communicate.save(str(temp_audio)), timeout=_effective_tts_timeout()
+        )
 
     try:
         max_retries = 3
@@ -680,6 +745,7 @@ def _edge_tts(
                 if attempt == max_retries - 1:
                     print(f"[EDGE-TTS] Failed after {max_retries} attempts: {e}")
                     raise
+                _require_tts_budget()
                 sleep_time = 2 ** attempt
                 print(f"[EDGE-TTS] Attempt {attempt + 1} failed. Retrying in {sleep_time}s... Error: {e}")
                 _sleep.sleep(sleep_time)
@@ -697,11 +763,10 @@ def _edge_tts(
             )
 
         # Copy bytes into final contract file
-        with open(temp_audio, "rb") as src:
-            with open(out_wav, "wb") as dst:
-                dst.write(src.read())
-                dst.flush()
-                os.fsync(dst.fileno())
+        with open(temp_audio, "rb") as src, open(out_wav, "wb") as dst:
+            dst.write(src.read())
+            dst.flush()
+            os.fsync(dst.fileno())
 
         # Optional stabilization.
         _sleep.sleep(0.75)
@@ -1050,7 +1115,7 @@ def get_font(font_name: str, size: int):
 
 
 def _process_flag_background(flag_url: str, out_path: Path) -> bool:
-    from PIL import Image, ImageFilter, ImageEnhance
+    from PIL import Image, ImageEnhance, ImageFilter
     temp_flag = out_path.parent / "temp_flag_raw.png"
     try:
         print(f"[Pillow] Downloading flag image: {flag_url[:120]}")
@@ -1113,6 +1178,7 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
         print(f"[TTS][DEGRADED_TTS] Local Kokoro TTS failed for {out_mp3.name} ({local_err}); falling back to edge-tts")
         _DEGRADED_TTS_USED = True
         _TTS_ENGINE_USED = "edge-tts"
+        _require_tts_budget()
 
     import edge_tts
 
@@ -1121,7 +1187,9 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
     for attempt in range(max_retries):
         try:
             communicate = edge_tts.Communicate(text, voice, rate=r)
-            await communicate.save(str(out_mp3))
+            await asyncio.wait_for(
+                communicate.save(str(out_mp3)), timeout=_effective_tts_timeout()
+            )
 
             # Verify file exists and is readable
             if out_mp3.exists() and out_mp3.stat().st_size >= 256:
@@ -1131,6 +1199,7 @@ async def _async_generate_tts_mp3(text: str, voice: str, rate: str, out_mp3: Pat
             if attempt == max_retries - 1:
                 print(f"[EDGE-TTS] Failed concurrent generation of {out_mp3.name} after {max_retries} attempts: {e}")
                 raise
+            _require_tts_budget()
             sleep_time = 2 ** attempt
             print(f"[EDGE-TTS] Attempt {attempt + 1} failed for {out_mp3.name}. Retrying in {sleep_time}s... Error: {e}")
             await asyncio.sleep(sleep_time)
@@ -1199,14 +1268,15 @@ def _measure_edge_media_metrics(mp4_path: Path, fallback_frames: int = 0) -> dic
 
 
 def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, out_final: Path, out_thumbnail: Path, timings: dict) -> dict:
-    import numpy as np
-    from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
-    import os
-    import time
-    import shutil
     import asyncio
+    import os
+    import shutil
     import subprocess
+    import time
+
     import cloudinary.uploader
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
     total_start = time.perf_counter()
 
@@ -1337,7 +1407,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
         # Hardened: file paths confined to engine_root/repo_root; http fetches SSRF-checked.
         _allowed_bg_bases = [p.resolve() for p in (engine_root, repo_root) if p.exists()]
 
-        def prepare_scene_bg(raw_path_or_url: Optional[str], default_path: Path) -> Image.Image:
+        def prepare_scene_bg(raw_path_or_url: str | None, default_path: Path) -> Image.Image:
             base_img = None
             if raw_path_or_url:
                 raw = str(raw_path_or_url).strip()
@@ -1697,7 +1767,7 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
             mm = int((seconds % 3600) // 60)
             ss = int(seconds % 60)
             ms = int(round((seconds - int(seconds)) * 1000))
-            if ms > 999: ms = 999
+            ms = min(ms, 999)
             return f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
 
         with open(out_srt, "w", encoding="utf-8") as f:
@@ -2096,8 +2166,8 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
         timings["step4_render_sec"] = time.perf_counter() - ffmpeg_start
 
         # 9. Cloudinary Upload
-        from datetime import datetime
         import re
+        from datetime import datetime
         now = datetime.now()
         date_folder = now.strftime("%Y-%m-%d")
         time_str = now.strftime("%H-%M-%S")
@@ -2210,7 +2280,8 @@ def run_quiz_shorts(job: dict, out_dir: Path, out_audio: Path, out_srt: Path, ou
 
 
 def main() -> None:
-    global _DEGRADED_TTS_USED, _TTS_ENGINE_USED, _ACTIVE_VOICE_ID
+    global _DEGRADED_TTS_USED, _TTS_ENGINE_USED, _ACTIVE_VOICE_ID, _TTS_TIMEOUT_SECONDS
+    global _TTS_DEADLINE_MONOTONIC
     _DEGRADED_TTS_USED = False
     _TTS_ENGINE_USED = "kokoro"
     start_time = time.time()
@@ -2223,6 +2294,15 @@ def main() -> None:
 
     job_path = Path(args.jobJsonPath)
     job = json.loads(job_path.read_text(encoding="utf-8"))
+
+    # Mission runner is the single source of truth for the TTS stage deadline.
+    # It passes the value across the boundary as `ttsTimeoutSeconds`; we use it
+    # verbatim and do not re-derive it from content length here. It is a STAGE
+    # budget: every request draws from the remaining time, not from the full value.
+    _resolved_tts_timeout = _resolve_tts_timeout(job)
+    if _resolved_tts_timeout is not None:
+        _TTS_TIMEOUT_SECONDS = _resolved_tts_timeout
+        _TTS_DEADLINE_MONOTONIC = time.monotonic() + _resolved_tts_timeout
 
     resolved_voice = resolve_voice(job.get("voiceId"))
     _ACTIVE_VOICE_ID = str(resolved_voice.get("voice_id") or resolved_voice.get("id"))

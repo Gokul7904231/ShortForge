@@ -133,22 +133,33 @@ export class EnginePolicyProfiles {
     },
   };
 
+  private static resolveApprovedEngine(engineName: string): ApprovedContentEngine | undefined {
+    const raw = String(engineName || "").trim();
+    if (APPROVED_CONTENT_ENGINES.includes(raw as any)) {
+      return raw as ApprovedContentEngine;
+    }
+    const lower = raw.toLowerCase();
+    if (lower === "facts") return "GK";
+    return APPROVED_CONTENT_ENGINES.find((e) => e.toLowerCase() === lower);
+  }
+
   /**
-   * Validates if engine is strictly within the 11 approved engines.
+   * Validates if engine is strictly within the approved engines (including canonical v1 alias "facts" -> "GK").
    */
   public static isEngineApproved(engineName: string): boolean {
-    return APPROVED_CONTENT_ENGINES.includes(engineName as any);
+    return this.resolveApprovedEngine(engineName) !== undefined;
   }
 
   /**
    * Retrieves profile for approved engine. Throws if unapproved.
    */
   public static getProfile(engineName: string): EnginePolicySignalProfile {
-    if (!this.isEngineApproved(engineName)) {
+    const resolved = this.resolveApprovedEngine(engineName);
+    if (!resolved) {
       throw new Error(
         `Content Engine '${engineName}' is OUT OF SCOPE. ShortForge strictly supports only: ${APPROVED_CONTENT_ENGINES.join(", ")}. Third-party entertainment clipping is prohibited.`
       );
     }
-    return this.PROFILES[engineName as ApprovedContentEngine];
+    return this.PROFILES[resolved];
   }
 }

@@ -1,9 +1,24 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+
+let stubbedS3: { path: string; sha256: string; byteLength: number } | null = null;
+
+vi.mock("../core/compute/cas/S3CasDriver", () => ({
+  S3CasDriver: class {
+    async verifyUriIntegrity() {
+      return { valid: true, byteLength: stubbedS3?.byteLength };
+    }
+    async downloadToFile(_uri: string, dest: string) {
+      if (!stubbedS3) throw new Error("s3 stub not configured");
+      await fs.copyFile(stubbedS3.path, dest);
+      return { sha256: stubbedS3.sha256, byteLength: stubbedS3.byteLength };
+    }
+  },
+}));
 
 import { RenderArtifactVerifier } from "../core/fabric/verification/RenderArtifactVerifier";
 import { ComputeRouter } from "../core/compute/router/ComputeRouter";
@@ -154,8 +169,7 @@ function renderJob(jobId: string): ComputeJob {
   };
 }
 
-describe("F06 physical render admission", () => {
-  afterEach(async () => {
+describe("F06 physical render admission", () => {  afterEach(async () => {
     for (const root of tempRoots.splice(0)) {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -373,5 +387,70 @@ describe("F06 physical render admission", () => {
     expect(result.failovers.join(" | ")).toMatch(
       /physical verification|F06_PHYSICAL_ARTIFACT_REJECTED/
     );
+  });
+
+  it("stages an s3:// artifact to a temp copy for F06 and deletes it afterwards", async () => {
+    const root = await makeRoot();
+    const videoPath = path.join(root, "s3-valid.mp4");
+    await fs.writeFile(videoPath, Buffer.from("stub-media-bytes"));
+    const digest = await sha256(videoPath);
+    const size = (await fs.stat(videoPath)).size;
+    stubbedS3 = { path: videoPath, sha256: digest, byteLength: size };
+    const casUri = `s3://botkeep-storage/cas/aa/${digest}.mp4`;
+
+    let stagedPath = "";
+    let stagedBytes = "";
+    const verify = vi.spyOn(RenderArtifactVerifier.prototype, "verify").mockImplementation(async (req: any) => {
+      stagedPath = req.artifact.uri as string;
+      stagedBytes = await fs.readFile(stagedPath, "utf8");
+      return { status: "PASS", artifactPath: stagedPath, checks: [] } as any;
+    });
+    try {
+      const router = new ComputeRouter({
+        policyVersion: "f06-test-1",
+        allowedProviders: ["LOCAL"],
+        preferredOrder: ["LOCAL"],
+        maxRetries: 0,
+        failoverAllowed: false,
+        preferLocalForShortVideos: false,
+        shortVideoThresholdSeconds: 60,
+        allowSimulatedInTest: false,
+      });
+
+      router.registerProvider(
+        provider("provider_s3", 0.1, async () => ({
+          receiptId: "receipt_s3",
+          executionId: "exec_s3",
+          jobId: "job_f06_s3",
+          factoryExecutionId: "factory_job_f06_s3",
+          providerId: "provider_s3",
+          providerType: "LOCAL",
+          executionModel: "LOCAL_PROCESS" as const,
+          status: "COMPLETED",
+          exitCode: 0,
+          outputArtifacts: [
+            {
+              artifactId: "artifact_s3",
+              role: "output_mp4",
+              sha256: digest,
+              byteLength: size,
+              mimeType: "video/mp4",
+              uri: casUri,
+            },
+          ],
+          metrics: { startupTimeMs: 1, executionTimeMs: 1, transferTimeMs: 1, totalTimeMs: 3 },
+        }))
+      );
+
+      const result = await router.dispatchWithFailover(renderJob("job_f06_s3"));
+
+      const stagedPathFromVerify = stagedPath;
+      expect(stagedPathFromVerify).toContain("cas_audit");
+      expect(stagedBytes).toBe("stub-media-bytes");
+      expect(result.receipt.artifactVerification?.artifactPath).toBe(casUri);
+      await expect(fs.access(stagedPathFromVerify)).rejects.toThrow();
+    } finally {
+      verify.mockRestore();
+    }
   });
 });

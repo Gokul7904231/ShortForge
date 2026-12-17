@@ -1,10 +1,20 @@
 import { CandidateAsset, VisualContext } from "./VisualIntelligenceTypes";
+import { FlagIconsProvider } from "./flagIcons";
 
 export interface MediaProvider {
   id: string;
+  /** When set, the provider is quarantined: searched never, health false. */
+  disabledReason?: string;
   search(query: string, count: number): Promise<CandidateAsset[]>;
   health(): Promise<boolean>;
 }
+
+/**
+ * Pexels and Pixabay are quarantined (not deleted) because new API-key issuance
+ * is paused. They must not be built on until keys can be issued again.
+ */
+export const PROVIDER_DISABLED_KEY_ISSUANCE_PAUSED =
+  "PROVIDER_DISABLED_KEY_ISSUANCE_PAUSED";
 
 export class WikimediaProvider implements MediaProvider {
   id = "wikimedia";
@@ -149,9 +159,11 @@ function createCandidate(
 
 export class PixabayProvider implements MediaProvider {
   id = "pixabay";
+  disabledReason = PROVIDER_DISABLED_KEY_ISSUANCE_PAUSED;
   private readonly apiKey = process.env.PIXABAY_API_KEY?.trim() || "";
 
   async search(query: string, count = 5): Promise<CandidateAsset[]> {
+    if (this.disabledReason) return [];
     if (!this.apiKey) return [];
 
     const url = new URL("https://pixabay.com/api/");
@@ -225,15 +237,18 @@ export class PixabayProvider implements MediaProvider {
   }
 
   async health(): Promise<boolean> {
+    if (this.disabledReason) return false;
     return Boolean(this.apiKey);
   }
 }
 
 export class PexelsProvider implements MediaProvider {
   id = "pexels";
+  disabledReason = PROVIDER_DISABLED_KEY_ISSUANCE_PAUSED;
   private readonly apiKey = process.env.PEXELS_API_KEY?.trim() || "";
 
   async search(query: string, count = 5): Promise<CandidateAsset[]> {
+    if (this.disabledReason) return [];
     if (!this.apiKey) return [];
 
     const url = new URL("https://api.pexels.com/v1/search");
@@ -308,6 +323,7 @@ export class PexelsProvider implements MediaProvider {
   }
 
   async health(): Promise<boolean> {
+    if (this.disabledReason) return false;
     return Boolean(this.apiKey);
   }
 }
@@ -445,6 +461,7 @@ export class ProviderFramework {
     this.providers.set("pexafy", new PexafyProvider());
     this.providers.set("internal", new InternalLibraryProvider());
     this.providers.set("ai_fallback", new AIGenProvider());
+    this.providers.set("flag-icons", new FlagIconsProvider());
   }
 
   getProvider(id: string): MediaProvider | undefined {
@@ -469,6 +486,10 @@ export class ProviderFramework {
     const searchPromises = providersToQuery.map(async (provId) => {
       const prov = this.providers.get(provId);
       if (!prov) return [];
+      if (prov.disabledReason) {
+        console.warn(`[ProviderFramework] Provider ${provId} disabled: ${prov.disabledReason}`);
+        return [];
+      }
       
       const isHealthy = await prov.health().catch(() => false);
       if (!isHealthy) {

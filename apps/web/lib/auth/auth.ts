@@ -2,6 +2,7 @@
  * Server-Side Authentication & Authorization Middleware Helpers — FactoryOS v1
  */
 
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME } from "./constants";
 import { verifySessionCookieServer, getAdminByUid } from "./firebase-admin";
@@ -12,28 +13,42 @@ import { UserRepository } from "./user-repository";
 
 export { UnauthorizedError, ForbiddenError, AccountDisabledError };
 
+function constantTimeSecretMatch(provided: string, expected: string): boolean {
+  const a = crypto.createHash("sha256").update(provided).digest();
+  const b = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 /**
  * Step 1: Verify Authentication (Session Cookie or Internal Secret Key)
  */
 export async function verifySession(request: NextRequest | Request): Promise<{ user: AdminUser; isSecretKey: boolean }> {
-  // Check Internal Secret Key Header
+  // Check Internal Secret Key Header (constant-time comparison, scoped to ADMIN, never OWNER)
   const headers = request.headers;
   const authHeader = headers.get("authorization");
   const secretKey = process.env.INTERNAL_API_SECRET_KEY;
 
-  if (secretKey && (authHeader === `Bearer ${secretKey}` || authHeader === secretKey)) {
-    return {
-      user: {
-        uid: "system_internal_service",
-        email: "system@factoryos.internal",
-        role: "OWNER",
-        active: true,
-        disabled: false,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-      isSecretKey: true,
-    };
+  if (secretKey && authHeader) {
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+    if (constantTimeSecretMatch(token, secretKey)) {
+      const configuredScopes = (process.env.INTERNAL_API_SERVICE_SCOPES || "internal:service")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return {
+        user: {
+          uid: "system_internal_service",
+          email: "system@factoryos.internal",
+          role: "ADMIN",
+          serviceScopes: configuredScopes,
+          active: true,
+          disabled: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        isSecretKey: true,
+      };
+    }
   }
 
   // Extract HTTP-Only Cookie
@@ -55,7 +70,7 @@ export async function verifySession(request: NextRequest | Request): Promise<{ u
   const cleanEmail = email.toLowerCase().trim();
   
   // Fast path for bootstrap Owner (Strictly controlled via BOOTSTRAP_OWNER_EMAIL or non-production mock)
-  const bootstrapOwnerEmail = (process.env.BOOTSTRAP_OWNER_EMAIL || (process.env.NODE_ENV !== "production" ? "gokul32499@gmail.com" : "")).toLowerCase().trim();
+  const bootstrapOwnerEmail = (process.env.BOOTSTRAP_OWNER_EMAIL || "").toLowerCase().trim();
   const isDevMock = process.env.NODE_ENV !== "production" && uid === "mock_owner_uid";
   if (isDevMock || (bootstrapOwnerEmail && cleanEmail === bootstrapOwnerEmail)) {
     const adminUser: AdminUser = {
@@ -86,8 +101,9 @@ export async function verifySession(request: NextRequest | Request): Promise<{ u
       effectiveRole = sessionRole;
     } else if (sessionRole === "ADMIN" || sessionRole === "OWNER") {
       // Must be authorized owner or active admin
-      const isAllowedAdmin = cleanEmail === "gokul32499@gmail.com" || canonicalUser.role === "OWNER" || (canonicalUser.role === "ADMIN" && !isExpired);
-      effectiveRole = isAllowedAdmin ? (cleanEmail === "gokul32499@gmail.com" || canonicalUser.role === "OWNER" ? "OWNER" : "ADMIN") : "USER";
+      const isBootstrapOwner = Boolean(bootstrapOwnerEmail) && cleanEmail === bootstrapOwnerEmail;
+      const isAllowedAdmin = isBootstrapOwner || canonicalUser.role === "OWNER" || (canonicalUser.role === "ADMIN" && !isExpired);
+      effectiveRole = isAllowedAdmin ? (isBootstrapOwner || canonicalUser.role === "OWNER" ? "OWNER" : "ADMIN") : "USER";
     }
 
     adminUser = {

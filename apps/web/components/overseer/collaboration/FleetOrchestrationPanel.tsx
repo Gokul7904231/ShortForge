@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Bot, ChevronDown, ChevronUp, Play, Plus, RefreshCw, Workflow } from "lucide-react";
+import { useOSStore } from "@/lib/os-store";
 import type {
   AutomationRecipeStep,
   FleetActivityRecord,
@@ -49,7 +50,12 @@ export const FleetOrchestrationPanel: React.FC<Props> = ({ accentColor = "#1769E
     [recipes],
   );
 
+  const quickGenerateOpen = useOSStore((s) => s.quickGenerateOpen);
+  const inFlightRef = useRef(false);
+
   const load = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       setLoading(true);
       setError("");
@@ -73,15 +79,20 @@ export const FleetOrchestrationPanel: React.FC<Props> = ({ accentColor = "#1769E
     } catch (err: any) {
       setError(err?.message || "Unable to load fleet orchestration.");
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    if (quickGenerateOpen) return;
     void load();
-    const interval = setInterval(() => void load(), 5000);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void load();
+    }, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [quickGenerateOpen]);
 
   const createRecipe = async () => {
     if (!recipeName.trim()) return;

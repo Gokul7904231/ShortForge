@@ -141,7 +141,7 @@ describe("FactoryOS v1 — Production Authentication & Authorization Suite", () 
       });
 
       const { user, isSecretKey } = await verifySession(req);
-      expect(user.role).toBe("OWNER");
+      expect(user.role).toBe("ADMIN");
       expect(isSecretKey).toBe(true);
     });
 

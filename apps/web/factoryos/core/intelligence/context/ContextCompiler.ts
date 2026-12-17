@@ -257,15 +257,31 @@ export class ContextCompiler implements IContextCompiler {
       }
       while (Math.ceil(JSON.stringify(sanitizedCapsule).length / 4) > maxTokens) {
         const overflowChars = (Math.ceil(JSON.stringify(sanitizedCapsule).length / 4) - maxTokens) * 4;
-        if (sanitizedCapsule.evidence.length > 1) {
+        if (sanitizedCapsule.provenance.length > 0) {
+          sanitizedCapsule.provenance.pop();
+        } else if (sanitizedCapsule.recentChanges.length > 0) {
+          sanitizedCapsule.recentChanges.pop();
+        } else if (sanitizedCapsule.lessons.length > 0) {
+          sanitizedCapsule.lessons.pop();
+        } else if (sanitizedCapsule.decisions.length > 0) {
+          sanitizedCapsule.decisions.pop();
+        } else if (sanitizedCapsule.keyFacts.length > 0) {
+          sanitizedCapsule.keyFacts.pop();
+        } else if (sanitizedCapsule.conflicts.length > 0) {
+          sanitizedCapsule.conflicts.pop();
+        } else if (sanitizedCapsule.unknowns.length > 0) {
+          sanitizedCapsule.unknowns.pop();
+        } else if (sanitizedCapsule.relevantEntities.length > 0) {
+          sanitizedCapsule.relevantEntities.pop();
+        } else if (sanitizedCapsule.evidence.length > 1) {
           sanitizedCapsule.evidence.pop();
         } else if (sanitizedCapsule.evidence.length === 1 && sanitizedCapsule.evidence[0].snippet.length > overflowChars + 15) {
           const ev: any = sanitizedCapsule.evidence[0];
           ev.snippet = `${ev.snippet.slice(0, Math.max(20, ev.snippet.length - overflowChars - 15))}...`;
-        } else if (sanitizedCapsule.provenance.length > 0) {
-          sanitizedCapsule.provenance.pop();
-        } else if (sanitizedCapsule.relevantEntities.length > 0) {
-          sanitizedCapsule.relevantEntities.pop();
+        } else if (sanitizedCapsule.evidence.length === 1) {
+          sanitizedCapsule.evidence.pop();
+        } else if (Object.keys(sanitizedCapsule.currentState).length > 1) {
+          (sanitizedCapsule as any).currentState = { _compacted: true };
         } else {
           break;
         }

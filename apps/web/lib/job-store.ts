@@ -15,6 +15,8 @@ export type VideoJob = {
   status: VideoJobStatus;
   createdAt: number;
   output?: any;
+  /** Mission-computed TTS stage deadline (seconds), forwarded to the worker. */
+  ttsTimeoutSeconds?: number;
 };
 
 // Deprecated in-memory database functions.

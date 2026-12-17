@@ -7,12 +7,16 @@ export class KnowledgeStoreObservationAdapter implements MemoryObservationStore 
   constructor(private readonly store: KnowledgeStore) {}
 
   public list(scopeKey?: string): readonly MemoryObservation[] {
+    const seen = new Set<string>();
     return this.store
       .list({ sf_lifecycle: "candidate" })
       .concat(this.store.list({ sf_lifecycle: "active" }))
-      .filter((document, index, documents) =>
-        documents.findIndex((candidate) => candidate.frontmatter.id === document.frontmatter.id) === index,
-      )
+      .filter((document) => {
+        const id = document.frontmatter.id;
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      })
       .filter((document) => String(document.frontmatter.sf_memory_type || "").toUpperCase() === "OBSERVATION")
       .map((document) => this.fromDocument(document))
       .filter((observation) => !scopeKey || observation.scope.key === scopeKey);

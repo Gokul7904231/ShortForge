@@ -19,6 +19,8 @@ import {
 } from "../contracts/ComputeContracts";
 import { IComputeProvider } from "../providers/ComputeProvider";
 import { RenderArtifactVerifier } from "../../fabric/verification/RenderArtifactVerifier";
+import { normalizeSafeZonePlatform } from "../../fabric/verification/safe-zones";
+import { resolveCasArtifactForVerification } from "../cas/artifactResolution";
 import { GlideWorkerSelectionAdvisor, type GlideWorkerSelectionAdvice } from "./GlideWorkerSelectionAdvisor";
 import type { ComputePool } from "../pool";
 
@@ -481,28 +483,49 @@ export class ComputeRouter {
               ((job.manifest as any)?.localRenderIntent ||
                 job.manifest) as Record<string, any>;
             const output = (localIntent?.output || {}) as Record<string, any>;
-            const verification = await this.artifactVerifier.verify({
-              artifact,
-              approvedRoots: [
-                process.cwd(),
-                process.cwd() + "/data",
-                process.cwd() + "/apps/web/data",
-              ],
-              expected: {
-                width: Number(output.width || (job.manifest as any)?.width || 1080),
-                height: Number(output.height || (job.manifest as any)?.height || 1920),
-                fps: Number(output.fps || (job.manifest as any)?.fps || 30),
-                durationSeconds:
-                  typeof output.duration_seconds === "number"
-                    ? output.duration_seconds
-                    : typeof (job.manifest as any)?.estimatedDurationSeconds === "number"
-                      ? (job.manifest as any).estimatedDurationSeconds
-                      : undefined,
-                videoCodec: normalizeCodec(String(output.video_codec || "h264")),
-                audioCodec: normalizeCodec(String(output.audio_codec || "aac")),
-                requireAudio: output.audio_codec !== "",
-              },
-            });
+            // F06 needs real bytes; s3:// artifacts are staged to a temp file for
+            // ffprobe and deleted right after (callback does the same for its 10% audit).
+            const staged = artifact.uri?.startsWith("s3://")
+              ? await resolveCasArtifactForVerification({
+                  casUri: artifact.uri,
+                  sha256: artifact.sha256,
+                  byteLength: artifact.byteLength,
+                  needLocalCopy: true,
+                })
+              : null;
+            let verification: Awaited<ReturnType<RenderArtifactVerifier["verify"]>>;
+            try {
+              verification = await this.artifactVerifier.verify({
+                artifact: staged ? { ...artifact, uri: staged.localPath } : artifact,
+                approvedRoots: [
+                  process.cwd(),
+                  process.cwd() + "/data",
+                  process.cwd() + "/apps/web/data",
+                ],
+                expected: {
+                  width: Number(output.width || (job.manifest as any)?.width || 1080),
+                  height: Number(output.height || (job.manifest as any)?.height || 1920),
+                  fps: Number(output.fps || (job.manifest as any)?.fps || 30),
+                  durationSeconds:
+                    typeof output.duration_seconds === "number"
+                      ? output.duration_seconds
+                      : typeof (job.manifest as any)?.estimatedDurationSeconds === "number"
+                        ? (job.manifest as any).estimatedDurationSeconds
+                        : undefined,
+                  videoCodec: normalizeCodec(String(output.video_codec || "h264")),
+                  audioCodec: normalizeCodec(String(output.audio_codec || "aac")),
+                  requireAudio: output.audio_codec !== "",
+                  platform: normalizeSafeZonePlatform(
+                    (localIntent?.platform as string) ||
+                      (output.platform as string) ||
+                      ((job.manifest as any)?.platform as string),
+                  ),
+                },
+              });
+            } finally {
+              await staged?.cleanup();
+            }
+            if (staged) verification.artifactPath = artifact.uri!;
 
             receipt.artifactVerification = verification;
             receipt.admissionRecord = routingDecision.admissionRecord;
@@ -581,9 +604,15 @@ export class ComputeRouter {
       }
     }
 
-    throw new Error(
+    const allPhysicalRejections =
+      failovers.length > 0 && failovers.every((f) => f.includes("failed physical verification"));
+    const err = new Error(
       `[ComputeRouter] All compute provider attempts failed for job ${job.jobId}. Failovers: ${failovers.join(" | ")}. Last error: ${lastError?.message}`
-    );
+    ) as Error & { retryable?: boolean };
+    if (allPhysicalRejections) {
+      err.retryable = false;
+    }
+    throw err;
   }
 }
 

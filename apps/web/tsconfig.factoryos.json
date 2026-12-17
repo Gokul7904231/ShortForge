@@ -12,6 +12,18 @@
   ],
   "exclude": [
     "node_modules",
+    ".next",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    "data",
+    "renders",
+    "venv",
+    ".venv",
+    ".tmp",
+    ".factoryos",
+    "generated",
     "factoryos/**/*.test.ts",
     "factoryos/**/tests/**/*.ts"
   ]
