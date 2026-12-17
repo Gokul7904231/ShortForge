@@ -1325,9 +1325,26 @@ export class OverseerControlPlane {
           u.startsWith("https://") &&
           /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u);
 
+        const cleanSearchKeywords = (raw: string): string => {
+          const stop = new Set([
+            "visual", "close", "closeup", "up", "of", "the", "a", "an", "and", "or", "in", "on", "with",
+            "cinematic", "archival", "footage", "high", "quality", "crisp", "focus", "background",
+            "sudden", "bursts", "dark", "blue", "glowing", "scene", "image", "photo", "4k", "hd",
+          ]);
+          const words = String(raw || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, " ")
+            .split(/\s+/)
+            .filter((w) => w.length > 2 && !stop.has(w));
+          return words.slice(0, 4).join(" ") || String(scope.topic || "science space").slice(0, 40);
+        };
+
         const searchWikimedia = async (q: string): Promise<string[]> => {
-          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=8&prop=imageinfo&iiprop=url`;
-          const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=10&prop=imageinfo&iiprop=url`;
+          const res = await fetch(url, {
+            headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
+            signal: AbortSignal.timeout(8000),
+          });
           if (!res.ok) return [];
           const data: any = await res.json();
           const pages = data?.query?.pages || {};
@@ -1337,8 +1354,11 @@ export class OverseerControlPlane {
         };
 
         const searchOpenverse = async (q: string): Promise<string[]> => {
-          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=8`;
-          const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=10`;
+          const res = await fetch(url, {
+            headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
+            signal: AbortSignal.timeout(8000),
+          });
           if (!res.ok) return [];
           const data: any = await res.json();
           return (data?.results || [])
@@ -1348,28 +1368,25 @@ export class OverseerControlPlane {
 
         const resolvedScenes: any[] = [];
         for (const req of visualRequirements) {
-          const query = String(req.prompt_text || scope.topic || "science nature space").slice(0, 100);
+          const kwQuery = cleanSearchKeywords(String(req.prompt_text || ""));
+          const topicKw = cleanSearchKeywords(String(scope.topic || ""));
+          const queryCandidates = Array.from(new Set([kwQuery, topicKw, "planet earth space"].filter(Boolean)));
           let chosenUrl: string | undefined;
-          for (const searchFn of [searchWikimedia, searchOpenverse]) {
-            const urls = await searchFn(query).catch(() => []);
-            const match = urls.find((u) => !usedUrls.has(u)) || urls[0];
-            if (match) {
-              chosenUrl = match;
-              usedUrls.add(chosenUrl);
-              break;
+          for (const q of queryCandidates) {
+            for (const searchFn of [searchWikimedia, searchOpenverse]) {
+              const urls = await searchFn(q).catch(() => []);
+              const match = urls.find((u) => !usedUrls.has(u)) || urls[0];
+              if (match) {
+                chosenUrl = match;
+                usedUrls.add(chosenUrl);
+                break;
+              }
             }
-          }
-          if (!chosenUrl && scope.topic && query !== scope.topic) {
-            const fallbackUrls = await searchWikimedia(String(scope.topic).slice(0, 80)).catch(() => []);
-            const match = fallbackUrls.find((u) => !usedUrls.has(u)) || fallbackUrls[0];
-            if (match) {
-              chosenUrl = match;
-              usedUrls.add(chosenUrl);
-            }
+            if (chosenUrl) break;
           }
           if (!chosenUrl) {
             throw new Error(
-              `[Overseer Floor03] No reachable https:// photographic image resolved for scene '${req.scene_id}' (query='${query}').`,
+              `[Overseer Floor03] No reachable https:// photographic image resolved for scene '${req.scene_id}' (queries=${JSON.stringify(queryCandidates)}).`,
             );
           }
           resolvedScenes.push({
@@ -1579,6 +1596,52 @@ export class OverseerControlPlane {
               ? "HISTORY_SHORTS"
               : "FACTS_SHORTS";
 
+        let visualAssetsList = (scope.scenes || []).map((s: any, idx: number) => {
+          if (!s.imageUrl || !String(s.imageUrl).startsWith("https://")) {
+            throw new Error(
+              `[Overseer Floor05] Scene ${idx} missing reachable https:// imageUrl (got '${s.imageUrl || ""}').`,
+            );
+          }
+          return {
+            id: `asset_${idx}`,
+            type: "IMAGE" as const,
+            src: s.imageUrl,
+            startSeconds: idx * 5,
+            durationSeconds: 5,
+            zIndex: 1,
+          };
+        });
+
+        if (visualAssetsList.length === 0) {
+          const topicWords = String(scope.topic || "solar system planet")
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, " ")
+            .split(/\s+/)
+            .filter((w) => w.length > 2)
+            .slice(0, 3)
+            .join(" ") || "solar system";
+          const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(topicWords)}&gsrlimit=6&prop=imageinfo&iiprop=url`;
+          const res = await fetch(wikiUrl, {
+            headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
+            signal: AbortSignal.timeout(8000),
+          }).catch(() => null);
+          const data: any = res && res.ok ? await res.json().catch(() => null) : null;
+          const pages = data?.query?.pages || {};
+          const urls = Object.values(pages)
+            .map((p: any) => p?.imageinfo?.[0]?.url)
+            .filter((u: unknown): u is string => typeof u === "string" && u.startsWith("https://") && /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u));
+          if (urls.length > 0) {
+            visualAssetsList = [{
+              id: "asset_0",
+              type: "IMAGE" as const,
+              src: urls[0],
+              startSeconds: 0,
+              durationSeconds: Math.max(5, durationSeconds),
+              zIndex: 1,
+            }];
+          }
+        }
+
         const renderIntent: RenderIntent = {
           intentId: `intent_${randomUUID().substring(0, 8)}`,
           jobId: targetJobId,
@@ -1588,21 +1651,7 @@ export class OverseerControlPlane {
           fps: 30,
           resolution: { width: 1080, height: 1920 },
           tracks: {
-            visualAssets: (scope.scenes || []).map((s: any, idx: number) => {
-              if (!s.imageUrl || !String(s.imageUrl).startsWith("https://")) {
-                throw new Error(
-                  `[Overseer Floor05] Scene ${idx} missing reachable https:// imageUrl (got '${s.imageUrl || ""}').`,
-                );
-              }
-              return {
-                id: `asset_${idx}`,
-                type: "IMAGE" as const,
-                src: s.imageUrl,
-                startSeconds: idx * 5,
-                durationSeconds: 5,
-                zIndex: 1,
-              };
-            }),
+            visualAssets: visualAssetsList,
             audioTracks: [{
               id: "track_voice_0",
               type: "VOICE" as const,
