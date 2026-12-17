@@ -25,6 +25,8 @@ import socket
 import shutil
 import signal
 import hashlib
+import hmac
+import http.server
 import ipaddress
 import platform
 import threading
@@ -973,8 +975,114 @@ def execute_render_job(job_claim: Dict[str, Any]):
             log("Cleanup", f"Failed to clean workspace: {e}")
 
 
+PEER_WAKE_PORT = int(os.environ.get("PEER_WAKE_PORT", "8765"))
+INSTABOX_API_URL = os.environ.get("INSTABOX_API_URL", "https://api.instabox.sh").rstrip("/")
+
+
+def _wake_target_machine(target: str) -> Dict[str, Any]:
+    norm = str(target or "").strip().lower()
+    if not norm or norm in ("box9", "instabox-box9"):
+        return {"target": target, "ok": False, "status": 403, "reason": "box9_blocked"}
+
+    machine_map_raw = os.environ.get("INSTABOX_MACHINE_MAP_JSON", "")
+    machine_id = target
+    if norm == "box1" and os.environ.get("INSTABOX_ORCHESTRATOR_MACHINE"):
+        machine_id = os.environ["INSTABOX_ORCHESTRATOR_MACHINE"].strip()
+    elif machine_map_raw:
+        try:
+            mmap = json.loads(machine_map_raw)
+            machine_id = mmap.get(target) or mmap.get(norm) or target
+        except Exception:
+            pass
+
+    key = os.environ.get("INSTABOX_API_KEY", "").strip()
+    keys_raw = os.environ.get("INSTABOX_MACHINE_KEYS", "")
+    if keys_raw:
+        try:
+            kmap = json.loads(keys_raw)
+            key = (kmap.get(target) or kmap.get(norm) or kmap.get(machine_id) or key).strip()
+        except Exception:
+            pass
+
+    if not key:
+        return {"target": target, "ok": False, "reason": "INSTABOX_API_KEY_MISSING"}
+
+    for action in ("wake", "resume", "start"):
+        url = f"{INSTABOX_API_URL}/v1/machines/{urllib.parse.quote(machine_id)}/{action}"
+        req = urllib.request.Request(
+            url,
+            data=b"{}",
+            headers={"X-API-Key": key, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return {"target": target, "machineId": machine_id, "ok": True, "action": action, "status": resp.status}
+        except urllib.error.HTTPError as e:
+            if e.code not in (400, 409, 422):
+                return {"target": target, "machineId": machine_id, "ok": False, "action": action, "status": e.code}
+        except Exception as e:
+            return {"target": target, "machineId": machine_id, "ok": False, "action": action, "reason": str(e)}
+    return {"target": target, "machineId": machine_id, "ok": False, "action": "start"}
+
+
+class _PeerWakeHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def _send_json(self, code: int, payload: Dict[str, Any]):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._send_json(200, {"ok": True, "workerId": WORKER_ID})
+            return
+        self._send_json(404, {"error": "not_found"})
+
+    def do_POST(self):
+        if self.path != "/peer-wake":
+            self._send_json(404, {"error": "not_found"})
+            return
+        expected = (os.environ.get("INSTABOX_PEER_WAKE_SECRET") or INSTABOX_WORKER_SECRET or "").strip()
+        auth = self.headers.get("Authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-instabox-secret", "").strip()
+        if not expected or not token or not hmac.compare_digest(token, expected):
+            self._send_json(401, {"error": "unauthorized"})
+            return
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        body = {}
+        if length > 0:
+            try:
+                body = json.loads(self.rfile.read(min(length, 16384)).decode("utf-8"))
+            except Exception:
+                body = {}
+        targets = body.get("targets") or ["box1"]
+        if any(str(t).strip().lower() in ("box9", "instabox-box9") for t in targets):
+            self._send_json(403, {"error": "box9_blocked"})
+            return
+        results = [_wake_target_machine(str(t)) for t in targets]
+        log("PeerWake", f"Executed peer-wake for targets={targets}: {results}")
+        self._send_json(200, {"ok": True, "peer": WORKER_ID, "results": results})
+
+
+def start_peer_wake_server():
+    try:
+        server = http.server.ThreadingHTTPServer(("0.0.0.0", PEER_WAKE_PORT), _PeerWakeHandler)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        log("PeerWake", f"Listening on :{PEER_WAKE_PORT}")
+    except Exception as e:
+        log("PeerWake", f"Peer-wake server failed to bind :{PEER_WAKE_PORT}: {e}")
+
+
 def main():
     validate_environment_or_die()
+    start_peer_wake_server()
 
     log("Startup", f"InstaBox node daemon initialized for worker '{WORKER_ID}'")
     log("Startup", f"Control plane: {CONTROL_PLANE_URL}")

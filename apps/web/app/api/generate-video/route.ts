@@ -524,6 +524,34 @@ export async function POST(req: Request) {
     }
     mark("persist");
 
+    // Non-blocking <5s cold-wake admission when ORCHESTRATOR_URL (box1) is sleeping.
+    const orchestratorUrl = (process.env.ORCHESTRATOR_URL || "").trim().replace(/\/+$/, "");
+    if (orchestratorUrl) {
+      const { probeOrchestratorHealth, wakeFleetCascade } = await import("@/lib/instabox/wake-client");
+      const box1Awake = await probeOrchestratorHealth(orchestratorUrl, 3000);
+      if (!box1Awake) {
+        await saveJobManifest(jobId, { status: "queued" }).catch(() => {});
+        void Promise.race([
+          wakeFleetCascade({ healthTimeoutMs: 1500, peerTimeoutMs: 1500 }),
+          new Promise((r) => setTimeout(r, 3500)),
+        ]).catch(() => {});
+        timings.total = Date.now() - startedAt;
+        return NextResponse.json(
+          {
+            jobId,
+            videoId: jobId,
+            missionId,
+            traceId,
+            status: "waking_fleet",
+            waking: ["box1"],
+            authority: "factoryos",
+            timingsMs: timings,
+          },
+          { status: 202 },
+        );
+      }
+    }
+
     // FactoryOS is the sole execution authority. Admission persists the job and
     // hands the mission to the orchestrator; Treasury reserves the generation
     // slot inside that mission. The client polls /api/job-status, which reads

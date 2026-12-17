@@ -197,6 +197,13 @@ export class ComputeGateway {
         }
       : job;
 
+    if (job.workloadType === "RENDER") {
+      const eligible = await this.pool.getEligibleWorkers(guardedJob);
+      if (eligible.length === 0) {
+        void InstaBoxFleetRegistry.getInstance().wakeSleepingWorkers(1).catch(() => {});
+      }
+    }
+
     return this.router.dispatchWithFailover(
       guardedJob,
       onProgress,
