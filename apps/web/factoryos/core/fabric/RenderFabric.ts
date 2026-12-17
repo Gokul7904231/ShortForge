@@ -269,6 +269,50 @@ export class RenderFabric {
           : undefined
       );
 
+    // Upload local narration WAVs to S3 CAS presigned https:// URLs for remote InstaBox workers
+    if (
+      process.env.B2_BUCKET_NAME &&
+      process.env.B2_KEY_ID &&
+      process.env.B2_APPLICATION_KEY
+    ) {
+      const fsSync = await import("node:fs");
+      const cryptoMod = await import("node:crypto");
+      const { S3CasDriver } = await import("../compute/cas/S3CasDriver");
+      const casDriver = new S3CasDriver();
+      const uploadedAudioCache = new Map<string, string>();
+      const resolveRemoteAudioUrl = async (src: string | undefined): Promise<string | undefined> => {
+        if (!src || src.startsWith("http://") || src.startsWith("https://")) return src;
+        if (uploadedAudioCache.has(src)) return uploadedAudioCache.get(src)!;
+        if (!fsSync.existsSync(src)) return src;
+        const buf = fsSync.readFileSync(src);
+        const sha = cryptoMod.createHash("sha256").update(buf).digest("hex");
+        const casUri = await casDriver.putFile(src, sha, ".wav", "audio/wav");
+        const { key } = casDriver.parseUri(casUri);
+        const presigned = casDriver.getPresignedUrl("GET", key, 3600);
+        uploadedAudioCache.set(src, presigned);
+        return presigned;
+      };
+      for (const scene of localRenderIntent.scenes) {
+        if (scene.audio_track?.audio_path) {
+          scene.audio_track.audio_path = (await resolveRemoteAudioUrl(scene.audio_track.audio_path)) || scene.audio_track.audio_path;
+        }
+        if (Array.isArray(scene.audio_tracks)) {
+          for (const t of scene.audio_tracks) {
+            if (t?.audio_path) {
+              t.audio_path = (await resolveRemoteAudioUrl(t.audio_path)) || t.audio_path;
+            }
+          }
+        }
+      }
+      if (Array.isArray(localRenderIntent.metadata?.audioTracks)) {
+        for (const t of localRenderIntent.metadata.audioTracks) {
+          if (t?.audio_path) {
+            t.audio_path = (await resolveRemoteAudioUrl(t.audio_path)) || t.audio_path;
+          }
+        }
+      }
+    }
+
     const v2Routing = resolveCanonicalV2Template(intent.compositionType);
     if (v2Routing?.backend === "html_chromium") {
       for (const scene of localRenderIntent.scenes) {

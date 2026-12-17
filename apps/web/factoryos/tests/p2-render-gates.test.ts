@@ -86,4 +86,80 @@ describe("P2 Unconditional Media Doctrine Gates (G1-G12)", () => {
       expect(result.failureReason).toMatch(tc.expectedError);
     }, 30000);
   }
+
+  it("G13_TEMPORAL_VISUAL_PROGRESSION rejects frozen 1-frame MP4 and passes multi-scene MP4", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const os = await import("node:os");
+    const fsSync = await import("node:fs");
+    const crypto = await import("node:crypto");
+    const frozenMp4 = path.join(os.tmpdir(), `g13_frozen_${Date.now()}.mp4`);
+    const movingMp4 = path.join(os.tmpdir(), `g13_moving_${Date.now()}.mp4`);
+    try {
+      execFileSync(
+        "ffmpeg",
+        [
+          "-y", "-v", "error",
+          "-f", "lavfi", "-i", "color=c=#112233:s=1080x1920:r=30:d=8",
+          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=8",
+          "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.84:level=false",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+          "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
+          "-t", "8", frozenMp4,
+        ],
+        { stdio: "pipe" },
+      );
+      execFileSync(
+        "ffmpeg",
+        [
+          "-y", "-v", "error",
+          "-f", "lavfi", "-i", "color=c=#112233:s=1080x1920:r=30:d=8",
+          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=8",
+          "-vf", "drawbox=x=300:y=600:w=480:h=720:color=white@0.9:t=fill:enable='between(t,2,4)',drawbox=x=300:y=600:w=480:h=720:color=blue@0.9:t=fill:enable='between(t,4,6)',drawbox=x=300:y=600:w=480:h=720:color=orange@0.9:t=fill:enable='between(t,6,8)'",
+          "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.84:level=false",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+          "-c:a", "aac", "-ar", "48000", "-ac", "2", "-movflags", "+faststart",
+          "-t", "8", movingMp4,
+        ],
+        { stdio: "pipe" },
+      );
+
+      const mkReq = (p: string) => {
+        const bytes = fsSync.readFileSync(p);
+        const sha = crypto.createHash("sha256").update(bytes).digest("hex");
+        return {
+          artifact: {
+            artifactId: "art_g13",
+            uri: p,
+            sha256: sha,
+            byteLength: bytes.byteLength,
+            mimeType: "video/mp4",
+            createdAt: new Date().toISOString(),
+          },
+          approvedRoots: [os.tmpdir()],
+          expected: {
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            videoCodec: "h264",
+            audioCodec: "aac",
+            requireAudio: true,
+            platform: "shortforge_symmetric" as const,
+          },
+        };
+      };
+
+      const frozenRes = await verifier.verify(mkReq(frozenMp4));
+      expect(frozenRes.status).toBe("FAIL");
+      expect(frozenRes.failureReason).toMatch(/G13 temporal visual progression failed/i);
+
+      const movingRes = await verifier.verify(mkReq(movingMp4));
+      expect(movingRes.failureReason).toBeUndefined();
+      expect(movingRes.status).toBe("PASS");
+      expect(movingRes.checks).toContain("G13_TEMPORAL_VISUAL_PROGRESSION");
+    } finally {
+      for (const f of [frozenMp4, movingMp4]) {
+        if (fsSync.existsSync(f)) fsSync.unlinkSync(f);
+      }
+    }
+  }, 30000);
 });

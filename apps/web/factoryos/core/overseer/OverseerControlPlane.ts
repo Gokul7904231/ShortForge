@@ -1147,6 +1147,46 @@ export class OverseerControlPlane {
           const scriptIR = canonical.script_ir;
           const scenes = Array.isArray(canonical.scenes) ? canonical.scenes : [];
 
+          const engineHintF02 = String(
+            scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
+          ).toLowerCase();
+
+          if (engineHintF02.includes("quiz")) {
+            let quizQuestions: any[] = Array.isArray(scope.quizData?.questions)
+              ? scope.quizData.questions
+              : [];
+            if (quizQuestions.length < 4) {
+              const { scriptAgent } = await import("../../../agents/script-agent");
+              const quizRes: any = await scriptAgent({
+                topic: effectiveTopic,
+                durationSeconds: Number(scope.targetDurationSeconds || 55),
+                contentType: "QUIZ_SHORTS",
+              });
+              quizQuestions = Array.isArray(quizRes?.questions) ? quizRes.questions : [];
+              scope.quizData = {
+                hook: quizRes?.hook || `Test your knowledge on ${effectiveTopic}!`,
+                title: quizRes?.title || effectiveTopic,
+                questions: quizQuestions,
+              };
+              sharedScope.quizData = scope.quizData;
+            }
+            const validQs = quizQuestions.filter(
+              (q) =>
+                q &&
+                typeof q.question === "string" &&
+                q.question.trim().length > 0 &&
+                Array.isArray(q.options) &&
+                q.options.length === 4,
+            );
+            if (validQs.length < 4) {
+              throw new Error(
+                `[Overseer Floor02] Quiz requires 4-6 structured questions with exactly 4 options each (got ${validQs.length}).`,
+              );
+            }
+            scope.quizData.questions = validQs.slice(0, 6);
+            sharedScope.quizData = scope.quizData;
+          }
+
           scope.f02Handoff = canonical;
           sharedScope.f02Handoff = canonical;
           scope.scriptIR = scriptIR;
@@ -1464,18 +1504,231 @@ export class OverseerControlPlane {
         });
 
         const voiceFabric = new VoiceFabric();
-        const scriptToNarrate = scope.script || sharedScope.script || "Narrative script narration";
-        // Production must never substitute or degrade narration; local runs may use
-        // another reachable engine so a stopped dev service does not kill the mission.
         const isProductionSynthesis = process.env.NODE_ENV === "production";
-        const synthRes = await voiceFabric.synthesize(scriptToNarrate, undefined, {
-          allowFallback: !isProductionSynthesis,
-          isProduction: isProductionSynthesis,
-        });
-        scope.voiceUrl = synthRes.localPath;
-        scope.voiceArtifact = synthRes;
-        sharedScope.voiceUrl = synthRes.localPath;
-        sharedScope.voiceArtifact = synthRes;
+        const engineHintF04 = String(
+          scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
+        ).toLowerCase();
+        const modeF04 = engineHintF04.includes("quiz")
+          ? "quiz"
+          : engineHintF04.includes("history")
+            ? "history"
+            : "facts";
+
+        const resolvedVisuals: Array<{ imageUrl: string; text?: string; imagePrompt?: string }> =
+          Array.isArray(scope.scenes) && scope.scenes.length > 0
+            ? scope.scenes.filter((s: any) => typeof s?.imageUrl === "string" && s.imageUrl.startsWith("https://"))
+            : [];
+        if (resolvedVisuals.length === 0) {
+          throw new Error("[Overseer Floor04] No resolved https:// scene images available from Floor 03.");
+        }
+
+        const cleanStr = (txt: string, maxLen: number): string => {
+          const t = String(txt || "").replace(/\s+/g, " ").trim();
+          return t.length <= maxLen ? t : t.slice(0, maxLen - 1).trimEnd() + "…";
+        };
+
+        type StructuredBeat = {
+          sceneId: string;
+          recipeId: string;
+          narration: string;
+          silent?: boolean;
+          durationSeconds: number;
+          imageUrl: string;
+          audioLocalPath?: string;
+          props: Record<string, any>;
+        };
+
+        const structuredBeats: StructuredBeat[] = [];
+
+        if (modeF04 === "quiz" && Array.isArray(scope.quizData?.questions) && scope.quizData.questions.length >= 4) {
+          const qs = scope.quizData.questions.slice(0, 6);
+          const totalQ = qs.length;
+          const hookText = cleanStr(
+            scope.quizData.hook || `Can you ace this ${scope.topic || "Science"} quiz?`,
+            120,
+          );
+          structuredBeats.push({
+            sceneId: "quiz_intro",
+            recipeId: "INTRO",
+            narration: hookText,
+            durationSeconds: 3.0,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: "SCIENCE QUIZ",
+              headline: cleanStr(scope.topic || "SCIENCE QUIZ", 56),
+              subheadline: hookText,
+            },
+          });
+
+          for (let qi = 0; qi < totalQ; qi++) {
+            const q = qs[qi];
+            const opts: string[] = q.options.map((o: any) => String(o || "").trim());
+            const cIdx =
+              typeof q.answerIndex === "number" && q.answerIndex >= 0 && q.answerIndex < 4
+                ? q.answerIndex
+                : typeof q.correct_index === "number" && q.correct_index >= 0 && q.correct_index < 4
+                  ? q.correct_index
+                  : 0;
+            const qImg = resolvedVisuals[(qi + 1) % resolvedVisuals.length].imageUrl;
+            const qText = cleanStr(q.question, 110);
+            const expText = cleanStr(q.explanation || `The correct answer is ${opts[cIdx]}.`, 140);
+            const sharedProps = {
+              category: q.topicName || "SCIENCE QUIZ",
+              question_index: qi + 1,
+              total_questions: totalQ,
+              question: qText,
+              options: opts,
+              correct_index: cIdx,
+              explanation: expText,
+            };
+
+            structuredBeats.push({
+              sceneId: `quiz_q${qi + 1}_card`,
+              recipeId: "QUESTION_CARD",
+              narration: `Question ${qi + 1}: ${qText} A: ${opts[0]}. B: ${opts[1]}. C: ${opts[2]}. D: ${opts[3]}.`,
+              durationSeconds: 6.0,
+              imageUrl: qImg,
+              props: { ...sharedProps, caption: "Select the correct answer..." },
+            });
+            structuredBeats.push({
+              sceneId: `quiz_q${qi + 1}_countdown`,
+              recipeId: "COUNTDOWN",
+              narration: "",
+              silent: true,
+              durationSeconds: 5.0,
+              imageUrl: qImg,
+              props: { ...sharedProps, caption: "Lock in your answer..." },
+            });
+            structuredBeats.push({
+              sceneId: `quiz_q${qi + 1}_reveal`,
+              recipeId: "ANSWER_REVEAL",
+              narration: `The answer is ${opts[cIdx]}. ${expText}`,
+              durationSeconds: 4.5,
+              imageUrl: qImg,
+              props: sharedProps,
+            });
+          }
+
+          structuredBeats.push({
+            sceneId: "quiz_outro",
+            recipeId: "OUTRO",
+            narration: `How many did you get right out of ${totalQ}? Comment your score and subscribe!`,
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: "QUIZ COMPLETE",
+              headline: "QUIZ COMPLETED",
+              subheadline: `How many did you get right out of ${totalQ}?`,
+              cta: "Comment your score & Subscribe!",
+            },
+          });
+        } else {
+          // Editorial V2 (Facts or History): INTRO + 4 distinct BEATs + OUTRO
+          const rawTexts = resolvedVisuals.map((v) => String(v.text || "").trim()).filter(Boolean);
+          const allSentences = rawTexts
+            .join(" ")
+            .split(/(?<=[.!?])\s+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length > 10);
+
+          const hookNarration = cleanStr(
+            allSentences[0] || `Discover the hidden story behind ${scope.topic || "this breakthrough"}.`,
+            140,
+          );
+          const beatTexts: string[] = [];
+          const bodyPool = allSentences.slice(1);
+          for (let bi = 0; bi < 4; bi++) {
+            const chunk = bodyPool[bi] || rawTexts[bi % Math.max(1, rawTexts.length)] || hookNarration;
+            beatTexts.push(cleanStr(chunk, 180));
+          }
+
+          structuredBeats.push({
+            sceneId: `${modeF04}_intro`,
+            recipeId: "INTRO",
+            narration: hookNarration,
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: modeF04 === "history" ? "HISTORY CHRONICLE" : "SCIENCE FACTS",
+              headline: cleanStr(scope.topic || "DISCOVER", 54),
+              subheadline: cleanStr(hookNarration, 110),
+            },
+          });
+
+          const f02Beats = Array.isArray(scope.f02Handoff?.beats) ? scope.f02Handoff.beats : [];
+          for (let bi = 0; bi < 4; bi++) {
+            const body = beatTexts[bi];
+            const yearMatch = body.match(/\b(1[0-9]{3}|20[0-2][0-9])\b/);
+            const numMatch = body.match(/\b(\d+(?:\.\d+)?%|\d+(?:,\d{3})+|\d+\s?(?:million|billion|years|km|hours|days))\b/i);
+            const rawHead =
+              f02Beats[bi]?.purpose ||
+              body.split(/[,.:;]/)[0] ||
+              `${scope.topic} — Part ${bi + 1}`;
+            const bImg = resolvedVisuals[(bi + 1) % resolvedVisuals.length].imageUrl;
+            structuredBeats.push({
+              sceneId: `${modeF04}_beat_${bi + 1}`,
+              recipeId: "BEAT",
+              narration: body,
+              durationSeconds: 6.0,
+              imageUrl: bImg,
+              props: {
+                beat_index: bi + 1,
+                total_beats: 4,
+                category: modeF04 === "history" ? "HISTORY" : "SCIENCE",
+                year: modeF04 === "history" ? (yearMatch ? yearMatch[1] : `CHAPTER ${bi + 1}`) : "",
+                era: modeF04 === "history" ? (cleanStr(scope.topic || "ARCHIVE", 28)) : "",
+                metric: modeF04 === "facts" ? (numMatch ? numMatch[1] : `FACT #${bi + 1}`) : "",
+                headline: cleanStr(rawHead, 58),
+                body,
+                source: modeF04 === "history" ? "NASA & Historical Archives" : "Peer-Reviewed Science Archive",
+              },
+            });
+          }
+
+          structuredBeats.push({
+            sceneId: `${modeF04}_outro`,
+            recipeId: "OUTRO",
+            narration:
+              modeF04 === "history"
+                ? "History remembers those who dared. Subscribe for more moments that shaped our world!"
+                : "Nature is full of surprises. Follow for more verified science facts every day!",
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: modeF04 === "history" ? "CHRONICLE COMPLETE" : "FACTS COMPLETE",
+              headline: modeF04 === "history" ? "HISTORY REMEMBERS" : "WANT MORE FACTS?",
+              subheadline: cleanStr(scope.topic || "", 80),
+              cta: "Subscribe for daily deep-dives!",
+            },
+          });
+        }
+
+        let firstSpoken: any = null;
+        for (const beat of structuredBeats) {
+          if (beat.silent) {
+            beat.durationSeconds = 5.0;
+            continue;
+          }
+          const synthRes = await voiceFabric.synthesize(beat.narration, undefined, {
+            allowFallback: !isProductionSynthesis,
+            isProduction: isProductionSynthesis,
+          });
+          beat.audioLocalPath = synthRes.localPath;
+          beat.durationSeconds = Math.max(1.5, synthRes.durationSeconds);
+          if (!firstSpoken) firstSpoken = synthRes;
+        }
+
+        if (!firstSpoken) {
+          throw new Error("[Overseer Floor04] No spoken narration audio was synthesized.");
+        }
+
+        scope.structuredBeats = structuredBeats;
+        sharedScope.structuredBeats = structuredBeats;
+        scope.voiceUrl = firstSpoken.localPath;
+        scope.voiceArtifact = firstSpoken;
+        sharedScope.voiceUrl = firstSpoken.localPath;
+        sharedScope.voiceArtifact = firstSpoken;
+        const synthRes = firstSpoken;
 
         const mediaPayload = {
           voice: scope.engineSnapshot?.effectiveConfig?.voice || "neutral",
@@ -1642,12 +1895,102 @@ export class OverseerControlPlane {
           }
         }
 
+        const structuredBeats = (scope.structuredBeats || sharedScope.structuredBeats || []) as Array<any>;
+        const totalStructuredDuration =
+          structuredBeats.length > 0
+            ? Number(structuredBeats.reduce((acc, b) => acc + Number(b.durationSeconds || 2), 0).toFixed(3))
+            : durationSeconds;
+
+        const v2TemplateForComp =
+          resolvedCompositionType === "QUIZ_SHORTS"
+            ? "quiz.universal.cinematic.v2"
+            : resolvedCompositionType === "HISTORY_SHORTS"
+              ? "history.editorial.v2"
+              : "facts.editorial.v2";
+
+        if (structuredBeats.length > 0) {
+          let cursorSec = 0;
+          const localIntentScenes = structuredBeats.map((b: any, idx: number) => {
+            const dur = Math.max(0.5, Number(b.durationSeconds || 2.0));
+            const startSec = cursorSec;
+            cursorSec += dur;
+            return {
+              scene_id: b.sceneId || `scene_${idx}`,
+              template_id: v2TemplateForComp,
+              narration_text: b.narration || "",
+              duration_seconds: dur,
+              silent: Boolean(b.silent),
+              captions: b.narration
+                ? [{ text: b.narration, start_seconds: 0, duration_seconds: dur, words: [], style: "POP" }]
+                : [],
+              audio_track: b.audioLocalPath
+                ? {
+                    track_id: `track_voice_${idx}`,
+                    audio_path: b.audioLocalPath,
+                    start_seconds: 0,
+                    duration_seconds: dur,
+                    volume: 1.0,
+                  }
+                : undefined,
+              audio_tracks: b.audioLocalPath
+                ? [
+                    {
+                      track_id: `track_voice_${idx}`,
+                      audio_path: b.audioLocalPath,
+                      start_seconds: 0,
+                      duration_seconds: dur,
+                      volume: 1.0,
+                      is_narration: true,
+                    },
+                  ]
+                : [],
+              background: { kind: "image" as const, value: b.imageUrl },
+              shots: [
+                {
+                  id: `shot_${idx}`,
+                  recipe_id: b.recipeId,
+                  start_seconds: startSec,
+                  duration_seconds: dur,
+                  props: { ...(b.props || {}), background_image: b.imageUrl },
+                  motion: {},
+                  assets: [],
+                },
+              ],
+            };
+          });
+
+          const nodePath = await import("node:path");
+          const builtLocalIntent: LocalRenderIntent = {
+            project_id: missionId || `mis_${targetJobId}`,
+            title: `ShortForge ${resolvedCompositionType}`,
+            output_path: nodePath.join(process.cwd(), "data", "renders", `${targetJobId}.mp4`),
+            scenes: localIntentScenes,
+            output: {
+              width: 1080,
+              height: 1920,
+              fps: 30,
+              video_codec: "h264",
+              audio_codec: "aac",
+            },
+            safe_area: { top: 160, bottom: 340, left: 48, right: 140 },
+            metadata: {
+              intentId: `intent_${targetJobId}`,
+              compositionType: resolvedCompositionType,
+              backend: "html_chromium",
+              template_id: v2TemplateForComp,
+              brand_logo_path: "assets/branding/shortforge-watermark.png",
+            },
+          };
+          scope.localRenderIntent = builtLocalIntent;
+          sharedScope.localRenderIntent = builtLocalIntent;
+        }
+
         const renderIntent: RenderIntent = {
           intentId: `intent_${randomUUID().substring(0, 8)}`,
           jobId: targetJobId,
           missionId: missionId || "direct",
           compositionType: resolvedCompositionType as any,
-          durationSeconds,
+          durationSeconds: totalStructuredDuration,
           fps: 30,
           resolution: { width: 1080, height: 1920 },
           tracks: {
@@ -1658,7 +2001,7 @@ export class OverseerControlPlane {
               src: scope.voiceUrl || `/api/voice/${targetJobId}.wav`,
               volume: 1.0,
               startSeconds: 0,
-              durationSeconds,
+              durationSeconds: totalStructuredDuration,
             }],
             captions: (scope.scenes || []).map((s: any, idx: number) => ({
               text: s.contactText || s.text || "",

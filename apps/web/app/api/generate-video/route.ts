@@ -397,7 +397,14 @@ export async function POST(req: Request) {
       style: parsed.data.style ?? "",
       script: parsed.data.script ?? "",
       scenes: parsed.data.scenes ?? [],
-      contentType: isQuizContent ? "QUIZ_SHORTS" : parsed.data.contentType || "MOTIVATIONAL",
+      contentEngine: engineId,
+      contentType: isQuizContent
+        ? "QUIZ_SHORTS"
+        : engineId === "history"
+          ? "HISTORY"
+          : engineId === "facts"
+            ? "FACTS"
+            : parsed.data.contentType || "MOTIVATIONAL",
       quizData: isQuizContent
         ? {
             hook: parsed.data.hook ?? "",

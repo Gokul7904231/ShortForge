@@ -196,6 +196,15 @@ def _build_editorial_states(
             "cta": props.get("cta") or "Subscribe for daily deep-dives!",
         }, dur)]
 
+    raw_source = str(props.get("source") or "").strip()
+    if (
+        not raw_source
+        or raw_source.startswith("/")
+        or raw_source.startswith("http")
+        or (len(raw_source) >= 2 and raw_source[1] == ":")
+    ):
+        raw_source = "Verified Historical Archive" if mode == "history" else "Verified Science Archive"
+
     return [({
         "mode": mode,
         "stateType": "BEAT",
@@ -208,7 +217,7 @@ def _build_editorial_states(
         "metric": props.get("metric") or "",
         "headline": props.get("headline") or props.get("title") or "",
         "body": props.get("body") or props.get("caption") or scene.narration_text or "",
-        "source": props.get("source") or "Verified Archive",
+        "source": raw_source,
     }, dur)]
 
 

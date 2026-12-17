@@ -674,58 +674,36 @@ def resolve_render_intent(manifest: Dict[str, Any], output_path: Path, workspace
     for s_idx, scene in enumerate(scenes):
         scene_dur = float(scene.get("duration_seconds") or 3.0)
 
-        # 1. Audio track URL check or local tone synthesis
+        # 1. Audio track URL resolution (fail closed — never synthesize 220Hz/440Hz tones)
+        shot_recipe = ""
+        if isinstance(scene.get("shots"), list) and scene["shots"]:
+            shot_recipe = str(scene["shots"][0].get("recipe_id") or "").upper()
+        is_silent_beat = shot_recipe == "COUNTDOWN" or bool(scene.get("silent"))
+
+        def _resolve_audio_ref(audio_url: Any, label: str) -> str:
+            if not audio_url:
+                raise ValueError(f"Scene {s_idx} ({label}) missing required audio_path.")
+            url_str = str(audio_url)
+            if url_str.startswith("http://") or url_str.startswith("https://"):
+                parsed_name = Path(urllib.parse.urlparse(url_str).path).name or f"audio_{s_idx}.wav"
+                local_audio = workspace / f"audio_scene_{s_idx}_{label}_{parsed_name}"
+                download_asset_safe(url_str, local_audio)
+                return str(local_audio)
+            if os.path.exists(url_str):
+                return url_str
+            raise ValueError(f"Scene {s_idx} ({label}) audio_path is not reachable: {url_str}")
+
         tracks = scene.get("audio_tracks")
         if isinstance(tracks, list) and len(tracks) > 0:
             for t_idx, track in enumerate(tracks):
                 audio_url = track.get("audio_path")
-                freq = track.get("frequency")
-                if audio_url and (str(audio_url).startswith("http://") or str(audio_url).startswith("https://")):
-                    local_audio = workspace / f"audio_scene_{s_idx}_{t_idx}_{Path(audio_url).name}"
-                    download_asset_safe(audio_url, local_audio)
-                    track["audio_path"] = str(local_audio)
-                elif freq or not audio_url or not os.path.exists(str(audio_url)):
-                    freq_val = int(freq or (220 + s_idx * 110 + t_idx * 55))
-                    tone_path = workspace / f"tone_scene_{s_idx}_{t_idx}_{freq_val}hz.wav"
-                    if not tone_path.exists():
-                        subprocess.run([
-                            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                            "-f", "lavfi", "-i", f"sine=frequency={freq_val}:duration={scene_dur}",
-                            "-c:a", "pcm_s16le", str(tone_path)
-                        ], check=True)
-                    track["audio_path"] = str(tone_path)
+                if not audio_url and is_silent_beat:
+                    continue
+                track["audio_path"] = _resolve_audio_ref(audio_url, f"t{t_idx}")
         elif scene.get("audio_track") and isinstance(scene["audio_track"], dict):
             audio_url = scene["audio_track"].get("audio_path")
-            freq = scene["audio_track"].get("frequency")
-            if audio_url and (str(audio_url).startswith("http://") or str(audio_url).startswith("https://")):
-                local_audio = workspace / f"audio_scene_{s_idx}_{Path(audio_url).name}"
-                download_asset_safe(audio_url, local_audio)
-                scene["audio_track"]["audio_path"] = str(local_audio)
-            elif freq or not audio_url or not os.path.exists(str(audio_url)):
-                freq_val = int(freq or (330 + s_idx * 110))
-                tone_path = workspace / f"tone_scene_{s_idx}_{freq_val}hz.wav"
-                if not tone_path.exists():
-                    subprocess.run([
-                        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                        "-f", "lavfi", "-i", f"sine=frequency={freq_val}:duration={scene_dur}",
-                        "-c:a", "pcm_s16le", str(tone_path)
-                    ], check=True)
-                scene["audio_track"]["audio_path"] = str(tone_path)
-        else:
-            # Generate authentic audio waveform for scene so audio stream is present and unique
-            tone_path = workspace / f"tone_scene_{s_idx}_440hz.wav"
-            if not tone_path.exists():
-                subprocess.run([
-                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", f"sine=frequency={440 + s_idx * 110}:duration={scene_dur}",
-                    "-c:a", "pcm_s16le", str(tone_path)
-                ], check=True)
-            scene["audio_track"] = {
-                "track_id": f"audio_scene_{s_idx}",
-                "audio_path": str(tone_path),
-                "volume": 0.8,
-                "is_narration": True,
-            }
+            if audio_url or not is_silent_beat:
+                scene["audio_track"]["audio_path"] = _resolve_audio_ref(audio_url, "main")
 
         # 2. Visual assets / background photographs / shots
         bg = scene.get("background")

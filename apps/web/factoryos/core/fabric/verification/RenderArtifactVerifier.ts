@@ -340,6 +340,12 @@ export class RenderArtifactVerifier {
       );
       checks.push("G12_SAFE_AREA");
 
+      // G13: temporal visual progression (fail closed on frozen single-frame renders)
+      if (videoDuration >= 6.0) {
+        await this.verifyTemporalVisualProgression(artifactPath, videoDuration);
+        checks.push("G13_TEMPORAL_VISUAL_PROGRESSION");
+      }
+
       checks.push("FFPROBE_STREAM_METRIC");
 
       // Full decode smoke (zero stderr)
@@ -578,6 +584,74 @@ export class RenderArtifactVerifier {
           }
         }
       }
+    }
+  }
+
+  private async verifyTemporalVisualProgression(
+    filePath: string,
+    durationSeconds: number,
+  ): Promise<void> {
+    const sampleFractions = [0.1, 0.35, 0.6, 0.85];
+    const frames: Buffer[] = [];
+    const w = 160;
+    const h = 284;
+    const expectedLen = w * h * 3;
+
+    for (const frac of sampleFractions) {
+      const t = Math.max(0.1, Math.min(durationSeconds - 0.1, durationSeconds * frac));
+      const { stdout } = await execFileAsync(
+        "ffmpeg",
+        [
+          "-v",
+          "error",
+          "-ss",
+          t.toFixed(3),
+          "-i",
+          filePath,
+          "-frames:v",
+          "1",
+          "-vf",
+          `scale=${w}:${h}`,
+          "-f",
+          "rawvideo",
+          "-pix_fmt",
+          "rgb24",
+          "-",
+        ],
+        { encoding: "buffer", maxBuffer: expectedLen + 1024, timeout: 15_000 }
+      );
+      if (Buffer.isBuffer(stdout) && stdout.length >= expectedLen) {
+        frames.push(stdout.subarray(0, expectedLen));
+      }
+    }
+
+    if (frames.length < 4) {
+      throw new Error(
+        `G13 temporal visual progression failed: extracted only ${frames.length}/4 sample frames.`
+      );
+    }
+
+    let identicalPairs = 0;
+    for (let i = 0; i < frames.length - 1; i++) {
+      const a = frames[i];
+      const b = frames[i + 1];
+      let sumAbs = 0;
+      for (let p = 0; p < expectedLen; p += 3) {
+        sumAbs +=
+          Math.abs(a[p] - b[p]) +
+          Math.abs(a[p + 1] - b[p + 1]) +
+          Math.abs(a[p + 2] - b[p + 2]);
+      }
+      const meanAbsDiff = sumAbs / expectedLen;
+      if (meanAbsDiff < 1.5) {
+        identicalPairs++;
+      }
+    }
+
+    if (identicalPairs >= 2) {
+      throw new Error(
+        `G13 temporal visual progression failed: frozen single-frame video (${identicalPairs}/3 consecutive frame pairs identical).`
+      );
     }
   }
 
