@@ -484,7 +484,7 @@ export class RenderArtifactVerifier {
         "null",
         "-",
       ],
-      { maxBuffer: 2 * 1024 * 1024, timeout: 30_000 }
+      { maxBuffer: 2 * 1024 * 1024, timeout: 60_000 }
     );
 
     const start = stderr.lastIndexOf("{");
@@ -669,7 +669,7 @@ export class RenderArtifactVerifier {
     const { stderr } = await execFileAsync(
       "ffmpeg",
       ["-v", "error", "-i", filePath, "-f", "null", "-"],
-      { maxBuffer: 1 * 1024 * 1024, timeout: 30_000 }
+      { maxBuffer: 1 * 1024 * 1024, timeout: 60_000 }
     );
     if (stderr && stderr.trim().length > 0) {
       throw new Error(`Full decode smoke produced stderr: ${stderr.trim().slice(0, 300)}`);
@@ -680,7 +680,7 @@ export class RenderArtifactVerifier {
     const { stderr } = await execFileAsync(
       "ffmpeg",
       ["-i", filePath, "-af", "silencedetect=noise=-45dB:d=0.65", "-f", "null", "-"],
-      { maxBuffer: 2 * 1024 * 1024, timeout: 30_000 }
+      { maxBuffer: 2 * 1024 * 1024, timeout: 60_000 }
     );
     const silenceDurations: number[] = [];
     const regex = /silence_duration:\s*([0-9.]+)/g;

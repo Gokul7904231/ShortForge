@@ -380,24 +380,21 @@ export async function POST(request: NextRequest) {
         stderrSnippet,
       });
 
-      if (db && s3F07Receipt) {
+      if (s3F07Receipt) {
         try {
-          await db.collection("videos").doc(jobId).set(
-            {
-              status: "completed",
-              videoUrl: `/api/media/video/${jobId}`,
-              downloadUrl: `/api/media/video/${jobId}`,
-              localVideoPath: casUri,
-              casUri,
-              sha256: sha256Proof,
-              artifactSha256: sha256Proof,
-              workerId,
-              attemptId: attemptId ?? null,
-              f07Receipt: s3F07Receipt,
-              updatedAt: new Date(),
-            },
-            { merge: true },
-          );
+          const { saveJobManifest } = await import("@/lib/jobs-history");
+          await saveJobManifest(jobId, {
+            status: "completed",
+            videoUrl: `/api/media/video/${jobId}`,
+            downloadUrl: `/api/media/video/${jobId}`,
+            localVideoPath: casUri,
+            casUri,
+            sha256: sha256Proof,
+            artifactSha256: sha256Proof,
+            workerId,
+            attemptId: attemptId ?? null,
+            f07Receipt: s3F07Receipt,
+          } as any);
         } catch {}
       }
 
@@ -615,24 +612,21 @@ export async function POST(request: NextRequest) {
       stderrSnippet,
     });
 
-    if (db && f07Receipt) {
+    if (f07Receipt) {
       try {
-        await db.collection("videos").doc(jobId).set(
-          {
-            status: "completed",
-            videoUrl: `/api/media/video/${jobId}`,
-            downloadUrl: `/api/media/video/${jobId}`,
-            localVideoPath: casUri,
-            casUri,
-            sha256: sha256Proof,
-            artifactSha256: sha256Proof,
-            workerId,
-            attemptId: attemptId ?? null,
-            f07Receipt,
-            updatedAt: new Date(),
-          },
-          { merge: true },
-        );
+        const { saveJobManifest } = await import("@/lib/jobs-history");
+        await saveJobManifest(jobId, {
+          status: "completed",
+          videoUrl: `/api/media/video/${jobId}`,
+          downloadUrl: `/api/media/video/${jobId}`,
+          localVideoPath: casUri,
+          casUri,
+          sha256: sha256Proof,
+          artifactSha256: sha256Proof,
+          workerId,
+          attemptId: attemptId ?? null,
+          f07Receipt,
+        } as any);
       } catch {}
     }
 
