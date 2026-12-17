@@ -89,7 +89,7 @@ MAX_BACKOFF_SECONDS = float(os.environ.get("MAX_BACKOFF_SECONDS", "15.0"))
 HEARTBEAT_TIMEOUT_SECONDS = float(os.environ.get("HEARTBEAT_TIMEOUT_SECONDS", "5.0"))
 CLAIM_TIMEOUT_SECONDS = float(os.environ.get("CLAIM_TIMEOUT_SECONDS", "10.0"))
 PROGRESS_TIMEOUT_SECONDS = float(os.environ.get("PROGRESS_TIMEOUT_SECONDS", "10.0"))
-CALLBACK_TIMEOUT_SECONDS = float(os.environ.get("CALLBACK_TIMEOUT_SECONDS", "15.0"))
+CALLBACK_TIMEOUT_SECONDS = float(os.environ.get("CALLBACK_TIMEOUT_SECONDS", "60.0"))
 
 # Storage resolution: Prefer /data/shortforge/workspace, fallback to /tmp/instabox_workspace
 configured_workspace = os.environ.get("WORKSPACE_BASE")

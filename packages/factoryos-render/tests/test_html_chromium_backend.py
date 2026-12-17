@@ -101,7 +101,11 @@ def _check_layout_invariants(page, mode: str) -> None:
         const correctRows = Array.from(document.querySelectorAll('.option-row.correct')).map(el => Number(el.dataset.optionIndex));
         const logo = document.getElementById('brand-logo');
         const logoRect = logo ? logo.getBoundingClientRect() : null;
-        const logoOk = Boolean(logo && logo.complete && logo.naturalWidth > 0 && logoRect && logoRect.right <= 1080 && logoRect.top >= 0);
+        const logoOk = Boolean(
+            logo && logo.complete && logo.naturalWidth > 0 && logoRect &&
+            logoRect.left >= 950 && logoRect.right <= 1032 &&
+            logoRect.top >= 1790 && logoRect.bottom <= 1864
+        );
         const placeholderPlay = document.querySelector('#brand-watermark svg polygon');
         let logoOverlaps = false;
         if (logoRect) {
@@ -281,8 +285,8 @@ def test_editorial_v2_renders_facts_and_history_within_safe_bounds(tmp_path, mod
                     const lr = logo ? logo.getBoundingClientRect() : null;
                     const logoOk = Boolean(
                         logo && logo.complete && logo.naturalWidth > 0 && lr &&
-                        lr.left >= safe.left - 1 && lr.right <= safe.right + 1 &&
-                        lr.top >= safe.top - 1 && lr.bottom <= safe.bottom + 1
+                        lr.left >= 950 && lr.right <= 1032 &&
+                        lr.top >= 1790 && lr.bottom <= 1864
                     );
                     let logoOverlaps = false;
                     if (lr) {

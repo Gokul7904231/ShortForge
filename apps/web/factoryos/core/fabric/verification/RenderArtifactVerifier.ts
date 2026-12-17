@@ -552,6 +552,8 @@ export class RenderArtifactVerifier {
 
         for (let x = 1; x < DOCTRINE_WIDTH; x += 1) {
           if (isPixelInsideSafeRect(x, y, safeRect)) continue;
+          // Exempt ONLY the owner-authorized bottom-right brand watermark box
+          if (x >= 944 && x <= 1040 && y >= 1784 && y <= 1872) continue;
           const idx = rowOffset + x * 3;
           const leftIdx = idx - 3;
           const upIdx = prevRowOffset + x * 3;
