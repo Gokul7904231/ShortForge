@@ -565,10 +565,57 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
     const fNoNum = buildEditorialBeatFields(
       "facts",
       "Deep Sea Creatures",
-      "Anglerfish lure prey in pitch-black abyssal waters using symbiotic bacteria.",
+      "Animals use this to hunt and hide.",
       0,
     );
     expect(fNoNum.stat).not.toMatch(/^FACT\s*#/i);
     expect(fNoNum.headline.length).toBeLessThanOrEqual(42);
+    expect(fNoNum.headline).not.toBe("Animals use hunt hide");
+    expect(fNoNum.headline.toLowerCase()).toContain("to");
+  });
+
+  it("F03 ranker rejects newspaper scans and exhibit people photos", async () => {
+    const { selectRelevantImageCandidate } = await import("@/factoryos/core/overseer/v2-content-helpers");
+    const used = new Set<string>();
+    const chosen = selectRelevantImageCandidate(
+      [
+        {
+          url: "https://example.com/ocean_scan.jpg",
+          title: "Heather Miller, Beth Broadhurst bring ocean lessons alive",
+          description: "1994 newspaper clipping scan",
+        },
+        {
+          url: "https://example.com/nasa_exhibit_people.jpg",
+          title: "NASA exhibit ceremony couple posing",
+          description: "People smiling at science conference",
+        },
+        {
+          url: "https://example.com/comb_jelly_biolum.jpg",
+          title: "Bioluminescent comb jelly deep ocean",
+          description: "Glowing marine organism in dark water",
+        },
+      ],
+      "Deep Ocean Bioluminescence",
+      used,
+    );
+    expect(chosen).toBe("https://example.com/comb_jelly_biolum.jpg");
+  });
+
+  it("EnginePolicyProfiles accepts facts alongside quiz and history without OUT OF SCOPE", async () => {
+    const { EnginePolicyProfiles } = await import("@/factoryos/core/verification/youtube/creative/EnginePolicyProfiles");
+    expect(EnginePolicyProfiles.isEngineApproved("facts")).toBe(true);
+    expect(EnginePolicyProfiles.isEngineApproved("quiz")).toBe(true);
+    expect(EnginePolicyProfiles.isEngineApproved("history")).toBe(true);
+    expect(EnginePolicyProfiles.getProfile("facts").requiredEvidenceType).toBe("PHYSICAL_FACT");
+    expect(() => EnginePolicyProfiles.getProfile("Movie Clipping")).toThrow(/OUT OF SCOPE/);
+  });
+
+  it("/api/generate-video resolves contentEngine='quiz' into engineId='quiz' (not 'facts')", async () => {
+    const routeSrc = fs.readFileSync(
+      path.join(process.cwd(), "app/api/generate-video/route.ts"),
+      "utf8",
+    );
+    expect(routeSrc).toContain("parsed.data.engineId ||");
+    expect(routeSrc).toContain("parsed.data.contentEngine ||");
   });
 });

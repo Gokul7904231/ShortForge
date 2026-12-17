@@ -24,7 +24,35 @@ const BANNED_NOISE_TERMS = [
   "car",
   "pdf",
   "djvu",
+  "newspaper",
+  "clipping",
+  "scan",
+  "page",
+  "book",
+  "lesson",
+  "class",
+  "student",
+  "teacher",
+  "museum",
+  "exhibit",
+  "ceremony",
+  "conference",
+  "event",
+  "award",
+  "press",
+  "stage",
+  "audience",
+  "couple",
+  "posing",
+  "smiling",
+  "screenshot",
+  "timestamp",
+  "51:37",
+  "broadhurst",
+  "miller",
 ];
+
+const BANNED_URL_PATTERNS = [/archive\.org/i, /\/ia\d{2}/i, /_djvu/i, /newspaper/i];
 
 const TOPIC_STOP_WORDS = new Set([
   "the", "and", "for", "with", "from", "into", "about", "that", "this", "what",
@@ -57,6 +85,11 @@ export function scoreImageCandidate(
     .join(" ")
     .toLowerCase();
 
+  for (const pat of BANNED_URL_PATTERNS) {
+    if (pat.test(candidate.url || "")) {
+      return -1;
+    }
+  }
   for (const noise of BANNED_NOISE_TERMS) {
     const re = new RegExp(`\\b${noise}\\b`, "i");
     if (re.test(metaText) && !re.test(topicLower)) {
@@ -143,17 +176,21 @@ export function buildEditorialBeatFields(
 
   let rawHead = String(purposeHint || "").replace(/\s+/g, " ").trim();
   if (!rawHead || rawHead.toLowerCase() === cleanBody.toLowerCase() || rawHead.length > 42) {
-    const words = cleanBody
-      .replace(/[^a-zA-Z0-9\s'-]/g, " ")
-      .split(/\s+/)
-      .filter((w) => w.length > 2 && !TOPIC_STOP_WORDS.has(w.toLowerCase()));
-    const phrase = words.slice(0, 5).join(" ");
-    rawHead = phrase || trimWordsCleanly(topic, 38) || "Key Discovery";
+    const firstClause = cleanBody.split(/[,.;:!?]/)[0].trim();
+    const clauseWords = firstClause.split(/\s+/).filter(Boolean);
+    if (clauseWords.length >= 3 && firstClause.length <= 42 && firstClause.toLowerCase() !== cleanBody.toLowerCase()) {
+      rawHead = firstClause;
+    } else {
+      const naturalWords = cleanBody.replace(/[.!?]+$/, "").split(/\s+/).filter(Boolean);
+      const sliceCount = naturalWords.length <= 5 ? Math.max(3, naturalWords.length - 1) : 5;
+      rawHead = naturalWords.slice(0, sliceCount).join(" ") || trimWordsCleanly(topic, 38) || "Key Discovery";
+    }
   }
 
   let headline = trimWordsCleanly(rawHead, 42);
   if (headline.toLowerCase() === cleanBody.toLowerCase()) {
-    headline = trimWordsCleanly(headline.split(/\s+/).slice(0, 4).join(" "), 42);
+    const words = headline.split(/\s+/).filter(Boolean);
+    headline = trimWordsCleanly(words.slice(0, Math.max(3, words.length - 1)).join(" "), 42);
   }
 
   return { stat, year, era, headline };

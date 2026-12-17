@@ -274,6 +274,7 @@ export async function POST(req: Request) {
     const PUBLIC_V1_ENGINES = new Set(["quiz", "facts", "history"]);
     const engineId =
       parsed.data.engineId ||
+      parsed.data.contentEngine ||
       (parsed.data.contentType === "QUIZ_SHORTS" ? "quiz" : "facts");
     const normalizedEngineId = engineId.trim().toLowerCase();
     const experimentalEnabled = process.env.SHORTFORGE_ENABLE_EXPERIMENTAL_ENGINES === "true";

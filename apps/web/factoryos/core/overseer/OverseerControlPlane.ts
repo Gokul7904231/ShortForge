@@ -1569,7 +1569,12 @@ export class OverseerControlPlane {
 
         const structuredBeats: StructuredBeat[] = [];
 
-        if (modeF04 === "quiz" && Array.isArray(scope.quizData?.questions) && scope.quizData.questions.length >= 4) {
+        if (modeF04 === "quiz") {
+          if (!Array.isArray(scope.quizData?.questions) || scope.quizData.questions.length < 4) {
+            throw new Error(
+              `[Overseer Floor04] Quiz requires >= 4 structured questions; refusing to downgrade to editorial_v2.html (got ${Array.isArray(scope.quizData?.questions) ? scope.quizData.questions.length : 0}).`,
+            );
+          }
           const qs = scope.quizData.questions.slice(0, 6);
           const totalQ = qs.length;
           const hookText = cleanStr(
