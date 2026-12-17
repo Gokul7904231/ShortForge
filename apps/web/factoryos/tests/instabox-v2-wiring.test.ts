@@ -194,7 +194,7 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
         failureReason: "G12 safe-area violation at t=0.20s",
       });
 
-      const failJob = makeJob(`job-f07-fail-${Date.now()}`);
+      const failJob = makeJob("job-f07-fail-v2-1");
       registry.dispatchJobToNode("box2", failJob).catch(() => {});
       const failClaim = registry.claimJob("instabox-box2");
       expect(failClaim.claimed).toBe(true);
@@ -236,7 +236,7 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
         checks: ["G1_GEOMETRY", "G6_LOUDNESS", "G7_TRUE_PEAK", "G12_SAFE_AREA"],
       });
 
-      const passJob = makeJob(`job-f07-pass-${Date.now()}`);
+      const passJob = makeJob("job-f07-pass-v2-1");
       registry.dispatchJobToNode("box2", passJob).catch(() => {});
       const passClaim = registry.claimJob("instabox-box2");
       expect(passClaim.claimed).toBe(true);

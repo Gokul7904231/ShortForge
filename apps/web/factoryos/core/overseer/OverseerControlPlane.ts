@@ -1340,7 +1340,7 @@ export class OverseerControlPlane {
         };
 
         const searchWikimedia = async (q: string): Promise<string[]> => {
-          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=10&prop=imageinfo&iiprop=url`;
+          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=10&prop=imageinfo&iiprop=url&iiurlwidth=1280`;
           const res = await fetch(url, {
             headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
             signal: AbortSignal.timeout(8000),
@@ -1349,7 +1349,7 @@ export class OverseerControlPlane {
           const data: any = await res.json();
           const pages = data?.query?.pages || {};
           return Object.values(pages)
-            .map((p: any) => p?.imageinfo?.[0]?.url)
+            .map((p: any) => p?.imageinfo?.[0]?.thumburl || p?.imageinfo?.[0]?.url)
             .filter(isValidHttpsImage);
         };
 
@@ -1373,7 +1373,7 @@ export class OverseerControlPlane {
           const queryCandidates = Array.from(new Set([kwQuery, topicKw, "planet earth space"].filter(Boolean)));
           let chosenUrl: string | undefined;
           for (const q of queryCandidates) {
-            for (const searchFn of [searchWikimedia, searchOpenverse]) {
+            for (const searchFn of [searchOpenverse, searchWikimedia]) {
               const urls = await searchFn(q).catch(() => []);
               const match = urls.find((u) => !usedUrls.has(u)) || urls[0];
               if (match) {
@@ -1620,7 +1620,7 @@ export class OverseerControlPlane {
             .filter((w) => w.length > 2)
             .slice(0, 3)
             .join(" ") || "solar system";
-          const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(topicWords)}&gsrlimit=6&prop=imageinfo&iiprop=url`;
+          const wikiUrl = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(topicWords)}&gsrlimit=6&prop=imageinfo&iiprop=url&iiurlwidth=1280`;
           const res = await fetch(wikiUrl, {
             headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
             signal: AbortSignal.timeout(8000),
@@ -1628,7 +1628,7 @@ export class OverseerControlPlane {
           const data: any = res && res.ok ? await res.json().catch(() => null) : null;
           const pages = data?.query?.pages || {};
           const urls = Object.values(pages)
-            .map((p: any) => p?.imageinfo?.[0]?.url)
+            .map((p: any) => p?.imageinfo?.[0]?.thumburl || p?.imageinfo?.[0]?.url)
             .filter((u: unknown): u is string => typeof u === "string" && u.startsWith("https://") && /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u));
           if (urls.length > 0) {
             visualAssetsList = [{
