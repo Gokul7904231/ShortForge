@@ -47,7 +47,10 @@ export default function BasicUserDashboard({ userRole, userEmail }: BasicUserDas
   useEffect(() => {
     fetchState();
     fetchQuota();
-  }, [fetchState]);
+    if (!isViewer) {
+      void fetch("/api/instabox/prewarm", { method: "POST" }).catch(() => {});
+    }
+  }, [fetchState, isViewer]);
 
   const activeJobs = jobs.filter((j) => (j.status as string) === "running" || (j.status as string) === "processing" || (j.status as string) === "queued");
   const completedJobs = jobs.filter((j) => (j.status as string) === "completed" || (j.status as string) === "rendered");

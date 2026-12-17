@@ -480,6 +480,45 @@ export class InstaBoxFleetRegistry {
     );
   }
 
+  private readonly lastWakeAttemptAt = new Map<string, number>();
+
+  /**
+   * Wake up to `neededCount` sleeping worker nodes (excluding box1 and box9)
+   * with a per-node cooldown so sleeping nodes are never spammed.
+   */
+  public async wakeSleepingWorkers(neededCount: number): Promise<string[]> {
+    const count = Math.max(0, Math.floor(neededCount));
+    if (count === 0) return [];
+
+    const { isBlockedInstaBoxNode, resolveMachineId, wakeMachine } = await import(
+      "@/lib/instabox/wake-client"
+    );
+    const now = Date.now();
+    const cooldownMs = 60_000;
+    const woken: string[] = [];
+
+    for (const nodeId of INSTABOX_WORKER_NODE_IDS) {
+      if (woken.length >= count) break;
+      if ((nodeId as string) === "box1" || isBlockedInstaBoxNode(nodeId)) continue;
+      if (this.isNodeAvailable(nodeId)) continue;
+
+      const lastWake = this.lastWakeAttemptAt.get(nodeId) ?? 0;
+      if (now - lastWake < cooldownMs) continue;
+
+      const machineId = resolveMachineId(nodeId);
+      if (!machineId || machineId === nodeId) {
+        // No machine mapping configured yet for this node; skip cleanly
+        continue;
+      }
+
+      this.lastWakeAttemptAt.set(nodeId, now);
+      woken.push(nodeId);
+      void wakeMachine(machineId, undefined, { nodeId, timeoutMs: 5000 }).catch(() => {});
+    }
+
+    return woken;
+  }
+
   public async dispatchJobToNode(
     nodeId: InstaBoxWorkerNodeId,
     job: ComputeJob,
