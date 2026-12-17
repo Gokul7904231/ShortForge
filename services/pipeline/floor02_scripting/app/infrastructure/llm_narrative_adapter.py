@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import time
 import urllib.error
@@ -26,8 +27,8 @@ logger = structlog.get_logger(__name__)
 # A burst of concurrent floor calls can hit the provider's per-minute limit even
 # when the key is healthy. Retry only rate limits and transient transport
 # failures, with a bounded budget so the DAG never hangs on a provider.
-LLM_MAX_ATTEMPTS = int(os.getenv("FLOOR02_LLM_MAX_ATTEMPTS", "3"))
-LLM_BACKOFF_SECONDS = (2.0, 4.0)
+LLM_MAX_ATTEMPTS = int(os.getenv("FLOOR02_LLM_MAX_ATTEMPTS", "4"))
+LLM_BACKOFF_SECONDS = (2.0, 5.0, 10.0)
 # Gemini's free tier counts requests per minute and reports the reset window, so
 # a burst that saturates the minute needs a wait that crosses it (up to 60 s).
 LLM_MAX_TOTAL_WAIT_SECONDS = float(os.getenv("FLOOR02_LLM_MAX_TOTAL_WAIT_SECONDS", "60"))
@@ -118,10 +119,11 @@ class LLMNarrativeAdapter:
                         f"PROVIDER_RATE_LIMITED after {attempt} attempts (HTTP {exc.code})"
                     ) from exc
                 retry_after = _retry_after_seconds(exc)
+                base_wait = LLM_BACKOFF_SECONDS[min(attempt - 1, len(LLM_BACKOFF_SECONDS) - 1)]
                 wait = (
                     retry_after
                     if retry_after is not None
-                    else LLM_BACKOFF_SECONDS[min(attempt - 1, len(LLM_BACKOFF_SECONDS) - 1)]
+                    else round(base_wait + random.uniform(0.1, 0.9), 2)
                 )
                 if waited + wait > LLM_MAX_TOTAL_WAIT_SECONDS:
                     raise ProviderRateLimited(
@@ -138,7 +140,8 @@ class LLMNarrativeAdapter:
                     raise ProviderRateLimited(
                         f"PROVIDER_RATE_LIMITED: provider unreachable after {attempt} attempts ({exc})"
                     ) from exc
-                wait = LLM_BACKOFF_SECONDS[min(attempt - 1, len(LLM_BACKOFF_SECONDS) - 1)]
+                base_wait = LLM_BACKOFF_SECONDS[min(attempt - 1, len(LLM_BACKOFF_SECONDS) - 1)]
+                wait = round(base_wait + random.uniform(0.1, 0.9), 2)
                 if waited + wait > LLM_MAX_TOTAL_WAIT_SECONDS:
                     raise ProviderRateLimited(
                         f"PROVIDER_RATE_LIMITED: retry wait exceeds the "
