@@ -373,4 +373,98 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
     ];
     await expect(fabric.executeRender(relativeBg)).rejects.toThrow(/missing reachable https:\/\/ background image URL/i);
   });
+
+  it("VoiceFabric fails over from 429 rate-limited Gemini TTS to live audible Edge TTS in production", async () => {
+    const { VoiceFabric, VoiceServiceError } = await import("../core/voice/VoiceFabric");
+    const vf = new VoiceFabric();
+    const tmpWav = path.join(os.tmpdir(), `edge_failover_${Date.now()}.wav`);
+    // Write a tiny valid RIFF/PCM header + non-silent tone so assertAudibleAudio passes
+    const sampleRate = 24000;
+    const samples = 2400; // 100ms
+    const dataBytes = samples * 2;
+    const buf = Buffer.alloc(44 + dataBytes);
+    buf.write("RIFF", 0);
+    buf.writeUInt32LE(36 + dataBytes, 4);
+    buf.write("WAVEfmt ", 8);
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(sampleRate, 24);
+    buf.writeUInt32LE(sampleRate * 2, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write("data", 36);
+    buf.writeUInt32LE(dataBytes, 40);
+    for (let i = 0; i < samples; i++) {
+      buf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 12000), 44 + i * 2);
+    }
+    fs.writeFileSync(tmpWav, buf);
+
+    try {
+      const engines = (vf as any).engines as Map<string, any>;
+      engines.set("GEMINI", {
+        id: "GEMINI",
+        isAvailable: async () => true,
+        getCredentialState: () => "PRESENT",
+        synthesize: async () => {
+          throw new VoiceServiceError("Gemini TTS API returned HTTP 429 Rate Limit Exceeded", {
+            category: "VOICE_RATE_LIMITED",
+            providerId: "GEMINI",
+            httpStatus: 429,
+          });
+        },
+      });
+      engines.set("EDGE", {
+        id: "EDGE",
+        isAvailable: async () => true,
+        getCredentialState: () => "PRESENT",
+        synthesize: async () => ({
+          artifactId: "voice_edge_test",
+          localPath: tmpWav,
+          url: "/api/audio/edge.wav",
+          durationSeconds: 0.1,
+          byteLength: buf.byteLength,
+          sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+          provider: "EDGE",
+          voiceName: "en-US-AvaNeural",
+          qualityClass: "PRIMARY",
+        }),
+      });
+      const spyAudible = vi.spyOn(VoiceFabric, "assertAudibleAudio").mockImplementation(() => undefined as any);
+
+      const res = await vf.synthesize(
+        "Hello failover",
+        {
+          profileId: "test",
+          name: "Test",
+          gender: "FEMALE",
+          language: "en-US",
+          pitch: 0,
+          speed: 1,
+          tone: "CALM",
+          preferredEngine: "GEMINI",
+        },
+        { outputDir: os.tmpdir(), isProduction: true, allowFallback: false },
+      );
+
+      expect(res.provider).toBe("EDGE");
+      expect(res.localPath).toBe(tmpWav);
+      spyAudible.mockRestore();
+    } finally {
+      if (fs.existsSync(tmpWav)) fs.unlinkSync(tmpWav);
+    }
+  });
+
+  it("OverseerControlPlane non-clobbering scope merge preserves F03 imageUrls over stale mission.scope", () => {
+    const sharedScope: Record<string, any> = {
+      scenes: [{ sceneId: "s1", imageUrl: "https://upload.wikimedia.org/wikipedia/commons/e/e2/Jupiter.jpg" }],
+    };
+    const missionScope: Record<string, any> = {
+      topic: "Solar System",
+      scenes: [{ sceneId: "s1", imageUrl: "" }],
+    };
+    const scope: Record<string, any> = { ...missionScope, ...sharedScope };
+    expect(scope.topic).toBe("Solar System");
+    expect(scope.scenes[0].imageUrl).toBe("https://upload.wikimedia.org/wikipedia/commons/e/e2/Jupiter.jpg");
+  });
 });

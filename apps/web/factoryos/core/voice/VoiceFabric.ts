@@ -474,9 +474,8 @@ export class EdgeVoiceEngine implements IVoiceEngine {
 
   getCredentialState(): CredentialState {
     const val = process.env.EDGE_TTS_ENABLED;
-    if (!val || val === "false") return "MISSING";
-    if (val === "true") return "PRESENT";
-    return "INVALID_SHAPE";
+    if (val === "false" || val === "0") return "MISSING";
+    return "PRESENT";
   }
 
   async isAvailable(): Promise<boolean> {
@@ -492,12 +491,12 @@ export class EdgeVoiceEngine implements IVoiceEngine {
     let audioBuffer: Buffer;
     try {
       const { EdgeTTS } = await import("@travisvn/edge-tts");
-      const voice = "en-US-GuyNeural";
+      const voice = profile.gender === "MALE" ? "en-US-GuyNeural" : "en-US-AvaNeural";
       const tts = new EdgeTTS(text, voice);
       const res = await Promise.race([
         tts.synthesize(),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("Edge TTS network connection timed out")), 5000)
+          setTimeout(() => reject(new Error("Edge TTS network connection timed out")), 15000)
         ),
       ]);
       const arrayBuffer = await (res as any).audio.arrayBuffer();
@@ -1529,13 +1528,18 @@ export class VoiceFabric {
       options.allowSilentTestFallback = false;
     }
 
-    const preferredId = profile?.preferredEngine || "GEMINI";
+    const envPrimary = (process.env.VOICE_PRIMARY_PROVIDER || "").trim().toUpperCase();
+    const defaultPrimary = envPrimary || "EDGE";
+    const preferredId = profile?.preferredEngine || defaultPrimary;
     const primaryEngine = this.engines.get(preferredId);
+    const isDefaultAudibleChain = preferredId === "GEMINI" || preferredId === "EDGE" || preferredId === "KOKORO";
 
     let primaryFailure: Error | null = null;
+    let primaryAttemptedLive = false;
     if (primaryEngine && primaryEngine.id !== "SILENT_WAV_FALLBACK") {
       try {
         if (await primaryEngine.isAvailable()) {
+          primaryAttemptedLive = true;
           return await primaryEngine.synthesize(text, profile, options.outputDir);
         } else {
           const credState = primaryEngine.getCredentialState();
@@ -1563,12 +1567,39 @@ export class VoiceFabric {
           }
         }
       } catch (err: any) {
+        primaryAttemptedLive = true;
         primaryFailure = err;
         console.warn(`[VoiceFabric] Primary engine ${primaryEngine.id} failed: ${err.message}.`);
       }
     }
 
-    // Production paths strictly refuse any degraded fallback
+    // Audible-to-audible live provider failover (never silent WAV):
+    // When a live provider in the chain hits 429 / 5xx / timeout / unreachable,
+    // immediately fail over to the next configured live audible provider.
+    if (primaryAttemptedLive || isDefaultAudibleChain) {
+      const failoverOrder = ["EDGE", "KOKORO", "GEMINI"].filter((id) => id !== preferredId);
+      for (const candidateId of failoverOrder) {
+        const candidate = this.engines.get(candidateId);
+        if (!candidate || !(await candidate.isAvailable())) continue;
+        try {
+          const substituted = await candidate.synthesize(text, profile, options.outputDir);
+          VoiceFabric.assertAudibleAudio(substituted.localPath);
+          console.warn(
+            `[VoiceFabric] VOICE_PROVIDER_FAILOVER: primary ${preferredId} failed (${primaryFailure?.message || "unavailable"}); narration produced by live audible provider ${candidateId}.`,
+          );
+          return {
+            ...substituted,
+            qualityClass: "FALLBACK",
+            isFallback: true,
+            fallbackReason: primaryFailure?.message || `Primary engine ${preferredId} unavailable`,
+          };
+        } catch (substituteErr: any) {
+          console.warn(`[VoiceFabric] Audible failover engine ${candidateId} failed: ${substituteErr.message}`);
+        }
+      }
+    }
+
+    // Production paths strictly refuse any silent/degraded fallback
     if (options.allowFallback === false || options.isProduction === true) {
       if (primaryFailure instanceof VoiceServiceError) {
         throw new VoiceServiceError(
@@ -1653,7 +1684,7 @@ export class VoiceFabric {
   private registerDefaultProfiles(): void {
     // A configured local Kokoro service takes precedence so narration does not
     // depend on hosted TTS quotas (KOKORO_TTS_URL is opt-in per deployment).
-    const preferredEngine = process.env.KOKORO_TTS_URL?.trim() ? "KOKORO" : "GEMINI";
+    const preferredEngine = process.env.KOKORO_TTS_URL?.trim() ? "KOKORO" : "EDGE";
     this.registerProfile({
       profileId: "profile_narrator_dramatic",
       name: "Deep Dramatic Narrator",

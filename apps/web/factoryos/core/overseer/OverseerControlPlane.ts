@@ -846,7 +846,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor00_analyst", "ONLINE", "Market Intelligence & Trend Analysis");
         this.worldState.registerWorker({
@@ -1280,7 +1280,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor03_asset_realization", "ONLINE", "Asset Realization & Blueprints");
         this.worldState.registerWorker({
@@ -1439,7 +1439,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor04_voice", "ONLINE", "Media Synthesis & Voice Generation");
         this.worldState.registerWorker({
@@ -1530,7 +1530,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor05_sequencing", "ONLINE", "Timeline Composition & Render Manifest Assembly");
         this.worldState.registerWorker({
@@ -1733,7 +1733,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor06_rendering", "ONLINE", "Render Orchestration & Compute Dispatch");
         this.worldState.registerWorker({
@@ -1952,7 +1952,7 @@ export class OverseerControlPlane {
         const startedAt = new Date().toISOString();
         const executionId = `exec_${node.taskId}_${Date.now()}`;
         const mission = missionId && this.missionManager ? await this.missionManager.getMission(missionId) : null;
-        const scope = Object.assign(sharedScope, (mission?.scope as Record<string, any>) || {});
+        const scope: Record<string, any> = { ...((mission?.scope as Record<string, any>) || {}), ...sharedScope };
 
         this.worldState.updateFloorStatus("floor07_compliance", "ONLINE", "Media & Artifact Forensic Verification");
         this.worldState.registerWorker({
