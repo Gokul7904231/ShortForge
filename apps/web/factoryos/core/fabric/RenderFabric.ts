@@ -270,14 +270,17 @@ export class RenderFabric {
       );
 
     // Upload local narration WAVs to S3 CAS presigned https:// URLs for remote InstaBox workers
-    if (
-      process.env.B2_BUCKET_NAME &&
-      process.env.B2_KEY_ID &&
-      process.env.B2_APPLICATION_KEY
-    ) {
+    const { S3CasDriver, loadS3CasConfig } = await import("../compute/cas/S3CasDriver");
+    let casConfigAvailable = false;
+    try {
+      loadS3CasConfig();
+      casConfigAvailable = true;
+    } catch {
+      casConfigAvailable = false;
+    }
+    if (casConfigAvailable) {
       const fsSync = await import("node:fs");
       const cryptoMod = await import("node:crypto");
-      const { S3CasDriver } = await import("../compute/cas/S3CasDriver");
       const casDriver = new S3CasDriver();
       const uploadedAudioCache = new Map<string, string>();
       const resolveRemoteAudioUrl = async (src: string | undefined): Promise<string | undefined> => {
