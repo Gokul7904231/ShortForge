@@ -309,3 +309,142 @@ def test_editorial_v2_renders_facts_and_history_within_safe_bounds(tmp_path, mod
         finally:
             browser.close()
 
+
+def test_guess_flag_v2_template_states_and_safe_bounds(tmp_path: Path):
+    from PIL import Image
+    from factoryos_render.backends.html_chromium import (
+        GUESS_FLAG_TEMPLATE_PATH,
+        _validate_and_to_data_uri,
+        _validate_flag_to_data_uri,
+        _validate_logo_to_data_uri,
+        launch_chromium,
+    )
+    from playwright.sync_api import sync_playwright
+
+    bg_img = tmp_path / "bg.jpg"
+    Image.new("RGB", (1080, 1920), (14, 24, 48)).save(bg_img)
+    flag_img = tmp_path / "jp.png"
+    flag = Image.new("RGB", (640, 420), (255, 255, 255))
+    for x in range(220, 420):
+        for y in range(110, 310):
+            if (x - 320) ** 2 + (y - 210) ** 2 <= 95 ** 2:
+                flag.putpixel((x, y), (188, 0, 45))
+    flag.save(flag_img)
+
+    bg_uri, _ = _validate_and_to_data_uri(str(bg_img))
+    flag_uri = _validate_flag_to_data_uri(str(flag_img))
+    repo_root = Path(__file__).resolve().parents[3]
+    logo_uri = _validate_logo_to_data_uri(str(repo_root / "assets" / "branding" / "shortforge-watermark.png"))
+
+    states = [
+        {
+            "stateType": "INTRO",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "category": "GUESS THE FLAG",
+            "title": "GUESS THE FLAG — 5 COUNTRIES",
+            "subtitle": "Can you guess all 5 before time runs out?",
+        },
+        {
+            "stateType": "CLUE",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "flagUrl": flag_uri,
+            "category": "GUESS THE FLAG",
+            "roundIndex": 1,
+            "totalRounds": 5,
+            "difficulty": "EASY",
+            "clues": ["Island nation in East Asia", "Known as the Land of the Rising Sun"],
+            "visibleClues": 2,
+            "caption": "Can you name this country?",
+        },
+        {
+            "stateType": "COUNTDOWN",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "flagUrl": flag_uri,
+            "category": "GUESS THE FLAG",
+            "roundIndex": 1,
+            "totalRounds": 5,
+            "difficulty": "EASY",
+            "clues": ["Island nation in East Asia", "Known as the Land of the Rising Sun"],
+            "visibleClues": 2,
+            "countdownValue": 2,
+            "countdownMax": 3,
+        },
+        {
+            "stateType": "REVEAL",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "flagUrl": flag_uri,
+            "category": "GUESS THE FLAG",
+            "roundIndex": 1,
+            "totalRounds": 5,
+            "difficulty": "EASY",
+            "clues": ["Island nation in East Asia", "Known as the Land of the Rising Sun"],
+            "visibleClues": 2,
+            "countryName": "JAPAN",
+            "flagFact": "The crimson circle represents the sun.",
+        },
+        {
+            "stateType": "OUTRO",
+            "backgroundUrl": bg_uri,
+            "brand_logo_uri": logo_uri,
+            "category": "GAME COMPLETE",
+            "title": "HOW MANY DID YOU GET?",
+            "subtitle": "Drop your score out of 5 in the comments!",
+            "cta": "Subscribe for more flag challenges!",
+        },
+    ]
+
+    with sync_playwright() as p:
+        browser = launch_chromium(p)
+        try:
+            page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
+            page.goto(GUESS_FLAG_TEMPLATE_PATH.as_uri(), wait_until="load")
+            for st in states:
+                page.evaluate("arg => window.renderState(arg)", st)
+                page.wait_for_function(
+                    "() => { const logo = document.getElementById('brand-logo'); const flag = document.getElementById('flag-img'); const fv = flag && flag.offsetParent !== null && flag.getAttribute('src'); return logo && logo.complete && logo.naturalWidth > 0 && (!fv || (flag.complete && flag.naturalWidth > 0)); }"
+                )
+                rep = page.evaluate("""() => {
+                    const safe = { left: 48, right: 940, top: 160, bottom: 1580 };
+                    const visible = (el) => {
+                        if (!el) return false;
+                        const s = getComputedStyle(el);
+                        if (s.display === 'none' || s.visibility === 'hidden') return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    };
+                    const els = [];
+                    for (const id of ['header-block', 'flag-frame', 'clues-panel', 'action-zone', 'hero-center']) {
+                        const el = document.getElementById(id);
+                        if (visible(el)) els.push({ name: id, rect: el.getBoundingClientRect() });
+                    }
+                    const outOfBounds = [];
+                    for (const item of els) {
+                        const r = item.rect;
+                        if (r.left < safe.left - 1 || r.right > safe.right + 1 || r.top < safe.top - 1 || r.bottom > safe.bottom + 1) {
+                            outOfBounds.push({ name: item.name, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                        }
+                    }
+                    const overlaps = [];
+                    for (let i = 0; i < els.length; i++) {
+                        for (let j = i + 1; j < els.length; j++) {
+                            const a = els[i].rect, b = els[j].rect;
+                            const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+                            const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                            if (ix * iy > 1) overlaps.push([els[i].name, els[j].name, ix * iy]);
+                        }
+                    }
+                    const logo = document.getElementById('brand-logo');
+                    const lr = logo ? logo.getBoundingClientRect() : null;
+                    const logoOk = Boolean(logo && logo.complete && logo.naturalWidth > 0 && lr && lr.left >= 950 && lr.right <= 1032 && lr.top >= 1790 && lr.bottom <= 1864);
+                    return { outOfBounds, overlaps, logoOk };
+                }""")
+                assert rep["logoOk"] is True
+                assert rep["outOfBounds"] == [], f"Out of bounds for {st['stateType']}: {rep['outOfBounds']}"
+                assert rep["overlaps"] == [], f"Overlaps for {st['stateType']}: {rep['overlaps']}"
+        finally:
+            browser.close()
+

@@ -140,6 +140,7 @@ export class EnginePolicyProfiles {
     }
     const lower = raw.toLowerCase();
     if (lower === "facts") return "GK";
+    if (lower === "guess-flag" || lower === "guess_flag") return "Guess Flag";
     return APPROVED_CONTENT_ENGINES.find((e) => e.toLowerCase() === lower);
   }
 

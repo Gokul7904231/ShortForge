@@ -47,6 +47,7 @@ import {
   selectRelevantImageCandidate,
   type ImageCandidateMeta,
 } from "./v2-content-helpers";
+import { buildGuessFlagRounds } from "./guess-flag-helpers";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
 import type { MemoryLifecycleService } from "../intelligence/memory/MemoryLifecycleService";
@@ -1537,11 +1538,14 @@ export class OverseerControlPlane {
         const engineHintF04 = String(
           scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
         ).toLowerCase();
-        const modeF04 = engineHintF04.includes("quiz")
-          ? "quiz"
-          : engineHintF04.includes("history")
-            ? "history"
-            : "facts";
+        const modeF04 =
+          engineHintF04.includes("guess-flag") || engineHintF04.includes("guess_flag")
+            ? "guess-flag"
+            : engineHintF04.includes("quiz")
+              ? "quiz"
+              : engineHintF04.includes("history")
+                ? "history"
+                : "facts";
 
         const resolvedVisuals: Array<{ imageUrl: string; text?: string; imagePrompt?: string }> =
           Array.isArray(scope.scenes) && scope.scenes.length > 0
@@ -1654,6 +1658,95 @@ export class OverseerControlPlane {
               headline: "QUIZ COMPLETED",
               subheadline: `How many did you get right out of ${totalQ}?`,
               cta: "Comment your score & Subscribe!",
+            },
+          });
+        } else if (modeF04 === "guess-flag") {
+          const rounds = buildGuessFlagRounds(String(scope.topic || "World Flags Challenge"), 5);
+          const totalR = rounds.length;
+          structuredBeats.push({
+            sceneId: "guess_flag_intro",
+            recipeId: "INTRO",
+            narration: `Can you guess all ${totalR} countries from their flags before time runs out? Let's test your geography!`,
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: "GUESS THE FLAG",
+              headline: `GUESS THE FLAG — ${totalR} COUNTRIES`,
+              subheadline: cleanStr(scope.topic || "Can you guess all 5 before time runs out?", 100),
+            },
+          });
+
+          rounds.forEach((round, ri) => {
+            const rImg = resolvedVisuals[(ri + 1) % resolvedVisuals.length].imageUrl;
+            const clueNarration = `Flag ${ri + 1} of ${totalR}. ${round.clues[0]}. ${round.clues[1]}.`;
+            structuredBeats.push({
+              sceneId: `flag_clue_${ri + 1}`,
+              recipeId: "FLAG_CLUE",
+              narration: clueNarration,
+              durationSeconds: 4.5,
+              imageUrl: rImg,
+              props: {
+                category: "GUESS THE FLAG",
+                round_index: ri + 1,
+                total_rounds: totalR,
+                difficulty: round.difficulty,
+                clues: round.clues,
+                country_name: round.countryName,
+                flag_fact: round.flagFact,
+                flag_image: round.flagUrl,
+                iso2: round.iso2,
+                caption: "Can you name this country?",
+              },
+            });
+            structuredBeats.push({
+              sceneId: `flag_countdown_${ri + 1}`,
+              recipeId: "COUNTDOWN",
+              narration: "Three. Two. One.",
+              durationSeconds: 3.0,
+              imageUrl: rImg,
+              props: {
+                category: "GUESS THE FLAG",
+                round_index: ri + 1,
+                total_rounds: totalR,
+                difficulty: round.difficulty,
+                clues: round.clues,
+                country_name: round.countryName,
+                flag_fact: round.flagFact,
+                flag_image: round.flagUrl,
+                iso2: round.iso2,
+              },
+            });
+            structuredBeats.push({
+              sceneId: `flag_reveal_${ri + 1}`,
+              recipeId: "FLAG_REVEAL",
+              narration: `It is ${round.countryName}! ${round.flagFact}`,
+              durationSeconds: 3.5,
+              imageUrl: rImg,
+              props: {
+                category: "GUESS THE FLAG",
+                round_index: ri + 1,
+                total_rounds: totalR,
+                difficulty: round.difficulty,
+                clues: round.clues,
+                country_name: round.countryName,
+                flag_fact: round.flagFact,
+                flag_image: round.flagUrl,
+                iso2: round.iso2,
+              },
+            });
+          });
+
+          structuredBeats.push({
+            sceneId: "guess_flag_outro",
+            recipeId: "OUTRO",
+            narration: `How many did you get right out of ${totalR}? Drop your score in the comments and subscribe!`,
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: "GAME COMPLETE",
+              headline: "HOW MANY DID YOU GET?",
+              subheadline: `Comment your score out of ${totalR}!`,
+              cta: "Subscribe for more flag challenges!",
             },
           });
         } else {
@@ -1878,11 +1971,13 @@ export class OverseerControlPlane {
           scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
         ).toLowerCase();
         const resolvedCompositionType =
-          engineHint.includes("quiz")
-            ? "QUIZ_SHORTS"
-            : engineHint.includes("history")
-              ? "HISTORY_SHORTS"
-              : "FACTS_SHORTS";
+          engineHint.includes("guess-flag") || engineHint.includes("guess_flag")
+            ? "GUESS_FLAG_SHORTS"
+            : engineHint.includes("quiz")
+              ? "QUIZ_SHORTS"
+              : engineHint.includes("history")
+                ? "HISTORY_SHORTS"
+                : "FACTS_SHORTS";
 
         let visualAssetsList = (scope.scenes || []).map((s: any, idx: number) => {
           if (!s.imageUrl || !String(s.imageUrl).startsWith("https://")) {
@@ -1937,11 +2032,13 @@ export class OverseerControlPlane {
             : durationSeconds;
 
         const v2TemplateForComp =
-          resolvedCompositionType === "QUIZ_SHORTS"
-            ? "quiz.universal.cinematic.v2"
-            : resolvedCompositionType === "HISTORY_SHORTS"
-              ? "history.editorial.v2"
-              : "facts.editorial.v2";
+          resolvedCompositionType === "GUESS_FLAG_SHORTS"
+            ? "guess_flag.interactive.v2"
+            : resolvedCompositionType === "QUIZ_SHORTS"
+              ? "quiz.universal.cinematic.v2"
+              : resolvedCompositionType === "HISTORY_SHORTS"
+                ? "history.editorial.v2"
+                : "facts.editorial.v2";
 
         if (structuredBeats.length > 0) {
           let cursorSec = 0;

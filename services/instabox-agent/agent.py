@@ -743,15 +743,17 @@ def resolve_render_intent(manifest: Dict[str, Any], output_path: Path, workspace
         else:
             for sh_idx, shot in enumerate(shots):
                 props = shot.get("props", {})
-                for prop_key in ("source", "image_path", "background_image", "bg_image"):
+                for prop_key in ("source", "image_path", "background_image", "bg_image", "flag_image", "flag_url"):
                     src = props.get(prop_key)
                     if src and (str(src).startswith("http://") or str(src).startswith("https://")):
-                        local_asset = workspace / f"asset_{s_idx}_{sh_idx}_{Path(urllib.parse.urlparse(str(src)).path).name or 'asset.jpg'}"
+                        local_asset = workspace / f"asset_{s_idx}_{sh_idx}_{prop_key}_{Path(urllib.parse.urlparse(str(src)).path).name or 'asset.png'}"
                         download_asset_safe(str(src), local_asset)
                         props[prop_key] = str(local_asset)
                         if prop_key in ("source", "image_path"):
                             props["source"] = str(local_asset)
                             props["image_path"] = str(local_asset)
+                        if prop_key in ("flag_image", "flag_url"):
+                            props["flag_image"] = str(local_asset)
 
     return RenderIntent.from_dict(raw_intent)
 

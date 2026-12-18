@@ -29,6 +29,7 @@ from .image import AssetResolutionError
 
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "quiz_v2.html"
 EDITORIAL_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "editorial_v2.html"
+GUESS_FLAG_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "guess_flag_v2.html"
 
 
 def _resolve_brand_logo_path(intent: RenderIntent) -> str:
@@ -156,11 +157,130 @@ def _resolve_correct_index(props: Dict[str, Any]) -> int:
 def _is_editorial_intent(intent: RenderIntent) -> Optional[str]:
     for s in intent.scenes:
         tid = str(s.template_id or "").lower()
+        if "guess_flag" in tid or "guess-flag" in tid:
+            return None
         if "history" in tid:
             return "history"
         if "facts" in tid or "editorial" in tid:
             return "facts"
     return None
+
+
+def _is_guess_flag_intent(intent: RenderIntent) -> bool:
+    meta_tid = str((intent.metadata or {}).get("template_id") or "").lower()
+    if "guess_flag" in meta_tid or "guess-flag" in meta_tid:
+        return True
+    for s in intent.scenes:
+        tid = str(s.template_id or "").lower()
+        if "guess_flag" in tid or "guess-flag" in tid:
+            return True
+    return False
+
+
+def _resolve_flag_path(scene: SceneIntent) -> Optional[str]:
+    for sh in scene.shots:
+        props = sh.props or {}
+        for key in ("flag_image", "flag_path", "flag_url"):
+            val = props.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return None
+
+
+def _validate_flag_to_data_uri(flag_path: str) -> str:
+    p = Path(flag_path)
+    if not p.is_file():
+        raise AssetResolutionError(f"Missing country flag image: {flag_path}")
+    try:
+        with Image.open(p) as im:
+            im.verify()
+    except Exception as exc:
+        raise AssetResolutionError(f"Corrupt country flag image {flag_path}: {exc}") from exc
+    raw = p.read_bytes()
+    mime = mimetypes.guess_type(str(p))[0] or "image/png"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _build_guess_flag_states(
+    scene: SceneIntent,
+    bg_data_uri: str,
+    flag_data_uri: Optional[str],
+    round_index: int,
+    total_rounds: int,
+) -> List[Tuple[Dict[str, Any], float]]:
+    shot = scene.shots[0] if scene.shots else None
+    recipe = (shot.recipe_id if shot else "FLAG_CLUE").upper()
+    props = dict(shot.props or {}) if shot else {}
+    dur = max(0.5, float(scene.duration_seconds or 2.0))
+
+    if recipe in ("KINETIC_HOOK", "INTRO", "HOOK"):
+        return [({
+            "stateType": "INTRO",
+            "backgroundUrl": bg_data_uri,
+            "category": props.get("category") or "GUESS THE FLAG",
+            "title": props.get("headline") or props.get("title") or "GUESS THE FLAG — 5 COUNTRIES",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+        }, dur)]
+
+    if recipe in ("OUTRO", "OUTRO_CTA"):
+        return [({
+            "stateType": "OUTRO",
+            "backgroundUrl": bg_data_uri,
+            "category": props.get("category") or "GAME COMPLETE",
+            "title": props.get("headline") or props.get("title") or "HOW MANY DID YOU GET?",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+            "cta": props.get("cta") or "Comment your score & Subscribe!",
+        }, dur)]
+
+    if not flag_data_uri:
+        raise AssetResolutionError(f"Guess-the-Flag scene '{scene.scene_id}' missing required flag image.")
+
+    clues = [str(c).strip() for c in (props.get("clues") or []) if str(c).strip()][:3]
+    if not clues:
+        clues = ["Study the colors and emblems on this national flag."]
+
+    base: Dict[str, Any] = {
+        "backgroundUrl": bg_data_uri,
+        "flagUrl": flag_data_uri,
+        "category": props.get("category") or "GUESS THE FLAG",
+        "roundIndex": props.get("round_index") or round_index,
+        "totalRounds": props.get("total_rounds") or total_rounds,
+        "difficulty": props.get("difficulty") or "MEDIUM",
+        "clues": clues,
+        "countryName": props.get("country_name") or props.get("countryName") or "",
+        "flagFact": props.get("flag_fact") or props.get("flagFact") or "",
+    }
+
+    if recipe == "COUNTDOWN":
+        steps = 3
+        step_dur = dur / steps
+        out: List[Tuple[Dict[str, Any], float]] = []
+        for val in range(steps, 0, -1):
+            st = dict(base)
+            st["stateType"] = "COUNTDOWN"
+            st["countdownValue"] = val
+            st["countdownMax"] = steps
+            st["visibleClues"] = len(clues)
+            out.append((st, step_dur))
+        return out
+
+    if recipe in ("FLAG_REVEAL", "ANSWER_REVEAL", "REVEAL"):
+        st = dict(base)
+        st["stateType"] = "REVEAL"
+        st["visibleClues"] = len(clues)
+        return [(st, dur)]
+
+    # FLAG_CLUE: progressively reveal clues synced across the clue duration
+    n_clues = len(clues)
+    seg_dur = dur / n_clues
+    out_clues: List[Tuple[Dict[str, Any], float]] = []
+    for k in range(1, n_clues + 1):
+        st = dict(base)
+        st["stateType"] = "CLUE"
+        st["visibleClues"] = k
+        st["caption"] = props.get("caption") or "Can you name this country?"
+        out_clues.append((st, seg_dur))
+    return out_clues
 
 
 def _build_editorial_states(
@@ -311,12 +431,18 @@ class HtmlChromiumBackend:
         brand_logo_path = _resolve_brand_logo_path(intent)
         brand_logo_uri = _validate_logo_to_data_uri(brand_logo_path)
 
-        editorial_mode = _is_editorial_intent(intent)
-        active_template = EDITORIAL_TEMPLATE_PATH if editorial_mode else self.template_path
+        guess_flag_mode = _is_guess_flag_intent(intent)
+        editorial_mode = None if guess_flag_mode else _is_editorial_intent(intent)
+        active_template = (
+            GUESS_FLAG_TEMPLATE_PATH
+            if guess_flag_mode
+            else (EDITORIAL_TEMPLATE_PATH if editorial_mode else self.template_path)
+        )
         if not active_template.is_file():
             raise FileNotFoundError(f"HTML Chromium template missing: {active_template}")
 
         bg_cache: Dict[str, Tuple[str, str]] = {}
+        flag_cache: Dict[str, str] = {}
         question_bg_hashes: List[str] = []
         editorial_bg_hashes: List[str] = []
         total_questions = sum(
@@ -327,8 +453,13 @@ class HtmlChromiumBackend:
             1 for s in intent.scenes
             if not (s.shots and s.shots[0].recipe_id.upper() in ("KINETIC_HOOK", "INTRO", "HOOK", "OUTRO", "OUTRO_CTA"))
         ) or 4
+        total_flag_rounds = sum(
+            1 for s in intent.scenes
+            if s.shots and s.shots[0].recipe_id.upper() in ("FLAG_CLUE", "FLAG_ROUND")
+        ) or 5
 
         scene_bg_uris: List[str] = []
+        scene_flag_uris: List[Optional[str]] = []
         for s in intent.scenes:
             bg_path = _resolve_background_path(s)
             if not bg_path:
@@ -339,6 +470,15 @@ class HtmlChromiumBackend:
                 bg_cache[bg_path] = _validate_and_to_data_uri(bg_path)
             data_uri, digest = bg_cache[bg_path]
             scene_bg_uris.append(data_uri)
+
+            flag_uri: Optional[str] = None
+            if guess_flag_mode:
+                fpath = _resolve_flag_path(s)
+                if fpath:
+                    if fpath not in flag_cache:
+                        flag_cache[fpath] = _validate_flag_to_data_uri(fpath)
+                    flag_uri = flag_cache[fpath]
+            scene_flag_uris.append(flag_uri)
             recipe_u = s.shots[0].recipe_id.upper() if s.shots else ""
             if recipe_u == "QUESTION_CARD":
                 question_bg_hashes.append(digest)
@@ -387,6 +527,7 @@ class HtmlChromiumBackend:
 
                     frame_idx = 0
                     editorial_beat_num = 0
+                    flag_round_num = 0
                     for s_idx, scene in enumerate(intent.scenes):
                         # Override scene duration with audio-first resolved duration
                         scene_copy = SceneIntent(
@@ -401,7 +542,18 @@ class HtmlChromiumBackend:
                             audio_tracks=scene.audio_tracks,
                             background=scene.background,
                         )
-                        if editorial_mode:
+                        if guess_flag_mode:
+                            recipe_u = scene_copy.shots[0].recipe_id.upper() if scene_copy.shots else ""
+                            if recipe_u in ("FLAG_CLUE", "FLAG_ROUND"):
+                                flag_round_num += 1
+                            states = _build_guess_flag_states(
+                                scene_copy,
+                                scene_bg_uris[s_idx],
+                                scene_flag_uris[s_idx],
+                                max(1, flag_round_num),
+                                total_flag_rounds,
+                            )
+                        elif editorial_mode:
                             recipe_u = scene_copy.shots[0].recipe_id.upper() if scene_copy.shots else ""
                             if recipe_u not in ("KINETIC_HOOK", "INTRO", "HOOK", "OUTRO", "OUTRO_CTA"):
                                 editorial_beat_num += 1
@@ -418,7 +570,7 @@ class HtmlChromiumBackend:
                             st_dict["brand_logo_uri"] = brand_logo_uri
                             page.evaluate("arg => window.renderState(arg)", st_dict)
                             page.wait_for_function(
-                                "() => { const img = document.getElementById('bg-photo'); const logo = document.getElementById('brand-logo'); return img && img.complete && img.naturalWidth > 0 && (!logo || !logo.src || (logo.complete && logo.naturalWidth > 0)); }"
+                                "() => { const img = document.getElementById('bg-photo'); const logo = document.getElementById('brand-logo'); const flag = document.getElementById('flag-img'); const flagVisible = flag && flag.offsetParent !== null && flag.getAttribute('src'); return img && img.complete && img.naturalWidth > 0 && (!logo || !logo.src || (logo.complete && logo.naturalWidth > 0)) && (!flagVisible || (flag.complete && flag.naturalWidth > 0)); }"
                             )
                             frame_path = frames_dir / f"kf_{frame_idx:04d}.png"
                             page.screenshot(path=str(frame_path), type="png")
