@@ -2,7 +2,61 @@ export interface ImageCandidateMeta {
   url: string;
   title?: string;
   tags?: string[];
+  categories?: string[];
+  alt?: string;
   description?: string;
+}
+
+const HARD_SAFETY_BLOCKLIST_18_PLUS = [
+  "nsfw", "18\\+", "adult", "nude", "nudity", "naked", "topless", "erotic",
+  "porn", "fetish", "sex", "sexy", "sensual", "boudoir", "playboy", "pinup",
+  "glamour", "provocative", "cleavage", "seductive", "strip", "stripper",
+  "nightclub", "bodypaint", "onlyfans",
+];
+
+const HARD_SAFETY_BLOCKLIST_SWIMWEAR = [
+  "bikini", "swimsuit", "swimwear", "beachwear", "bathing suit", "lingerie",
+  "underwear", "bra", "panties", "thong", "briefs", "boxers", "shirtless",
+  "speedo", "sunbathing", "beach party", "pool party", "butt", "booty",
+  "torso", "abs", "cheerleader", "cosplay", "fashion shoot", "runway",
+  "model posing",
+];
+
+const HARD_SAFETY_BLOCKLIST_CROWDS = [
+  "fans", "supporters", "spectators", "crowd", "selfie", "posing",
+  "couple", "portrait", "festival crowd", "stadium crowd", "parade",
+];
+
+export function assertSafeVisualCandidate(
+  candidate: ImageCandidateMeta,
+): { safe: boolean; reason?: string } {
+  const metaText = [
+    candidate.title || "",
+    ...(Array.isArray(candidate.tags) ? candidate.tags : []),
+    ...(Array.isArray(candidate.categories) ? candidate.categories : []),
+    candidate.alt || "",
+    candidate.description || "",
+    candidate.url || "",
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  for (const term of HARD_SAFETY_BLOCKLIST_18_PLUS) {
+    if (new RegExp(`\\b${term}\\b`, "i").test(metaText)) {
+      return { safe: false, reason: `NSFW_18_PLUS:${term}` };
+    }
+  }
+  for (const term of HARD_SAFETY_BLOCKLIST_SWIMWEAR) {
+    if (new RegExp(`\\b${term}\\b`, "i").test(metaText)) {
+      return { safe: false, reason: `SWIMWEAR_BEACHWEAR:${term}` };
+    }
+  }
+  for (const term of HARD_SAFETY_BLOCKLIST_CROWDS) {
+    if (new RegExp(`\\b${term}\\b`, "i").test(metaText)) {
+      return { safe: false, reason: `PEOPLE_CROWD:${term}` };
+    }
+  }
+  return { safe: true };
 }
 
 const BANNED_NOISE_TERMS = [
@@ -72,6 +126,10 @@ export function scoreImageCandidate(
   candidate: ImageCandidateMeta,
   topic: string,
 ): number {
+  if (!assertSafeVisualCandidate(candidate).safe) {
+    return -Infinity;
+  }
+
   const topicTokens = Array.from(new Set(extractSubjectTokens(topic)));
   if (topicTokens.length === 0) return 0;
 

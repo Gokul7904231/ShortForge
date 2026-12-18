@@ -108,10 +108,15 @@ def _resolve_background_path(scene: SceneIntent) -> Optional[str]:
 
 
 def _validate_and_to_data_uri(image_path: str) -> Tuple[str, str]:
-    """Validate image exists, decodes cleanly via Pillow, and return (data_uri, sha256)."""
+    """Validate image exists, decodes cleanly via Pillow (or clean SVG matte), and return (data_uri, sha256)."""
     p = Path(image_path)
     if not p.is_file():
         raise AssetResolutionError(f"Missing scene background image: {image_path}")
+    if p.suffix.lower() == ".svg":
+        raw_svg = p.read_bytes()
+        digest = hashlib.sha256(raw_svg).hexdigest()
+        b64 = base64.b64encode(raw_svg).decode("ascii")
+        return f"data:image/svg+xml;base64,{b64}", digest
     raw_bytes: bytes
     with Image.open(p) as im:
         im.verify()

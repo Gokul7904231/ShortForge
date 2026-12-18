@@ -1,5 +1,6 @@
 import { ProviderType, AssetRequirement } from '../schemas/TemplateSchema';
 import * as crypto from 'crypto';
+import { assertSafeVisualCandidate } from '@/factoryos/core/overseer/v2-content-helpers';
 
 export type ProviderCapabilityTier = 
   | 'OPEN_SOURCE'
@@ -56,19 +57,29 @@ export class WikimediaAdapter implements IProviderAdapter {
       ? requirement.queryTemplate.replace(/\{(\w+)\}/g, (_, k) => context[k] || '')
       : (context.topic || context.headline || 'nature');
 
-    const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=1&prop=imageinfo&iiprop=url|size|extmetadata`;
+    const safeQuery = `${query} -bikini -swimwear -lingerie -nsfw -nude`;
+    const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(safeQuery)}&gsrlimit=5&prop=imageinfo&iiprop=url|size|extmetadata`;
 
     try {
       const res = await fetch(url);
       if (!res.ok) return null;
       const data = await res.json();
       const pages = data?.query?.pages || {};
-      const firstKey = Object.keys(pages)[0];
-      if (!firstKey || firstKey === '-1') return null;
-
-      const page = pages[firstKey];
-      const info = page?.imageinfo?.[0];
-      if (!info?.url) return null;
+      const pageList = Object.values(pages) as any[];
+      let page: any = null;
+      let info: any = null;
+      for (const cand of pageList) {
+        const candInfo = cand?.imageinfo?.[0];
+        if (!candInfo?.url) continue;
+        const candExt = candInfo.extmetadata || {};
+        const desc = String(candExt.ImageDescription?.value || '').replace(/<[^>]*>/g, '').trim();
+        if (assertSafeVisualCandidate({ url: candInfo.url, title: String(cand.title || ''), description: desc }).safe) {
+          page = cand;
+          info = candInfo;
+          break;
+        }
+      }
+      if (!page || !info?.url) return null;
 
       const ext = info.extmetadata || {};
       const artist = (ext.Artist?.value || 'Wikimedia Commons Contributor').replace(/<[^>]*>/g, '').trim();

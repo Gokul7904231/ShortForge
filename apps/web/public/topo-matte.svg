@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="70%">
+      <stop offset="0%" stop-color="#0f1b33" />
+      <stop offset="60%" stop-color="#081020" />
+      <stop offset="100%" stop-color="#040812" />
+    </radialGradient>
+    <pattern id="grid" width="90" height="90" patternUnits="userSpaceOnUse">
+      <path d="M 90 0 L 0 0 0 90" fill="none" stroke="rgba(56, 189, 248, 0.08)" stroke-width="1" />
+    </pattern>
+  </defs>
+  <rect width="1080" height="1920" fill="url(#bg)" />
+  <rect width="1080" height="1920" fill="url(#grid)" />
+  <g fill="none" stroke="rgba(56, 189, 248, 0.14)" stroke-width="2">
+    <path d="M -80 340 Q 260 220 540 360 T 1160 320" />
+    <path d="M -60 520 Q 300 410 600 540 T 1160 490" />
+    <path d="M -80 760 Q 240 650 560 790 T 1160 730" />
+    <path d="M -60 980 Q 340 870 640 1010 T 1160 960" />
+    <path d="M -80 1220 Q 280 1120 560 1250 T 1160 1190" />
+    <path d="M -60 1460 Q 320 1360 620 1490 T 1160 1430" />
+    <circle cx="540" cy="860" r="360" stroke="rgba(56, 189, 248, 0.09)" stroke-dasharray="10 14" />
+    <circle cx="540" cy="860" r="520" stroke="rgba(56, 189, 248, 0.06)" stroke-dasharray="6 16" />
+  </g>
+</svg>

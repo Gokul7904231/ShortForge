@@ -305,6 +305,12 @@ export async function POST(request: NextRequest) {
                     verifySafeArea: true,
                     verifyAudioActivity: true,
                     verifyKeyframes: true,
+                    ...((() => {
+                      const receipts =
+                        manifest?.visualSafetyReceipts ||
+                        manifest?.localRenderIntent?.metadata?.visualSafetyReceipts;
+                      return Array.isArray(receipts) ? { visualSafetyReceipts: receipts } : {};
+                    })()),
                   }
                 : {}),
             },

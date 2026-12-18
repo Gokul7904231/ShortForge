@@ -43,11 +43,13 @@ import type {
 import { projectTreasuryEconomicAdvice } from "../treasury/TreasuryEconomicAdvice";
 import { computeTreasuryExecutionScopeDigest } from "../treasury/TreasuryScope";
 import {
+  assertSafeVisualCandidate,
   buildEditorialBeatFields,
   selectRelevantImageCandidate,
   type ImageCandidateMeta,
 } from "./v2-content-helpers";
-import { buildGuessFlagRounds } from "./guess-flag-helpers";
+import { buildGuessFlagRounds, TOPO_MATTE_FALLBACK_URL } from "./guess-flag-helpers";
+import { verifyVisualImageSafety } from "../verification/VisualSafetyGate";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
 import type { MemoryLifecycleService } from "../intelligence/memory/MemoryLifecycleService";
@@ -1397,7 +1399,8 @@ export class OverseerControlPlane {
           String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
         const searchWikimedia = async (q: string): Promise<ImageCandidateMeta[]> => {
-          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=15&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`;
+          const safeQ = `${q} -bikini -swimwear -lingerie -nsfw -nude`;
+          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(safeQ)}&gsrlimit=15&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`;
           const res = await fetch(url, {
             headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
             signal: AbortSignal.timeout(8000),
@@ -1420,7 +1423,7 @@ export class OverseerControlPlane {
         };
 
         const searchOpenverse = async (q: string): Promise<ImageCandidateMeta[]> => {
-          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=15&category=photograph`;
+          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=15&category=photograph&mature=false`;
           const res = await fetch(url, {
             headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
             signal: AbortSignal.timeout(8000),
@@ -1444,32 +1447,73 @@ export class OverseerControlPlane {
         };
 
         const resolvedScenes: any[] = [];
+        const visualSafetyReceipts: Array<{ url: string; safe: boolean; category: string; reason?: string }> = [];
+        const engineHintF03 = String(
+          scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
+        ).toLowerCase();
+        const isGuessFlagF03 = engineHintF03.includes("guess-flag") || engineHintF03.includes("guess_flag");
+        const flagRoundsF03 = isGuessFlagF03
+          ? buildGuessFlagRounds(String(scope.topic || "World Flags Challenge"), 5)
+          : [];
         const topicText = `${String(scope.topic || "")} ${String(scope.mode || "")}`.trim();
-        for (const req of visualRequirements) {
-          const kwQuery = cleanSearchKeywords(String(req.prompt_text || ""));
-          const topicKw = cleanSearchKeywords(String(scope.topic || ""));
+
+        for (let rIdx = 0; rIdx < visualRequirements.length; rIdx++) {
+          const req = visualRequirements[rIdx];
+          const flagRound = flagRoundsF03[rIdx % Math.max(1, flagRoundsF03.length)];
+          const kwQuery = isGuessFlagF03 && flagRound
+            ? flagRound.scenicQuery
+            : cleanSearchKeywords(String(req.prompt_text || ""));
+          const topicKw = isGuessFlagF03 && flagRound
+            ? flagRound.scenicQuery
+            : cleanSearchKeywords(String(scope.topic || ""));
           const anchoredQuery = topicKw && kwQuery && !kwQuery.includes(topicKw) ? `${topicKw} ${kwQuery}` : kwQuery;
-          const queryCandidates = Array.from(
-            new Set([anchoredQuery, topicKw, kwQuery, "science nature space"].filter(Boolean)),
-          );
+          const queryCandidates = isGuessFlagF03
+            ? Array.from(new Set([flagRound?.scenicQuery, "mountain landscape scenery nature"].filter(Boolean))) as string[]
+            : Array.from(new Set([anchoredQuery, topicKw, kwQuery, "science nature space"].filter(Boolean)));
           let chosenUrl: string | undefined;
-          const sceneRelevanceText = `${topicText} ${String(req.prompt_text || "")}`.trim();
+          const sceneRelevanceText = isGuessFlagF03 && flagRound
+            ? flagRound.scenicQuery
+            : `${topicText} ${String(req.prompt_text || "")}`.trim();
+          const rejectedUrls = new Set<string>(usedUrls);
+
           for (const q of queryCandidates) {
             const batch: ImageCandidateMeta[] = [];
             for (const searchFn of [searchOpenverse, searchWikimedia]) {
               const items = await searchFn(q).catch(() => [] as ImageCandidateMeta[]);
-              batch.push(...items);
+              batch.push(...items.filter((it) => assertSafeVisualCandidate(it).safe));
             }
-            const match = selectRelevantImageCandidate(batch, sceneRelevanceText, usedUrls);
-            if (match) {
-              chosenUrl = match;
-              usedUrls.add(chosenUrl);
-              break;
+            for (let attempt = 0; attempt < 3; attempt++) {
+              const match = selectRelevantImageCandidate(batch, sceneRelevanceText, rejectedUrls);
+              if (!match) break;
+              const verdict = await verifyVisualImageSafety(match, { topic: sceneRelevanceText });
+              if (verdict.safe) {
+                chosenUrl = match;
+                usedUrls.add(chosenUrl);
+                visualSafetyReceipts.push({
+                  url: chosenUrl,
+                  safe: true,
+                  category: verdict.category,
+                  reason: verdict.reason,
+                });
+                break;
+              }
+              rejectedUrls.add(match);
             }
+            if (chosenUrl) break;
+          }
+          if (!chosenUrl && isGuessFlagF03) {
+            console.warn(`[Overseer Floor03] VISUAL_SAFETY_FALLBACK for scene '${req.scene_id}' — using TOPO_MATTE`);
+            chosenUrl = TOPO_MATTE_FALLBACK_URL;
+            visualSafetyReceipts.push({
+              url: chosenUrl,
+              safe: true,
+              category: "TOPO_MATTE",
+              reason: "VISUAL_SAFETY_FALLBACK",
+            });
           }
           if (!chosenUrl) {
             throw new Error(
-              `[Overseer Floor03] No reachable https:// photographic image resolved for scene '${req.scene_id}' (queries=${JSON.stringify(queryCandidates)}).`,
+              `[Overseer Floor03] No reachable safe https:// photographic image resolved for scene '${req.scene_id}' (queries=${JSON.stringify(queryCandidates)}).`,
             );
           }
           resolvedScenes.push({
@@ -1487,6 +1531,8 @@ export class OverseerControlPlane {
         scope.assetPlanIR = canonicalF03.asset_plan_ir; sharedScope.assetPlanIR = canonicalF03.asset_plan_ir;
         scope.scenes = resolvedScenes;
         sharedScope.scenes = scope.scenes;
+        scope.visualSafetyReceipts = visualSafetyReceipts;
+        sharedScope.visualSafetyReceipts = visualSafetyReceipts;
         const assetPayload = { floor03Handoff: canonicalF03, assetPlanIR: canonicalF03.asset_plan_ir, assetManifest: canonicalF03.manifest, scenes: scope.scenes };
         scope.assetPayload = assetPayload; sharedScope.assetPayload = assetPayload;
         if (missionId && this.missionManager) await this.missionManager.updateProgress(missionId, 1);
@@ -2310,8 +2356,17 @@ export class OverseerControlPlane {
           ? Math.max(0, configuredMaxRenderUsd)
           : 0.10;
 
+        const resolvedLocalIntent = (scope.localRenderIntent || sharedScope.localRenderIntent) as LocalRenderIntent | undefined;
+        const resolvedVisualSafetyReceipts = scope.visualSafetyReceipts || sharedScope.visualSafetyReceipts;
+        if (resolvedLocalIntent && Array.isArray(resolvedVisualSafetyReceipts)) {
+          resolvedLocalIntent.metadata = {
+            ...(resolvedLocalIntent.metadata || {}),
+            visualSafetyReceipts: resolvedVisualSafetyReceipts,
+          };
+        }
+
         const renderRes = await renderFabric.executeRender(renderIntent, {
-          localRenderIntent: (scope.localRenderIntent || sharedScope.localRenderIntent) as LocalRenderIntent | undefined,
+          localRenderIntent: resolvedLocalIntent,
           treasury: treasuryEnabled
             ? {
                 service: this.treasuryService!,
