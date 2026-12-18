@@ -66,4 +66,27 @@ describe("Vercel no-/var/task fs writes & RBAC boundary", () => {
     const resState = await getFactoryState(new Request("https://shortforge.gokul.software/api/admin/factory-state"));
     expect(resState.status).toBe(403);
   });
+
+  it("GET /api/overseer/agents returns 200 degraded payload on Vercel when ADMIN and orchestrator is sleeping", async () => {
+    process.env.VERCEL = "1";
+    vi.resetModules();
+    vi.doMock("@/lib/auth/auth", async (importOriginal) => {
+      const actual = await importOriginal<any>();
+      return {
+        ...actual,
+        verifyAuthAndRole: vi.fn().mockResolvedValue({
+          uid: "admin-1",
+          email: "owner@shortforge.ai",
+          role: "ADMIN",
+        }),
+      };
+    });
+
+    const { GET: getOverseer } = await import("@/app/api/overseer/agents/route");
+    const res = await getOverseer(new Request("https://shortforge.gokul.software/api/overseer/agents") as any);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.success).toBe(true);
+    expect(Array.isArray(body.data?.agents)).toBe(true);
+  });
 });
