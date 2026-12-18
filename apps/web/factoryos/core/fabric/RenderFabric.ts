@@ -144,6 +144,9 @@ export const CANONICAL_V2_TEMPLATE_MAP: Record<string, string> = {
   facts_shorts: "facts.editorial.v2",
   history: "history.editorial.v2",
   history_shorts: "history.editorial.v2",
+  "guess-flag": "guess_flag.interactive.v2",
+  guess_flag: "guess_flag.interactive.v2",
+  guess_flag_shorts: "guess_flag.interactive.v2",
 };
 
 export const CANONICAL_BRAND_LOGO_PATH = "assets/branding/shortforge-watermark.png";

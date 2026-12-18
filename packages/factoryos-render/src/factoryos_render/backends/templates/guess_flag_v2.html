@@ -1,0 +1,476 @@
+<!-- CANONICAL GUESS-THE-FLAG TEMPLATE: guess_flag.interactive.v2 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1080, height=1920, initial-scale=1.0" />
+<title>ShortForge Guess the Flag V2</title>
+<style>
+  :root {
+    --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.22);
+    --accent-border: rgba(56, 189, 248, 0.56);
+    --emerald: #22c55e;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #060a14;
+    color: #f8fafc;
+    font-family: "Inter", "Montserrat", "Segoe UI", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #bg-photo {
+    position: fixed;
+    inset: 0;
+    width: 1080px;
+    height: 1920px;
+    object-fit: cover;
+    z-index: 0;
+  }
+
+  #bg-vignette {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    background:
+      linear-gradient(90deg, rgba(6, 10, 20, 0.92) 0%, rgba(6, 10, 20, 0.72) 4.5%, rgba(6, 10, 20, 0) 9%),
+      linear-gradient(90deg, rgba(6, 10, 20, 0) 84%, rgba(6, 10, 20, 0.88) 90%, rgba(6, 10, 20, 0.96) 100%),
+      linear-gradient(180deg, rgba(6, 10, 20, 0.84) 0%, rgba(6, 10, 20, 0.42) 48%, rgba(6, 10, 20, 0.9) 100%);
+  }
+
+  #brand-logo {
+    position: fixed;
+    bottom: 64px;
+    right: 56px;
+    top: auto;
+    left: auto;
+    width: 56px;
+    height: 56px;
+    z-index: 15;
+    opacity: 0.85;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.65));
+  }
+
+  #stage, .stage {
+    position: fixed;
+    top: 224px;
+    left: 60px;
+    width: 876px;
+    height: 1340px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+
+  .glass-card {
+    background: rgba(10, 16, 30, 0.72);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1.5px solid rgba(255, 255, 255, 0.18);
+    border-radius: 28px;
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48);
+  }
+
+  .header-block {
+    display: none;
+    flex-direction: column;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+
+  .header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px 24px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1.5px solid var(--accent-border);
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    color: #f8fafc;
+  }
+
+  .round-pill {
+    background: rgba(15, 23, 42, 0.82);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+
+  .progress-track {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 10px;
+    height: 8px;
+  }
+
+  .progress-seg {
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .progress-seg.done { background: var(--emerald); }
+  .progress-seg.active { background: var(--accent); box-shadow: 0 0 12px rgba(56, 189, 248, 0.65); }
+
+  /* Hero Flag Frame */
+  #flag-frame {
+    display: none;
+    position: relative;
+    padding: 28px;
+    background: rgba(15, 23, 42, 0.86);
+    border: 2px solid rgba(255, 255, 255, 0.22);
+    border-radius: 32px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    align-items: center;
+    justify-content: center;
+    height: 410px;
+    flex-shrink: 0;
+  }
+
+  #flag-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    border-radius: 16px;
+    filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.45));
+  }
+
+  #difficulty-badge {
+    position: absolute;
+    top: 18px;
+    right: 22px;
+    padding: 8px 18px;
+    border-radius: 999px;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    background: rgba(6, 10, 20, 0.85);
+    border: 1.5px solid rgba(255, 255, 255, 0.24);
+    color: #e2e8f0;
+  }
+
+  /* Progressive Clues */
+  #clues-panel {
+    display: none;
+    flex-direction: column;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+
+  .clue-pill {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 20px 26px;
+    border-radius: 22px;
+    background: rgba(15, 23, 42, 0.78);
+    border: 1.5px solid rgba(255, 255, 255, 0.16);
+  }
+
+  .clue-tag {
+    padding: 6px 14px;
+    border-radius: 12px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    font-size: 20px;
+    font-weight: 800;
+    color: #bae6fd;
+    flex-shrink: 0;
+  }
+
+  .clue-text {
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 1.25;
+    color: #f8fafc;
+  }
+
+  /* Bottom Action Zone */
+  #action-zone {
+    display: none;
+    height: 290px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+  }
+
+  #status-pill {
+    display: none;
+    padding: 22px 40px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.78);
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    font-size: 32px;
+    font-weight: 700;
+    color: #e2e8f0;
+  }
+
+  #countdown-box {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .ring-wrap {
+    position: relative;
+    width: 184px;
+    height: 184px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .ring-svg {
+    position: absolute;
+    inset: 0;
+    transform: rotate(-90deg);
+  }
+
+  #countdown-num {
+    font-size: 76px;
+    font-weight: 900;
+    color: #ffffff;
+    text-shadow: 0 4px 18px rgba(56, 189, 248, 0.6);
+  }
+
+  .countdown-label {
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    color: #bae6fd;
+    text-transform: uppercase;
+  }
+
+  #reveal-card {
+    display: none;
+    width: 100%;
+    padding: 28px 34px;
+    border-radius: 28px;
+    background: rgba(6, 78, 59, 0.86);
+    border: 2px solid rgba(34, 197, 94, 0.72);
+    box-shadow: 0 20px 52px rgba(16, 185, 129, 0.28);
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .reveal-country {
+    font-size: 52px;
+    font-weight: 900;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: #ffffff;
+    line-height: 1.1;
+  }
+
+  .reveal-fact {
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #d1fae5;
+  }
+
+  /* Centered Hero Card for INTRO / OUTRO */
+  #hero-center {
+    display: none;
+    margin: auto 0;
+    padding: 56px 44px;
+    text-align: center;
+    flex-direction: column;
+    align-items: center;
+    gap: 28px;
+  }
+
+  #hero-title {
+    font-size: 68px;
+    font-weight: 900;
+    line-height: 1.12;
+    color: #ffffff;
+  }
+
+  #hero-sub {
+    font-size: 34px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: #cbd5e1;
+  }
+
+  #hero-cta {
+    display: none;
+    width: 100%;
+    padding: 22px 32px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #0284c7, #10b981);
+    font-size: 32px;
+    font-weight: 800;
+    color: #ffffff;
+  }
+</style>
+</head>
+<body>
+  <img id="bg-photo" alt="" />
+  <div id="bg-vignette"></div>
+  <img id="brand-logo" alt="ShortForge" />
+
+  <main id="stage" class="stage">
+    <div id="header-block" class="header-block">
+      <div class="header-row">
+        <span id="category-pill" class="pill">GUESS THE FLAG</span>
+        <span id="round-pill" class="pill round-pill">FLAG 1 / 5</span>
+      </div>
+      <div id="progress-track" class="progress-track"></div>
+    </div>
+
+    <div id="flag-frame">
+      <img id="flag-img" alt="Country Flag" />
+      <span id="difficulty-badge">MEDIUM</span>
+    </div>
+
+    <div id="clues-panel"></div>
+
+    <div id="action-zone">
+      <div id="status-pill">Can you name this country?</div>
+      <div id="countdown-box">
+        <div class="ring-wrap">
+          <svg class="ring-svg" width="184" height="184" viewBox="0 0 184 184">
+            <circle cx="92" cy="92" r="80" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="12" />
+            <circle id="ring-arc" cx="92" cy="92" r="80" fill="none" stroke="#38bdf8" stroke-width="12" stroke-linecap="round" stroke-dasharray="502.65" stroke-dashoffset="0" />
+          </svg>
+          <span id="countdown-num">3</span>
+        </div>
+        <span class="countdown-label">LOCK IN YOUR GUESS</span>
+      </div>
+      <div id="reveal-card">
+        <div id="reveal-country" class="reveal-country">JAPAN</div>
+        <div id="reveal-fact" class="reveal-fact">The red circle represents the rising sun.</div>
+      </div>
+    </div>
+
+    <div id="hero-center" class="glass-card">
+      <span id="hero-pill" class="pill">GUESS THE FLAG</span>
+      <div id="hero-title">5 COUNTRIES</div>
+      <div id="hero-sub">Can you guess every flag before time runs out?</div>
+      <div id="hero-cta">Comment your score &amp; Subscribe!</div>
+    </div>
+  </main>
+
+<script>
+window.renderState = function(state) {
+  const bg = document.getElementById("bg-photo");
+  if (state.backgroundUrl && bg.src !== state.backgroundUrl) bg.src = state.backgroundUrl;
+
+  const logo = document.getElementById("brand-logo");
+  if (state.brand_logo_uri && logo.src !== state.brand_logo_uri) logo.src = state.brand_logo_uri;
+
+  const headerBlock = document.getElementById("header-block");
+  const flagFrame = document.getElementById("flag-frame");
+  const cluesPanel = document.getElementById("clues-panel");
+  const actionZone = document.getElementById("action-zone");
+  const heroCenter = document.getElementById("hero-center");
+  const statusPill = document.getElementById("status-pill");
+  const countdownBox = document.getElementById("countdown-box");
+  const revealCard = document.getElementById("reveal-card");
+
+  const st = String(state.stateType || "CLUE").toUpperCase();
+
+  if (st === "INTRO" || st === "OUTRO") {
+    headerBlock.style.display = "none";
+    flagFrame.style.display = "none";
+    cluesPanel.style.display = "none";
+    actionZone.style.display = "none";
+    heroCenter.style.display = "flex";
+    document.getElementById("hero-pill").textContent = state.category || "GUESS THE FLAG";
+    document.getElementById("hero-title").textContent = state.title || (st === "OUTRO" ? "HOW MANY DID YOU GET?" : "GUESS THE FLAG");
+    document.getElementById("hero-sub").textContent = state.subtitle || "";
+    const cta = document.getElementById("hero-cta");
+    if (st === "OUTRO") {
+      cta.style.display = "block";
+      cta.textContent = state.cta || "Comment your score & Subscribe!";
+    } else {
+      cta.style.display = "none";
+    }
+    return;
+  }
+
+  heroCenter.style.display = "none";
+  headerBlock.style.display = "flex";
+  flagFrame.style.display = "flex";
+  cluesPanel.style.display = "flex";
+  actionZone.style.display = "flex";
+
+  const roundIdx = Math.max(1, Number(state.roundIndex || 1));
+  const totalRounds = Math.max(1, Number(state.totalRounds || 5));
+  document.getElementById("category-pill").textContent = state.category || "GUESS THE FLAG";
+  document.getElementById("round-pill").textContent = `FLAG ${roundIdx} / ${totalRounds}`;
+
+  const track = document.getElementById("progress-track");
+  track.style.gridTemplateColumns = `repeat(${totalRounds}, 1fr)`;
+  track.innerHTML = "";
+  for (let i = 1; i <= totalRounds; i++) {
+    const seg = document.createElement("div");
+    seg.className = "progress-seg" + (i < roundIdx ? " done" : i === roundIdx ? " active" : "");
+    track.appendChild(seg);
+  }
+
+  const flagImg = document.getElementById("flag-img");
+  if (state.flagUrl && flagImg.src !== state.flagUrl) flagImg.src = state.flagUrl;
+  document.getElementById("difficulty-badge").textContent = String(state.difficulty || "MEDIUM").toUpperCase();
+
+  const clues = Array.isArray(state.clues) ? state.clues : [];
+  const visibleCount = Math.max(1, Math.min(clues.length, Number(state.visibleClues ?? clues.length)));
+  cluesPanel.innerHTML = "";
+  for (let i = 0; i < visibleCount; i++) {
+    const row = document.createElement("div");
+    row.className = "clue-pill";
+    const tag = document.createElement("span");
+    tag.className = "clue-tag";
+    tag.textContent = `CLUE ${i + 1}`;
+    const txt = document.createElement("span");
+    txt.className = "clue-text";
+    txt.textContent = clues[i];
+    row.appendChild(tag);
+    row.appendChild(txt);
+    cluesPanel.appendChild(row);
+  }
+
+  statusPill.style.display = "none";
+  countdownBox.style.display = "none";
+  revealCard.style.display = "none";
+
+  if (st === "COUNTDOWN") {
+    countdownBox.style.display = "flex";
+    const val = Math.max(1, Number(state.countdownValue || 3));
+    const maxSteps = Math.max(1, Number(state.countdownMax || 3));
+    document.getElementById("countdown-num").textContent = String(val);
+    const circ = 502.65;
+    document.getElementById("ring-arc").style.strokeDashoffset = String(circ * (1 - val / maxSteps));
+  } else if (st === "REVEAL") {
+    revealCard.style.display = "flex";
+    document.getElementById("reveal-country").textContent = String(state.countryName || "").toUpperCase();
+    document.getElementById("reveal-fact").textContent = state.flagFact || "";
+  } else {
+    statusPill.style.display = "block";
+    statusPill.textContent = state.caption || "Can you name this country?";
+  }
+};
+</script>
+</body>
+</html>

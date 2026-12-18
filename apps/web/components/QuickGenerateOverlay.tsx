@@ -959,7 +959,7 @@ export default function QuickGenerateOverlay() {
                         className="w-full rounded-2xl border border-black/[0.08] dark:border-white/[0.08] bg-black/[0.02] dark:bg-[#0E1728] px-4 py-3 text-xs font-bold text-[#111827] dark:text-[#F5F7FA] focus:border-[#1677FF] focus:outline-none cursor-pointer appearance-none pr-10 transition-all hover:border-black/[0.2] dark:hover:border-white/[0.2]"
                       >
                         {engineList.map((eng: any) => {
-                          const isLiveV1 = ["quiz", "facts", "history"].includes(eng.engineId);
+                          const isLiveV1 = ["quiz", "facts", "history", "guess-flag"].includes(eng.engineId);
                           const isDisabled = !isAdmin && !isLiveV1;
                           return (
                             <option

@@ -271,7 +271,7 @@ export async function POST(req: Request) {
 
     // Resolve and compile the Content Engine configuration before content
     // generation. The compiled ProductionSpec becomes the mission snapshot.
-    const PUBLIC_V1_ENGINES = new Set(["quiz", "facts", "history"]);
+    const PUBLIC_V1_ENGINES = new Set(["quiz", "facts", "history", "guess-flag", "guess_flag"]);
     const engineId =
       parsed.data.engineId ||
       parsed.data.contentEngine ||
@@ -405,7 +405,9 @@ export async function POST(req: Request) {
           ? "HISTORY"
           : engineId === "facts"
             ? "FACTS"
-            : parsed.data.contentType || "MOTIVATIONAL",
+            : engineId === "guess-flag" || engineId === "guess_flag"
+              ? "GUESS_FLAG"
+              : parsed.data.contentType || "MOTIVATIONAL",
       quizData: isQuizContent
         ? {
             hook: parsed.data.hook ?? "",
