@@ -140,6 +140,9 @@ export async function GET(
             headers,
           });
         }
+        console.warn(`[MediaVideo] B2/S3 upstream failed for ${jobId}: status=${upstream.status}`);
+      } else {
+        console.warn(`[MediaVideo] No casUri for ${jobId}: manifestFound=${!!manifest}`);
       }
       if ((manifest as any)?.cloudinaryUrl) {
         return NextResponse.redirect((manifest as any).cloudinaryUrl, 302);
@@ -147,6 +150,46 @@ export async function GET(
     } catch (err: any) {
       console.warn(`[MediaVideo] S3/B2 fallback failed for ${jobId}:`, err?.message || err);
     }
+
+    // Fallback: proxy Range request to orchestrator (box1) when local/B2 CAS misses
+    const orchestratorUrl = (process.env.ORCHESTRATOR_URL || "").trim().replace(/\/+$/, "");
+    if (orchestratorUrl) {
+      try {
+        const proxyHeaders: Record<string, string> = {};
+        const rangeHeader = _req.headers.get("range");
+        if (rangeHeader) proxyHeaders["Range"] = rangeHeader;
+        const internalSecret = (process.env.INTERNAL_API_SECRET_KEY || "").trim();
+        if (internalSecret) {
+          proxyHeaders["Authorization"] = `Bearer ${internalSecret}`;
+        } else {
+          const cookieHeader = _req.headers.get("cookie");
+          if (cookieHeader) proxyHeaders["Cookie"] = cookieHeader;
+        }
+        const upstream = await fetch(`${orchestratorUrl}/api/media/video/${encodeURIComponent(jobId)}`, {
+          headers: proxyHeaders,
+        });
+        if ((upstream.ok || upstream.status === 206) && upstream.body) {
+          const headers: Record<string, string> = {
+            "Content-Type": upstream.headers.get("content-type") || "video/mp4",
+            "Content-Disposition": "inline",
+            "Accept-Ranges": "bytes",
+            "Cache-Control": rangeHeader ? "no-cache" : "public, max-age=0, must-revalidate",
+          };
+          const len = upstream.headers.get("content-length");
+          if (len) headers["Content-Length"] = len;
+          const contentRange = upstream.headers.get("content-range");
+          if (contentRange) headers["Content-Range"] = contentRange;
+          return new NextResponse(upstream.body as any, {
+            status: upstream.status === 206 ? 206 : 200,
+            headers,
+          });
+        }
+        console.warn(`[MediaVideo] Orchestrator proxy failed for ${jobId}: status=${upstream.status}`);
+      } catch (proxyErr: any) {
+        console.warn(`[MediaVideo] Orchestrator proxy error for ${jobId}:`, proxyErr?.message || proxyErr);
+      }
+    }
+
     return NextResponse.json(
       { error: "Video not found", jobId },
       { status: 404 }

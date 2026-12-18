@@ -74,4 +74,40 @@ describe("S3CasDriver B2_ENDPOINT fallback & /api/media/video/[jobId] Range stre
       { headers: { Range: "bytes=0-7" } },
     );
   });
+
+  it("falls back to ORCHESTRATOR_URL Range proxy when B2/manifest misses", async () => {
+    mockReadJobManifest.mockResolvedValue(null);
+    process.env.ORCHESTRATOR_URL = "https://box1.instabox.test";
+    process.env.INTERNAL_API_SECRET_KEY = "test-internal-secret";
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 206,
+        headers: {
+          "Content-Type": "video/mp4",
+          "Content-Length": "4",
+          "Content-Range": "bytes 0-3/10272456",
+        },
+      }),
+    );
+    global.fetch = fetchMock as any;
+
+    const req = new Request("https://shortforge.gokul.software/api/media/video/job_2fd4daa9b0c6f973", {
+      headers: { Range: "bytes=0-3" },
+    });
+    const res = await GET(req, { params: Promise.resolve({ jobId: "job_2fd4daa9b0c6f973" }) });
+
+    expect(res.status).toBe(206);
+    expect(res.headers.get("Content-Type")).toBe("video/mp4");
+    expect(res.headers.get("Content-Range")).toBe("bytes 0-3/10272456");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://box1.instabox.test/api/media/video/job_2fd4daa9b0c6f973",
+      {
+        headers: {
+          Range: "bytes=0-3",
+          Authorization: "Bearer test-internal-secret",
+        },
+      },
+    );
+  });
 });
