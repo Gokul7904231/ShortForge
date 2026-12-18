@@ -139,6 +139,17 @@ const SYSTEM_ENGINES_METADATA: Record<
       supportsGeoMode: false,
     },
   },
+  coding: {
+    name: "Coding & Tech Engine",
+    description: "IDE code walkthroughs, bug breakdowns, and clean fixes.",
+    category: "EXPLAINER",
+    capabilities: {
+      supportsDraftReview: true,
+      supportsQuestionEditing: false,
+      supportsMultipleTopics: false,
+      supportsGeoMode: false,
+    },
+  },
 };
 
 export interface UserContext {
