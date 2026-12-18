@@ -204,7 +204,8 @@ export class RenderArtifactVerifier {
             !r.safe &&
             r.category !== "TOPO_MATTE" &&
             r.category !== "NEURAL_MATTE" &&
-            r.category !== "TERMINAL_MATTE",
+            r.category !== "TERMINAL_MATTE" &&
+            r.category !== "BRAND_MATTE",
         );
         if (unsafe) {
           throw new Error(

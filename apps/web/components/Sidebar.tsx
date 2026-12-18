@@ -150,7 +150,7 @@ export default function Sidebar() {
                 const isComingSoonEngine =
                   route.badge === "SOON" ||
                   (isEngineSection &&
-                    !["engines-index", "engines-quiz", "engines-facts", "engines-history", "engines-guess-flag", "engines-psychology", "engines-coding"].includes(route.id) &&
+                    !["engines-index", "engines-quiz", "engines-facts", "engines-history", "engines-guess-flag", "engines-psychology", "engines-coding", "engines-guess-logo"].includes(route.id) &&
                     route.href.startsWith("/engines/"));
                 return (
                   <Link

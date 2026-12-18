@@ -55,6 +55,7 @@ import {
   NEURAL_MATTE_FALLBACK_URL,
 } from "./psychology-helpers";
 import { buildCodingScript, TERMINAL_MATTE_FALLBACK_URL } from "./coding-helpers";
+import { buildGuessLogoRounds, BRAND_MATTE_FALLBACK_URL } from "./guess-logo-helpers";
 import { verifyVisualImageSafety } from "../verification/VisualSafetyGate";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
@@ -1465,6 +1466,7 @@ export class OverseerControlPlane {
           scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
         ).toLowerCase();
         const isGuessFlagF03 = engineHintF03.includes("guess-flag") || engineHintF03.includes("guess_flag");
+        const isGuessLogoF03 = engineHintF03.includes("guess-logo") || engineHintF03.includes("guess_logo");
         const isCodingF03 = engineHintF03.includes("coding") || engineHintF03 === "code";
         const isPsychologyF03 = !isCodingF03 && (engineHintF03.includes("psychology") || engineHintF03.includes("why-you-do-this"));
         const flagRoundsF03 = isGuessFlagF03
@@ -1503,13 +1505,13 @@ export class OverseerControlPlane {
               : `${topicText} ${String(req.prompt_text || "")}`.trim();
           const rejectedUrls = new Set<string>(usedUrls);
 
-          if (isCodingF03) {
-            chosenUrl = TERMINAL_MATTE_FALLBACK_URL;
+          if (isCodingF03 || isGuessLogoF03) {
+            chosenUrl = isGuessLogoF03 ? BRAND_MATTE_FALLBACK_URL : TERMINAL_MATTE_FALLBACK_URL;
             visualSafetyReceipts.push({
               url: chosenUrl,
               safe: true,
-              category: "TERMINAL_MATTE",
-              reason: "DETERMINISTIC_TERMINAL_MATTE",
+              category: isGuessLogoF03 ? "BRAND_MATTE" : "TERMINAL_MATTE",
+              reason: isGuessLogoF03 ? "DETERMINISTIC_BRAND_MATTE" : "DETERMINISTIC_TERMINAL_MATTE",
             });
           } else {
           for (const q of queryCandidates) {
@@ -1638,15 +1640,17 @@ export class OverseerControlPlane {
         const modeF04 =
           engineHintF04.includes("guess-flag") || engineHintF04.includes("guess_flag")
             ? "guess-flag"
-            : engineHintF04.includes("coding") || engineHintF04 === "code"
-              ? "coding"
-              : engineHintF04.includes("psychology") || engineHintF04.includes("why-you-do-this")
-                ? "psychology"
-                : engineHintF04.includes("quiz")
-                  ? "quiz"
-                  : engineHintF04.includes("history")
-                    ? "history"
-                    : "facts";
+            : engineHintF04.includes("guess-logo") || engineHintF04.includes("guess_logo")
+              ? "guess-logo"
+              : engineHintF04.includes("coding") || engineHintF04 === "code"
+                ? "coding"
+                : engineHintF04.includes("psychology") || engineHintF04.includes("why-you-do-this")
+                  ? "psychology"
+                  : engineHintF04.includes("quiz")
+                    ? "quiz"
+                    : engineHintF04.includes("history")
+                      ? "history"
+                      : "facts";
 
         const resolvedVisuals: Array<{ imageUrl: string; text?: string; imagePrompt?: string }> =
           Array.isArray(scope.scenes) && scope.scenes.length > 0
@@ -1759,6 +1763,73 @@ export class OverseerControlPlane {
               headline: "QUIZ COMPLETED",
               subheadline: `How many did you get right out of ${totalQ}?`,
               cta: "Comment your score & Subscribe!",
+            },
+          });
+        } else if (modeF04 === "guess-logo") {
+          const logoRounds = buildGuessLogoRounds(String(scope.topic || "Iconic Tech Logos Challenge"), 5);
+          const totalL = logoRounds.length;
+          const matteUrl = resolvedVisuals[0]?.imageUrl || BRAND_MATTE_FALLBACK_URL;
+          structuredBeats.push({
+            sceneId: "guess_logo_intro",
+            recipeId: "INTRO",
+            narration: `Can you recognize all ${totalL} iconic brand logos before the blur clears? Let's test your eye!`,
+            durationSeconds: 3.5,
+            imageUrl: matteUrl,
+            props: {
+              category: "GUESS THE LOGO",
+              headline: `GUESS THE LOGO — ${totalL} ICONIC BRANDS`,
+              subheadline: cleanStr(scope.topic || "Can you recognize all 5 before the blur clears?", 100),
+            },
+          });
+          logoRounds.forEach((round, ri) => {
+            const clueNarration = `Logo ${ri + 1} of ${totalL}. ${round.clues[0]}. ${round.clues[1]}.`;
+            const baseProps = {
+              category: "GUESS THE LOGO",
+              round_index: ri + 1,
+              total_rounds: totalL,
+              difficulty: round.difficulty,
+              clues: round.clues,
+              brand_name: round.brandName,
+              logo_fact: round.logoFact,
+              logo_image: round.logoUrl,
+              slug: round.slug,
+            };
+            structuredBeats.push({
+              sceneId: `logo_clue_${ri + 1}`,
+              recipeId: "LOGO_CLUE",
+              narration: clueNarration,
+              durationSeconds: 4.5,
+              imageUrl: matteUrl,
+              props: baseProps,
+            });
+            structuredBeats.push({
+              sceneId: `logo_countdown_${ri + 1}`,
+              recipeId: "COUNTDOWN",
+              narration: "Three. Two. One.",
+              durationSeconds: 3.0,
+              imageUrl: matteUrl,
+              props: baseProps,
+            });
+            structuredBeats.push({
+              sceneId: `logo_reveal_${ri + 1}`,
+              recipeId: "LOGO_REVEAL",
+              narration: `It is ${round.brandName}! ${round.logoFact}`,
+              durationSeconds: 4.0,
+              imageUrl: matteUrl,
+              props: baseProps,
+            });
+          });
+          structuredBeats.push({
+            sceneId: "guess_logo_outro",
+            recipeId: "OUTRO",
+            narration: `How many of those ${totalL} logos did you recognize? Drop your score in the comments!`,
+            durationSeconds: 3.5,
+            imageUrl: matteUrl,
+            props: {
+              category: "GAME COMPLETE",
+              headline: "HOW MANY DID YOU RECOGNIZE?",
+              subheadline: "Comment your score out of 5!",
+              cta: "Follow for daily logo challenges!",
             },
           });
         } else if (modeF04 === "coding") {
@@ -2179,15 +2250,17 @@ export class OverseerControlPlane {
         const resolvedCompositionType =
           engineHint.includes("guess-flag") || engineHint.includes("guess_flag")
             ? "GUESS_FLAG_SHORTS"
-            : engineHint.includes("coding") || engineHint === "code"
-              ? "CODING_SHORTS"
-              : engineHint.includes("psychology") || engineHint.includes("why-you-do-this")
-                ? "PSYCHOLOGY_SHORTS"
-                : engineHint.includes("quiz")
-                  ? "QUIZ_SHORTS"
-                  : engineHint.includes("history")
-                    ? "HISTORY_SHORTS"
-                    : "FACTS_SHORTS";
+            : engineHint.includes("guess-logo") || engineHint.includes("guess_logo")
+              ? "GUESS_LOGO_SHORTS"
+              : engineHint.includes("coding") || engineHint === "code"
+                ? "CODING_SHORTS"
+                : engineHint.includes("psychology") || engineHint.includes("why-you-do-this")
+                  ? "PSYCHOLOGY_SHORTS"
+                  : engineHint.includes("quiz")
+                    ? "QUIZ_SHORTS"
+                    : engineHint.includes("history")
+                      ? "HISTORY_SHORTS"
+                      : "FACTS_SHORTS";
 
         let visualAssetsList = (scope.scenes || []).map((s: any, idx: number) => {
           if (!s.imageUrl || !String(s.imageUrl).startsWith("https://")) {
@@ -2244,15 +2317,17 @@ export class OverseerControlPlane {
         const v2TemplateForComp =
           resolvedCompositionType === "GUESS_FLAG_SHORTS"
             ? "guess_flag.interactive.v2"
-            : resolvedCompositionType === "CODING_SHORTS"
-              ? "coding.explainer.v2"
-              : resolvedCompositionType === "PSYCHOLOGY_SHORTS"
-                ? "psychology.editorial.v2"
-                : resolvedCompositionType === "QUIZ_SHORTS"
-                  ? "quiz.universal.cinematic.v2"
-                  : resolvedCompositionType === "HISTORY_SHORTS"
-                    ? "history.editorial.v2"
-                    : "facts.editorial.v2";
+            : resolvedCompositionType === "GUESS_LOGO_SHORTS"
+              ? "guess_logo.interactive.v2"
+              : resolvedCompositionType === "CODING_SHORTS"
+                ? "coding.explainer.v2"
+                : resolvedCompositionType === "PSYCHOLOGY_SHORTS"
+                  ? "psychology.editorial.v2"
+                  : resolvedCompositionType === "QUIZ_SHORTS"
+                    ? "quiz.universal.cinematic.v2"
+                    : resolvedCompositionType === "HISTORY_SHORTS"
+                      ? "history.editorial.v2"
+                      : "facts.editorial.v2";
 
         if (structuredBeats.length > 0) {
           let cursorSec = 0;

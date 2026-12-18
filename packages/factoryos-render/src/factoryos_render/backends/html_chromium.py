@@ -32,6 +32,7 @@ EDITORIAL_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "edito
 GUESS_FLAG_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "guess_flag_v2.html"
 PSYCHOLOGY_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "psychology_v2.html"
 CODE_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "code_v2.html"
+GUESS_LOGO_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "guess_logo_v2.html"
 
 
 def _resolve_brand_logo_path(intent: RenderIntent) -> str:
@@ -159,6 +160,90 @@ def _resolve_correct_index(props: Dict[str, Any]) -> int:
             if str(opt).strip().lower() == ans:
                 return i
     return -1
+
+
+def _is_guess_logo_intent(intent: RenderIntent) -> bool:
+    meta_tid = str((intent.metadata or {}).get("template_id") or "").lower()
+    if any(k in meta_tid for k in ("guess_logo", "guess-logo")):
+        return True
+    for s in intent.scenes:
+        tid = str(s.template_id or "").lower()
+        if any(k in tid for k in ("guess_logo", "guess-logo")):
+            return True
+    return False
+
+
+def _resolve_brand_svg_path(scene: SceneIntent) -> Optional[str]:
+    for sh in scene.shots:
+        props = sh.props or {}
+        for key in ("logo_image", "logo_path", "logo_url"):
+            val = props.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return None
+
+
+def _build_guess_logo_states(
+    scene: SceneIntent,
+    bg_data_uri: str,
+    logo_data_uri: Optional[str],
+    round_index: int,
+    total_rounds: int,
+) -> List[Tuple[Dict[str, Any], float]]:
+    shot = scene.shots[0] if scene.shots else None
+    recipe = (shot.recipe_id if shot else "LOGO_CLUE").upper()
+    props = dict(shot.props or {}) if shot else {}
+    dur = max(0.5, float(scene.duration_seconds or 2.0))
+
+    if recipe in ("KINETIC_HOOK", "INTRO", "HOOK"):
+        return [({
+            "stateType": "INTRO",
+            "backgroundUrl": bg_data_uri,
+            "category": props.get("category") or "GUESS THE LOGO",
+            "title": props.get("headline") or props.get("title") or "GUESS THE LOGO — 5 ICONIC BRANDS",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+        }, dur)]
+
+    if recipe in ("OUTRO", "OUTRO_CTA"):
+        return [({
+            "stateType": "OUTRO",
+            "backgroundUrl": bg_data_uri,
+            "category": props.get("category") or "GAME COMPLETE",
+            "title": props.get("headline") or props.get("title") or "HOW MANY DID YOU RECOGNIZE?",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+            "cta": props.get("cta") or "Comment your score & Subscribe!",
+        }, dur)]
+
+    if not logo_data_uri:
+        raise AssetResolutionError(f"Guess-the-Logo scene '{scene.scene_id}' missing required brand logo asset.")
+
+    clues = [str(c).strip() for c in (props.get("clues") or []) if str(c).strip()][:3]
+    if not clues:
+        clues = ["Recognize this iconic brand silhouette and color."]
+
+    base: Dict[str, Any] = {
+        "backgroundUrl": bg_data_uri,
+        "logoUrl": logo_data_uri,
+        "category": props.get("category") or "GUESS THE LOGO",
+        "roundIndex": props.get("round_index") or round_index,
+        "totalRounds": props.get("total_rounds") or total_rounds,
+        "difficulty": props.get("difficulty") or "MEDIUM",
+        "clues": clues,
+        "brandName": props.get("brand_name") or props.get("brandName") or "",
+        "logoFact": props.get("logo_fact") or props.get("logoFact") or "",
+    }
+
+    if recipe in ("LOGO_REVEAL", "REVEAL"):
+        return [({**base, "stateType": "REVEAL"}, dur)]
+
+    if recipe == "COUNTDOWN":
+        return [
+            ({**base, "stateType": "COUNTDOWN", "countdownSec": 3}, dur / 3.0),
+            ({**base, "stateType": "COUNTDOWN", "countdownSec": 2}, dur / 3.0),
+            ({**base, "stateType": "COUNTDOWN", "countdownSec": 1}, dur / 3.0),
+        ]
+
+    return [({**base, "stateType": "CLUE"}, dur)]
 
 
 def _is_coding_intent(intent: RenderIntent) -> bool:
@@ -292,7 +377,7 @@ def _build_psychology_states(
 def _is_editorial_intent(intent: RenderIntent) -> Optional[str]:
     for s in intent.scenes:
         tid = str(s.template_id or "").lower()
-        if "guess_flag" in tid or "guess-flag" in tid or "psychology" in tid or "coding" in tid:
+        if "guess_flag" in tid or "guess-flag" in tid or "guess_logo" in tid or "guess-logo" in tid or "psychology" in tid or "coding" in tid:
             return None
         if "history" in tid:
             return "history"
@@ -567,19 +652,24 @@ class HtmlChromiumBackend:
         brand_logo_uri = _validate_logo_to_data_uri(brand_logo_path)
 
         guess_flag_mode = _is_guess_flag_intent(intent)
-        coding_mode = False if guess_flag_mode else _is_coding_intent(intent)
-        psychology_mode = False if (guess_flag_mode or coding_mode) else _is_psychology_intent(intent)
-        editorial_mode = None if (guess_flag_mode or coding_mode or psychology_mode) else _is_editorial_intent(intent)
+        guess_logo_mode = False if guess_flag_mode else _is_guess_logo_intent(intent)
+        coding_mode = False if (guess_flag_mode or guess_logo_mode) else _is_coding_intent(intent)
+        psychology_mode = False if (guess_flag_mode or guess_logo_mode or coding_mode) else _is_psychology_intent(intent)
+        editorial_mode = None if (guess_flag_mode or guess_logo_mode or coding_mode or psychology_mode) else _is_editorial_intent(intent)
         active_template = (
             GUESS_FLAG_TEMPLATE_PATH
             if guess_flag_mode
             else (
-                CODE_TEMPLATE_PATH
-                if coding_mode
+                GUESS_LOGO_TEMPLATE_PATH
+                if guess_logo_mode
                 else (
-                    PSYCHOLOGY_TEMPLATE_PATH
-                    if psychology_mode
-                    else (EDITORIAL_TEMPLATE_PATH if editorial_mode else self.template_path)
+                    CODE_TEMPLATE_PATH
+                    if coding_mode
+                    else (
+                        PSYCHOLOGY_TEMPLATE_PATH
+                        if psychology_mode
+                        else (EDITORIAL_TEMPLATE_PATH if editorial_mode else self.template_path)
+                    )
                 )
             )
         )
@@ -602,6 +692,10 @@ class HtmlChromiumBackend:
             1 for s in intent.scenes
             if s.shots and s.shots[0].recipe_id.upper() in ("FLAG_CLUE", "FLAG_ROUND")
         ) or 5
+        total_logo_rounds = sum(
+            1 for s in intent.scenes
+            if s.shots and s.shots[0].recipe_id.upper() in ("LOGO_CLUE", "LOGO_ROUND")
+        ) or 5
 
         scene_bg_uris: List[str] = []
         scene_flag_uris: List[Optional[str]] = []
@@ -623,6 +717,12 @@ class HtmlChromiumBackend:
                     if fpath not in flag_cache:
                         flag_cache[fpath] = _validate_flag_to_data_uri(fpath)
                     flag_uri = flag_cache[fpath]
+            elif guess_logo_mode:
+                lpath = _resolve_brand_svg_path(s)
+                if lpath:
+                    if lpath not in flag_cache:
+                        flag_cache[lpath] = _validate_and_to_data_uri(lpath)[0]
+                    flag_uri = flag_cache[lpath]
             scene_flag_uris.append(flag_uri)
             recipe_u = s.shots[0].recipe_id.upper() if s.shots else ""
             if recipe_u == "QUESTION_CARD":
@@ -697,6 +797,17 @@ class HtmlChromiumBackend:
                                 scene_flag_uris[s_idx],
                                 max(1, flag_round_num),
                                 total_flag_rounds,
+                            )
+                        elif guess_logo_mode:
+                            recipe_u = scene_copy.shots[0].recipe_id.upper() if scene_copy.shots else ""
+                            if recipe_u in ("LOGO_CLUE", "LOGO_ROUND"):
+                                flag_round_num += 1
+                            states = _build_guess_logo_states(
+                                scene_copy,
+                                scene_bg_uris[s_idx],
+                                scene_flag_uris[s_idx],
+                                max(1, flag_round_num),
+                                total_logo_rounds,
                             )
                         elif coding_mode:
                             recipe_u = scene_copy.shots[0].recipe_id.upper() if scene_copy.shots else ""
