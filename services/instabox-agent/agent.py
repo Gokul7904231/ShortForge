@@ -289,19 +289,43 @@ class _SSRFValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def download_asset_safe(url: str, dest_path: Path, max_bytes: int = MAX_ASSET_BYTES) -> Path:
-    """Download external asset with strict SSRF protection (including redirects) and bounded transfer size."""
+    """Download external asset with strict SSRF protection, per-workspace URL dedup, and 429 retry."""
     _validate_ssrf_url(url)
 
-    opener = urllib.request.build_opener(_SSRFValidatingRedirectHandler())
-    req = urllib.request.Request(url, headers={"User-Agent": "ShortForge-InstaBox-Worker/1.0"})
-    with opener.open(req, timeout=30) as resp, open(dest_path, "wb") as out:
-        total_read = 0
-        while chunk := resp.read(65536):
-            total_read += len(chunk)
-            if total_read > max_bytes:
-                raise ValueError(f"Asset exceeded maximum allowed download size of {max_bytes} bytes")
-            out.write(chunk)
+    cache_dir = dest_path.parent / ".url_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+    cached_file = cache_dir / f"{url_hash}{dest_path.suffix or '.bin'}"
+    if cached_file.is_file() and cached_file.stat().st_size > 0:
+        shutil.copy2(cached_file, dest_path)
+        return dest_path
 
+    opener = urllib.request.build_opener(_SSRFValidatingRedirectHandler())
+    last_err: Optional[Exception] = None
+    for attempt in range(3):
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "ShortForge-InstaBox-Worker/1.0 (https://shortforge.gokul.software)"},
+        )
+        try:
+            with opener.open(req, timeout=30) as resp, open(dest_path, "wb") as out:
+                total_read = 0
+                while chunk := resp.read(65536):
+                    total_read += len(chunk)
+                    if total_read > max_bytes:
+                        raise ValueError(f"Asset exceeded maximum allowed download size of {max_bytes} bytes")
+                    out.write(chunk)
+            shutil.copy2(dest_path, cached_file)
+            return dest_path
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if exc.code in (429, 503) and attempt < 2:
+                retry_after = float(exc.headers.get("Retry-After") or (1.5 * (attempt + 1)))
+                time.sleep(min(5.0, max(1.0, retry_after)))
+                continue
+            raise
+    if last_err:
+        raise last_err
     return dest_path
 
 
