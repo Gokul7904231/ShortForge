@@ -123,9 +123,10 @@ describe("InstaBox V2 Template & F07 Quarantine-to-Promote Wiring", () => {
       body: JSON.stringify({ topic: "Morning grind", engineId: "motivation" }),
     });
     const userRes = await POST(userReq);
-    expect(userRes.status).toBe(403);
+    expect(userRes.status).toBe(400);
     const userJson = await userRes.json();
-    expect(userJson.code).toBe("ENGINE_EXPERIMENTAL_GATED");
+    expect(userJson.code).toBe("ENGINE_COMING_SOON");
+    expect(userJson.error).toContain("Coming Soon");
 
     // Admin request is permitted past the experimental gate (reaches EngineRegistry check)
     (verifySession as any).mockResolvedValue({

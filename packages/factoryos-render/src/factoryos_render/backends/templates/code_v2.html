@@ -1,0 +1,579 @@
+<!-- CANONICAL CODING EXPLAINER TEMPLATE: coding.explainer.v2 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1080, height=1920, initial-scale=1.0" />
+<title>ShortForge Coding & Tech V2</title>
+<style>
+  :root {
+    --cyan: #06b6d4;
+    --emerald: #10b981;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --bg-card: rgba(13, 21, 38, 0.86);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #070b14;
+    color: #f8fafc;
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #bg-photo {
+    position: fixed;
+    inset: 0;
+    width: 1080px;
+    height: 1920px;
+    object-fit: cover;
+    z-index: 0;
+  }
+
+  #bg-vignette {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    background:
+      linear-gradient(90deg, rgba(7, 11, 20, 0.92) 0%, rgba(7, 11, 20, 0.72) 4.5%, rgba(7, 11, 20, 0) 9%),
+      linear-gradient(90deg, rgba(7, 11, 20, 0) 84%, rgba(7, 11, 20, 0.88) 90%, rgba(7, 11, 20, 0.96) 100%),
+      linear-gradient(180deg, rgba(7, 11, 20, 0.82) 0%, rgba(7, 11, 20, 0.4) 48%, rgba(7, 11, 20, 0.88) 100%);
+  }
+
+  #brand-logo {
+    position: fixed;
+    bottom: 64px;
+    right: 56px;
+    top: auto;
+    left: auto;
+    width: 56px;
+    height: 56px;
+    z-index: 15;
+    opacity: 0.85;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.65));
+  }
+
+  #stage, .stage {
+    position: fixed;
+    top: 200px;
+    left: 60px;
+    width: 876px;
+    height: 1360px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+
+  .header-block {
+    display: none;
+    flex-direction: column;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+
+  .header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 11px 22px;
+    border-radius: 999px;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    background: rgba(6, 182, 212, 0.18);
+    border: 1.5px solid rgba(6, 182, 212, 0.55);
+    color: #a5f3fc;
+  }
+
+  .lang-pill {
+    padding: 11px 20px;
+    border-radius: 999px;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    background: rgba(16, 185, 129, 0.18);
+    border: 1.5px solid rgba(16, 185, 129, 0.5);
+    color: #a7f3d0;
+  }
+
+  .step-pill {
+    padding: 11px 22px;
+    border-radius: 999px;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    background: rgba(13, 21, 38, 0.9);
+    border: 1.5px solid rgba(148, 163, 184, 0.28);
+    color: #e2e8f0;
+  }
+
+  .progress-track {
+    display: flex;
+    gap: 10px;
+    width: 100%;
+    height: 8px;
+  }
+
+  .progress-seg {
+    flex: 1;
+    height: 100%;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .progress-seg.done { background: var(--emerald); }
+  .progress-seg.active { background: var(--cyan); box-shadow: 0 0 12px rgba(6, 182, 212, 0.7); }
+
+  /* Intro / Outro Splash */
+  .hero-splash {
+    display: none;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 28px;
+    padding: 60px 52px;
+    margin: auto 0;
+    background: var(--bg-card);
+    border: 1.5px solid rgba(6, 182, 212, 0.35);
+    border-radius: 28px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }
+
+  .hero-title {
+    font-size: 66px;
+    line-height: 1.2;
+    padding: 4px 0;
+    font-weight: 900;
+    letter-spacing: -0.02em;
+    color: #ffffff;
+  }
+
+  .hero-subtitle {
+    font-size: 36px;
+    line-height: 1.32;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+
+  .hero-cta {
+    display: inline-flex;
+    align-items: center;
+    padding: 18px 34px;
+    border-radius: 18px;
+    font-size: 28px;
+    font-weight: 800;
+    background: linear-gradient(135deg, #06b6d4, #10b981);
+    color: #041318;
+    box-shadow: 0 12px 28px rgba(6, 182, 212, 0.4);
+  }
+
+  /* IDE Editor + Callout Layout */
+  .dev-shell {
+    display: none;
+    flex-direction: column;
+    gap: 24px;
+    margin: auto 0;
+    width: 100%;
+  }
+
+  .ide-window {
+    background: rgba(11, 17, 32, 0.94);
+    border: 1.5px solid rgba(56, 189, 248, 0.3);
+    border-radius: 24px;
+    overflow: hidden;
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.58);
+  }
+
+  .ide-titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 24px;
+    background: rgba(15, 23, 42, 0.95);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  }
+
+  .ide-dots {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+  }
+
+  .dot { width: 14px; height: 14px; border-radius: 999px; }
+  .dot-red { background: #ef4444; }
+  .dot-amber { background: #f59e0b; }
+  .dot-green { background: #22c55e; }
+
+  .ide-filename {
+    font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", "Consolas", monospace;
+    font-size: 22px;
+    font-weight: 700;
+    color: #94a3b8;
+    background: rgba(30, 41, 59, 0.8);
+    padding: 6px 16px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.18);
+  }
+
+  .ide-code {
+    padding: 24px 0;
+    font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", "Consolas", monospace;
+    font-size: 28px;
+    line-height: 1.48;
+    overflow: hidden;
+  }
+
+  .code-line {
+    display: flex;
+    align-items: baseline;
+    padding: 4px 24px 4px 20px;
+    border-left: 5px solid transparent;
+    transition: opacity 0.15s ease;
+    white-space: pre;
+    overflow: hidden;
+  }
+
+  .code-line.dimmed { opacity: 0.48; }
+
+  .code-line.hl-info {
+    background: rgba(6, 182, 212, 0.14);
+    border-left-color: #06b6d4;
+    opacity: 1;
+  }
+
+  .code-line.hl-bug {
+    background: rgba(239, 68, 68, 0.16);
+    border-left-color: #ef4444;
+    opacity: 1;
+  }
+
+  .code-line.hl-fix {
+    background: rgba(16, 185, 129, 0.16);
+    border-left-color: #10b981;
+    opacity: 1;
+  }
+
+  .ln {
+    width: 44px;
+    flex-shrink: 0;
+    color: #64748b;
+    font-size: 22px;
+    user-select: none;
+  }
+
+  .code-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Offline One-Dark / Tokyo-Night Token Colors */
+  .tok-kw { color: #c084fc; font-weight: 700; }
+  .tok-str { color: #86efac; }
+  .tok-num { color: #fbbf24; }
+  .tok-com { color: #64748b; font-style: italic; }
+  .tok-fn { color: #38bdf8; }
+  .tok-op { color: #94a3b8; }
+
+  /* Lower Callout / Terminal Drawer */
+  .callout-card {
+    background: var(--bg-card);
+    border: 1.5px solid rgba(148, 163, 184, 0.24);
+    border-radius: 24px;
+    padding: 34px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48);
+  }
+
+  .callout-badge {
+    display: inline-flex;
+    align-self: flex-start;
+    padding: 8px 20px;
+    border-radius: 10px;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    background: rgba(6, 182, 212, 0.2);
+    border: 1.5px solid rgba(6, 182, 212, 0.55);
+    color: #a5f3fc;
+  }
+
+  .callout-badge.bug {
+    background: rgba(239, 68, 68, 0.2);
+    border-color: rgba(239, 68, 68, 0.55);
+    color: #fecaca;
+  }
+
+  .callout-badge.fix {
+    background: rgba(16, 185, 129, 0.22);
+    border-color: rgba(16, 185, 129, 0.58);
+    color: #a7f3d0;
+  }
+
+  .callout-headline {
+    font-size: 44px;
+    line-height: 1.22;
+    padding: 2px 0;
+    font-weight: 900;
+    color: #ffffff;
+  }
+
+  .callout-body {
+    font-size: 32px;
+    line-height: 1.35;
+    font-weight: 600;
+    color: #e2e8f0;
+  }
+
+  .terminal-box {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    padding: 20px 24px;
+    border-radius: 16px;
+    background: #04070e;
+    border: 1.5px solid rgba(16, 185, 129, 0.42);
+    font-family: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", "Consolas", monospace;
+  }
+
+  .terminal-label {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: #34d399;
+  }
+
+  .terminal-out {
+    font-size: 26px;
+    line-height: 1.38;
+    color: #f8fafc;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+</style>
+</head>
+<body>
+  <img id="bg-photo" alt="Developer Grid" />
+  <div id="bg-vignette"></div>
+  <img id="brand-logo" alt="ShortForge" />
+
+  <div id="stage" class="stage">
+    <div id="header-block" class="header-block">
+      <div class="header-row">
+        <div class="header-left">
+          <div id="category-pill" class="pill">CODING &amp; TECH</div>
+          <div id="lang-pill" class="lang-pill">PYTHON</div>
+        </div>
+        <div id="step-pill" class="step-pill">STEP 1 / 4</div>
+      </div>
+      <div id="progress-track" class="progress-track"></div>
+    </div>
+
+    <div id="hero-splash" class="hero-splash">
+      <div id="hero-badge" class="pill">CODING &amp; TECH</div>
+      <div id="hero-title" class="hero-title"></div>
+      <div id="hero-subtitle" class="hero-subtitle"></div>
+      <div id="hero-cta" class="hero-cta" style="display:none;"></div>
+    </div>
+
+    <div id="dev-shell" class="dev-shell">
+      <div id="ide-window" class="ide-window">
+        <div class="ide-titlebar">
+          <div class="ide-dots">
+            <span class="dot dot-red"></span>
+            <span class="dot dot-amber"></span>
+            <span class="dot dot-green"></span>
+          </div>
+          <div id="ide-filename" class="ide-filename">snippet.py</div>
+        </div>
+        <div id="ide-code" class="ide-code"></div>
+      </div>
+
+      <div id="callout-card" class="callout-card">
+        <div id="callout-badge" class="callout-badge">PROBLEM</div>
+        <div id="callout-headline" class="callout-headline"></div>
+        <div id="callout-body" class="callout-body"></div>
+        <div id="terminal-box" class="terminal-box">
+          <div class="terminal-label">&#9654; OUTPUT</div>
+          <div id="terminal-out" class="terminal-out"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const KW_SET = new Set([
+    "def", "return", "if", "else", "elif", "for", "while", "in", "is", "not", "and", "or",
+    "None", "True", "False", "import", "from", "as", "class", "try", "except", "with",
+    "const", "let", "var", "function", "async", "await", "new", "throw", "SELECT", "FROM",
+    "WHERE", "JOIN", "ON", "GROUP", "BY", "ORDER", "LIMIT", "INSERT", "INTO", "VALUES",
+    "null", "undefined", "true", "false", "console", "print", "Promise", "setTimeout"
+  ]);
+
+  function escapeHtml(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function highlightLine(rawLine) {
+    const commentIdx = (() => {
+      const hash = rawLine.indexOf("#");
+      const slash = rawLine.indexOf("//");
+      const sqlDash = rawLine.indexOf("--");
+      const candidates = [hash, slash, sqlDash].filter((i) => i >= 0);
+      return candidates.length ? Math.min(...candidates) : -1;
+    })();
+
+    const codePart = commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine;
+    const commentPart = commentIdx >= 0 ? rawLine.slice(commentIdx) : "";
+
+    const tokenRegex = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b(?=\s*\()|\b[A-Za-z_][A-Za-z0-9_]*\b|[=+\-*/<>!&|.:]+)/g;
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = tokenRegex.exec(codePart)) !== null) {
+      if (m.index > last) {
+        out += escapeHtml(codePart.slice(last, m.index));
+      }
+      const tok = m[0];
+      if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
+        out += `<span class="tok-str">${escapeHtml(tok)}</span>`;
+      } else if (/^\d/.test(tok)) {
+        out += `<span class="tok-num">${escapeHtml(tok)}</span>`;
+      } else if (KW_SET.has(tok)) {
+        out += `<span class="tok-kw">${escapeHtml(tok)}</span>`;
+      } else if (/^[A-Za-z_]/.test(tok) && codePart.slice(m.index + tok.length).trimStart().startsWith("(")) {
+        out += `<span class="tok-fn">${escapeHtml(tok)}</span>`;
+      } else if (/^[=+\-*/<>!&|.:]+$/.test(tok)) {
+        out += `<span class="tok-op">${escapeHtml(tok)}</span>`;
+      } else {
+        out += escapeHtml(tok);
+      }
+      last = tokenRegex.lastIndex;
+    }
+    if (last < codePart.length) {
+      out += escapeHtml(codePart.slice(last));
+    }
+    if (commentPart) {
+      out += `<span class="tok-com">${escapeHtml(commentPart)}</span>`;
+    }
+    return out || "&nbsp;";
+  }
+
+  window.renderState = function renderState(state) {
+    const bgPhoto = document.getElementById("bg-photo");
+    if (state.backgroundUrl) bgPhoto.src = state.backgroundUrl;
+
+    const logo = document.getElementById("brand-logo");
+    if (state.brand_logo_uri) logo.src = state.brand_logo_uri;
+
+    const header = document.getElementById("header-block");
+    const heroSplash = document.getElementById("hero-splash");
+    const devShell = document.getElementById("dev-shell");
+
+    const stType = String(state.stateType || "BUG").toUpperCase();
+
+    if (stType === "INTRO" || stType === "OUTRO") {
+      header.style.display = "none";
+      devShell.style.display = "none";
+      heroSplash.style.display = "flex";
+
+      document.getElementById("hero-badge").textContent =
+        state.category || (stType === "OUTRO" ? "CODE SMARTER EVERY DAY" : "CODING & TECH");
+      document.getElementById("hero-title").textContent =
+        state.title || (stType === "OUTRO" ? "CLEAN CODE. ZERO SURPRISES." : "CODING EXPLAINED");
+      document.getElementById("hero-subtitle").textContent = state.subtitle || "";
+
+      const ctaEl = document.getElementById("hero-cta");
+      if (stType === "OUTRO" && state.cta) {
+        ctaEl.style.display = "inline-flex";
+        ctaEl.textContent = state.cta;
+      } else {
+        ctaEl.style.display = "none";
+      }
+      return;
+    }
+
+    heroSplash.style.display = "none";
+    header.style.display = "flex";
+    devShell.style.display = "flex";
+
+    const stepIdx = Math.max(1, Number(state.stepIndex || 1));
+    const totalSteps = Math.max(1, Number(state.totalSteps || 4));
+    document.getElementById("category-pill").textContent = state.category || "CODING & TECH";
+    document.getElementById("lang-pill").textContent = String(state.language || "PYTHON").toUpperCase();
+    document.getElementById("step-pill").textContent = `STEP ${stepIdx} / ${totalSteps}`;
+
+    const track = document.getElementById("progress-track");
+    track.innerHTML = "";
+    for (let i = 1; i <= totalSteps; i++) {
+      const seg = document.createElement("div");
+      seg.className = "progress-seg" + (i < stepIdx ? " done" : (i === stepIdx ? " active" : ""));
+      track.appendChild(seg);
+    }
+
+    document.getElementById("ide-filename").textContent = state.fileName || "main.py";
+
+    const lines = String(state.codeSnippet || "").split("\n").slice(0, 10);
+    const maxLen = lines.reduce((m, l) => Math.max(m, l.length), 0);
+    const codeEl = document.getElementById("ide-code");
+    codeEl.style.fontSize = maxLen > 38 ? "22px" : (maxLen > 32 ? "25px" : "28px");
+
+    const hlSet = new Set((state.highlightLines || []).map((n) => Number(n)));
+    const hlKind = String(state.highlightKind || (stType === "BUG" ? "bug" : (stType === "FIX" ? "fix" : "info"))).toLowerCase();
+    const hlClass = hlKind === "bug" ? "hl-bug" : (hlKind === "fix" ? "hl-fix" : "hl-info");
+
+    codeEl.innerHTML = "";
+    lines.forEach((rawLine, idx) => {
+      const lineNum = idx + 1;
+      const row = document.createElement("div");
+      const isHl = hlSet.has(lineNum);
+      row.className = "code-line" + (hlSet.size > 0 ? (isHl ? ` ${hlClass}` : " dimmed") : "");
+      row.innerHTML = `<span class="ln">${lineNum}</span><span class="code-text">${highlightLine(rawLine)}</span>`;
+      codeEl.appendChild(row);
+    });
+
+    const badge = document.getElementById("callout-badge");
+    badge.textContent = state.label || (stType === "BUG" ? "HOOK / PROBLEM" : stType === "OUTPUT" ? "UNDER THE HOOD" : stType === "FIX" ? "THE FIX" : "PRO TIP");
+    badge.className = "callout-badge" + (hlKind === "bug" ? " bug" : (hlKind === "fix" ? " fix" : ""));
+
+    document.getElementById("callout-headline").textContent = state.headline || "";
+    document.getElementById("callout-body").textContent = state.explanation || state.body || "";
+
+    const termBox = document.getElementById("terminal-box");
+    const termOut = document.getElementById("terminal-out");
+    if (state.terminalOutput) {
+      termBox.style.display = "flex";
+      termOut.textContent = state.terminalOutput;
+    } else {
+      termBox.style.display = "none";
+      termOut.textContent = "";
+    }
+  };
+</script>
+</body>
+</html>

@@ -150,6 +150,10 @@ export const CANONICAL_V2_TEMPLATE_MAP: Record<string, string> = {
   psychology: "psychology.editorial.v2",
   psychology_shorts: "psychology.editorial.v2",
   "why-you-do-this": "psychology.editorial.v2",
+  coding: "coding.explainer.v2",
+  code: "coding.explainer.v2",
+  "coding-tech": "coding.explainer.v2",
+  coding_shorts: "coding.explainer.v2",
 };
 
 export const CANONICAL_BRAND_LOGO_PATH = "assets/branding/shortforge-watermark.png";

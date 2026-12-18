@@ -200,7 +200,11 @@ export class RenderArtifactVerifier {
       // G06: Brand-safety / NSFW visual safety receipt verification
       if (Array.isArray(request.expected.visualSafetyReceipts) && request.expected.visualSafetyReceipts.length > 0) {
         const unsafe = request.expected.visualSafetyReceipts.find(
-          (r) => !r.safe && r.category !== "TOPO_MATTE" && r.category !== "NEURAL_MATTE",
+          (r) =>
+            !r.safe &&
+            r.category !== "TOPO_MATTE" &&
+            r.category !== "NEURAL_MATTE" &&
+            r.category !== "TERMINAL_MATTE",
         );
         if (unsafe) {
           throw new Error(

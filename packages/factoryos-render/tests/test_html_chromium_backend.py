@@ -537,3 +537,100 @@ def test_psychology_v2_template_states_and_safe_bounds(tmp_path: Path):
             browser.close()
 
 
+def test_coding_v2_template_states_and_safe_bounds(tmp_path: Path):
+    from playwright.sync_api import sync_playwright
+    from factoryos_render.backends.html_chromium import (
+        CODE_TEMPLATE_PATH,
+        _validate_and_to_data_uri,
+        _validate_logo_to_data_uri,
+        launch_chromium,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    logo_uri = _validate_logo_to_data_uri(str(repo_root / "assets" / "branding" / "shortforge-watermark.png"))
+    term_svg_uri, term_sha = _validate_and_to_data_uri(str(repo_root / "apps" / "web" / "public" / "terminal-matte.svg"))
+    assert term_svg_uri.startswith("data:image/svg+xml;base64,")
+    assert len(term_sha) == 64
+
+    buggy_code = "def add_item(item, bucket=[]):\n    bucket.append(item)\n    return bucket\n\nprint(add_item('a'))\nprint(add_item('b'))"
+    fixed_code = "def add_item(item, bucket=None):\n    if bucket is None:\n        bucket = []\n    bucket.append(item)\n    return bucket"
+
+    states = [
+        {"stateType": "INTRO", "backgroundUrl": term_svg_uri, "brand_logo_uri": logo_uri, "category": "CODING & TECH", "title": "PYTHON MUTABLE DEFAULT TRAP", "subtitle": "Why this function breaks on the second call"},
+        {"stateType": "BUG", "backgroundUrl": term_svg_uri, "brand_logo_uri": logo_uri, "language": "PYTHON", "fileName": "mutable_default.py", "stepIndex": 1, "totalSteps": 4, "label": "HOOK / PROBLEM", "headline": "Why does bucket keep growing?", "explanation": "Calling add_item('b') unexpectedly returns two items.", "codeSnippet": buggy_code, "highlightLines": [1], "highlightKind": "bug"},
+        {"stateType": "OUTPUT", "backgroundUrl": term_svg_uri, "brand_logo_uri": logo_uri, "language": "PYTHON", "fileName": "mutable_default.py", "stepIndex": 2, "totalSteps": 4, "label": "UNDER THE HOOD", "headline": "Evaluated once at def time", "explanation": "Python creates the default list once when defining the function.", "codeSnippet": buggy_code, "highlightLines": [1, 2], "highlightKind": "info", "terminalOutput": "['a']\n['a', 'b']  # <-- shared list!"},
+        {"stateType": "FIX", "backgroundUrl": term_svg_uri, "brand_logo_uri": logo_uri, "language": "PYTHON", "fileName": "mutable_default.py", "stepIndex": 3, "totalSteps": 4, "label": "THE FIX", "headline": "Use None as the sentinel", "explanation": "Create a fresh list inside the function body on every call.", "codeSnippet": fixed_code, "highlightLines": [1, 2, 3], "highlightKind": "fix"},
+        {"stateType": "OUTRO", "backgroundUrl": term_svg_uri, "brand_logo_uri": logo_uri, "category": "CODE SMARTER EVERY DAY", "title": "CLEAN CODE. ZERO SURPRISES.", "subtitle": "Never use mutable lists or dicts as default arguments.", "cta": "Follow for daily dev tips!"},
+    ]
+
+    with sync_playwright() as p:
+        browser = launch_chromium(p)
+        try:
+            page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
+            page.goto(CODE_TEMPLATE_PATH.as_uri(), wait_until="load")
+            for idx, st in enumerate(states):
+                page.evaluate("arg => window.renderState(arg)", st)
+                page.wait_for_function(
+                    "() => { const bg = document.getElementById('bg-photo'); const logo = document.getElementById('brand-logo'); return bg && bg.complete && bg.naturalWidth > 0 && logo && logo.complete && logo.naturalWidth > 0; }"
+                )
+                out_png = tmp_path / f"code_{idx}.png"
+                page.screenshot(path=str(out_png), type="png")
+                assert out_png.stat().st_size > 10_000
+
+                rep = page.evaluate("""() => {
+                    const safe = { left: 48, right: 940, top: 160, bottom: 1580 };
+                    const visible = (el) => {
+                        if (!el) return false;
+                        const s = getComputedStyle(el);
+                        if (s.display === 'none' || s.visibility === 'hidden') return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    };
+                    const els = [];
+                    for (const id of ['header-block', 'hero-splash', 'dev-shell']) {
+                        const el = document.getElementById(id);
+                        if (visible(el)) els.push({ name: id, rect: el.getBoundingClientRect() });
+                    }
+                    const outOfBounds = [];
+                    for (const item of els) {
+                        const r = item.rect;
+                        if (r.left < safe.left - 1 || r.right > safe.right + 1 || r.top < safe.top - 1 || r.bottom > safe.bottom + 1) {
+                            outOfBounds.push({ name: item.name, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                        }
+                    }
+                    const overlaps = [];
+                    for (let i = 0; i < els.length; i++) {
+                        for (let j = i + 1; j < els.length; j++) {
+                            const a = els[i].rect, b = els[j].rect;
+                            const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+                            const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                            if (ix * iy > 1) overlaps.push([els[i].name, els[j].name, ix * iy]);
+                        }
+                    }
+                    const truncated = [];
+                    for (const tid of ['hero-title', 'hero-subtitle', 'callout-headline', 'callout-body']) {
+                        const el = document.getElementById(tid);
+                        if (visible(el) && el.scrollHeight > el.clientHeight + 2) {
+                            truncated.push({ id: tid, scrollH: el.scrollHeight, clientH: el.clientHeight });
+                        }
+                    }
+                    const ideCode = document.getElementById('ide-code');
+                    const codeOverflow = visible(ideCode) ? (ideCode.scrollWidth > ideCode.clientWidth + 2) : false;
+                    const tokCount = document.querySelectorAll('#ide-code .tok-kw, #ide-code .tok-str, #ide-code .tok-fn').length;
+                    const logo = document.getElementById('brand-logo');
+                    const lr = logo ? logo.getBoundingClientRect() : null;
+                    const logoOk = Boolean(logo && logo.complete && logo.naturalWidth > 0 && lr && lr.left >= 950 && lr.right <= 1032 && lr.top >= 1790 && lr.bottom <= 1864);
+                    return { outOfBounds, overlaps, truncated, codeOverflow, tokCount, logoOk };
+                }""")
+                assert rep["logoOk"] is True
+                assert rep["outOfBounds"] == [], f"Out of bounds for {st['stateType']}: {rep['outOfBounds']}"
+                assert rep["overlaps"] == [], f"Overlaps for {st['stateType']}: {rep['overlaps']}"
+                assert rep["truncated"] == [], f"Truncated for {st['stateType']}: {rep['truncated']}"
+                assert rep["codeOverflow"] is False, f"Horizontal code overflow for {st['stateType']}"
+                if st["stateType"] in ("BUG", "OUTPUT", "FIX"):
+                    assert rep["tokCount"] > 0, f"Expected syntax tokens for {st['stateType']}"
+        finally:
+            browser.close()
+
+
+

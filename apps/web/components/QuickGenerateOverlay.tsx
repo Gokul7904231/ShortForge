@@ -935,6 +935,7 @@ export default function QuickGenerateOverlay() {
                         { engineId: "psychology", name: "Psychology Engine", description: "Cognitive biases, mind tricks, and behavioral psychology breakdowns.", category: "EXPLAINER" },
                         { engineId: "reddit", name: "Reddit Engine", description: "Community anecdotes, top stories, and social commentary shorts.", category: "OTHER" },
                         { engineId: "guess-flag", name: "Guess Flag Engine", description: "Escalating clues building to a dramatic country flag reveal.", category: "GUESS_FLAG" },
+                        { engineId: "coding", name: "Coding & Tech Engine", description: "IDE code walkthroughs, bug breakdowns, and clean fixes.", category: "CODING" },
                         { engineId: "guess-logo", name: "Guess Logo Engine", description: "Blur-reveal brand guessing rounds with valuation clues.", category: "GUESS_LOGO" },
                       ];
                 const activeEngine = engineList.find((e: any) => e.engineId === selectedEngineId) || engineList[0];
@@ -959,8 +960,8 @@ export default function QuickGenerateOverlay() {
                         className="w-full rounded-2xl border border-black/[0.08] dark:border-white/[0.08] bg-black/[0.02] dark:bg-[#0E1728] px-4 py-3 text-xs font-bold text-[#111827] dark:text-[#F5F7FA] focus:border-[#1677FF] focus:outline-none cursor-pointer appearance-none pr-10 transition-all hover:border-black/[0.2] dark:hover:border-white/[0.2]"
                       >
                         {engineList.map((eng: any) => {
-                          const isLiveV1 = ["quiz", "facts", "history", "guess-flag", "psychology"].includes(eng.engineId);
-                          const isDisabled = !isAdmin && !isLiveV1;
+                          const isLiveV1 = ["quiz", "facts", "history", "guess-flag", "psychology", "coding"].includes(eng.engineId);
+                          const isDisabled = !isLiveV1;
                           return (
                             <option
                               key={eng.engineId}
@@ -1308,7 +1309,14 @@ export default function QuickGenerateOverlay() {
                   />
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     <span className="text-[11px] text-[#667085] self-center mr-1">Popular:</span>
-                    {(selectedEngineId === "psychology"
+                    {(selectedEngineId === "coding"
+                      ? [
+                          "Python Mutable Default Argument Trap",
+                          "JavaScript Event Loop & Microtasks",
+                          "Why 0.1 + 0.2 !== 0.3 in Code",
+                          "SQL N+1 Query Performance Fix",
+                        ]
+                      : selectedEngineId === "psychology"
                       ? [
                           "Sunk Cost Fallacy Explained",
                           "Why Your Brain Procrastinates",
