@@ -119,22 +119,34 @@ export async function GET(
             : `s3://${process.env.B2_BUCKET_NAME || "botkeep-storage"}/${casUri.replace(/^cas:\/\//, "")}`,
         );
         const presigned = driver.getPresignedUrl("GET", key, 300);
-        const upstream = await fetch(presigned);
-        if (upstream.ok && upstream.body) {
+        const rangeHeader = _req.headers.get("range");
+        const upstream = await fetch(
+          presigned,
+          rangeHeader ? { headers: { Range: rangeHeader } } : undefined,
+        );
+        if ((upstream.ok || upstream.status === 206) && upstream.body) {
           const headers: Record<string, string> = {
             "Content-Type": "video/mp4",
             "Content-Disposition": "inline",
-            "Cache-Control": "public, max-age=0, must-revalidate",
+            "Accept-Ranges": "bytes",
+            "Cache-Control": rangeHeader ? "no-cache" : "public, max-age=0, must-revalidate",
           };
           const len = upstream.headers.get("content-length");
           if (len) headers["Content-Length"] = len;
-          return new NextResponse(upstream.body as any, { status: 200, headers });
+          const contentRange = upstream.headers.get("content-range");
+          if (contentRange) headers["Content-Range"] = contentRange;
+          return new NextResponse(upstream.body as any, {
+            status: upstream.status === 206 ? 206 : 200,
+            headers,
+          });
         }
       }
       if ((manifest as any)?.cloudinaryUrl) {
         return NextResponse.redirect((manifest as any).cloudinaryUrl, 302);
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn(`[MediaVideo] S3/B2 fallback failed for ${jobId}:`, err?.message || err);
+    }
     return NextResponse.json(
       { error: "Video not found", jobId },
       { status: 404 }

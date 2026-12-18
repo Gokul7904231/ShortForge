@@ -30,7 +30,7 @@ export default function TopNav({ title = "Dashboard" }: TopNavProps) {
   const [showProfileDropdown, setShowProfileDropdown] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
-  const [quota, setQuota] = useState<{ completed: number; limit: number; remaining: number; isUnlimited: boolean } | null>(null);
+  const [quota, setQuota] = useState<{ completed: number; limit: number | null; remaining: number | null; isUnlimited: boolean } | null>(null);
 
   const sidebarOpen = useOSStore((s) => s.sidebarOpen);
   const toggleSidebar = useOSStore((s) => s.toggleSidebar);
@@ -100,7 +100,7 @@ export default function TopNav({ title = "Dashboard" }: TopNavProps) {
           </div>
 
           {/* User Quota Render Limit Badge in Dashboard Header */}
-          {isAdmin ? (
+          {isAdmin || quota?.isUnlimited || quota?.limit === null ? (
             <div 
               className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-500/10 dark:bg-amber-400/10 border border-amber-500/30 dark:border-amber-400/30 rounded-full text-xs font-bold text-amber-600 dark:text-amber-400 shadow-2xs"
               title="Admin Quota: Strictly Unlimited Video Generation (∞)"
