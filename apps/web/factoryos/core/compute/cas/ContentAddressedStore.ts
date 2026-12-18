@@ -6,6 +6,7 @@
  */
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import { ArtifactRef, ArtifactBundle } from "../contracts/ComputeContracts";
@@ -30,7 +31,12 @@ export class ContentAddressedStore {
   }
 
   public constructor(customDir?: string) {
-    this.storageDir = customDir || path.resolve(process.cwd(), "data", "cas_storage");
+    const isReadOnlyVercel = Boolean(process.env.VERCEL) || process.cwd().startsWith("/var/task");
+    this.storageDir =
+      customDir ||
+      (isReadOnlyVercel
+        ? path.join(os.tmpdir(), "shortforge", "cas_storage")
+        : path.resolve(process.cwd(), "data", "cas_storage"));
     if (!fs.existsSync(this.storageDir)) {
       fs.mkdirSync(this.storageDir, { recursive: true });
     }

@@ -828,10 +828,24 @@ export default function QuickGenerateOverlay() {
     setOpen(false);
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") handleClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create Video"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200"
+    >
       <div className="relative w-full max-w-2xl max-h-[90vh] bg-white dark:bg-[#070D18] border border-black/[0.08] dark:border-white/[0.08] rounded-3xl shadow-2xl overflow-hidden flex flex-col">
         {/* Top Header & Quota Bar */}
         <div className="px-6 py-4 border-b border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between bg-black/[0.02] dark:bg-[#0E1728]">
@@ -896,7 +910,7 @@ export default function QuickGenerateOverlay() {
         </div>
 
         {/* Modal Body Container */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto terminal-scroll p-6 space-y-6">
           {error && (
             <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-500 text-xs flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -944,15 +958,20 @@ export default function QuickGenerateOverlay() {
                         onChange={(e) => setSelectedEngineId(e.target.value)}
                         className="w-full rounded-2xl border border-black/[0.08] dark:border-white/[0.08] bg-black/[0.02] dark:bg-[#0E1728] px-4 py-3 text-xs font-bold text-[#111827] dark:text-[#F5F7FA] focus:border-[#1677FF] focus:outline-none cursor-pointer appearance-none pr-10 transition-all hover:border-black/[0.2] dark:hover:border-white/[0.2]"
                       >
-                        {engineList.map((eng: any) => (
-                          <option
-                            key={eng.engineId}
-                            value={eng.engineId}
-                            className="py-1 bg-white dark:bg-[#070D18] text-[#111827] dark:text-[#F5F7FA]"
-                          >
-                            {eng.name} ({eng.category || "OTHER"})
-                          </option>
-                        ))}
+                        {engineList.map((eng: any) => {
+                          const isLiveV1 = ["quiz", "facts", "history"].includes(eng.engineId);
+                          const isDisabled = !isAdmin && !isLiveV1;
+                          return (
+                            <option
+                              key={eng.engineId}
+                              value={eng.engineId}
+                              disabled={isDisabled}
+                              className="py-1 bg-white dark:bg-[#070D18] text-[#111827] dark:text-[#F5F7FA]"
+                            >
+                              {eng.name} ({eng.category || "OTHER"}){isDisabled ? " — Coming Soon" : ""}
+                            </option>
+                          );
+                        })}
                       </select>
                       <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-[#667085]">
                         <ChevronDown className="w-4 h-4" />

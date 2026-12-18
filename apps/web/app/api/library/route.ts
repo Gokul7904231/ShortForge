@@ -21,17 +21,17 @@ export interface VideoLibraryItem {
   deliveryStatus: "DELIVERED" | "PENDING_UPLOAD" | "DELIVERY_FAILED" | "NOT_CONFIGURED";
   isScheduled: boolean;
   scheduleId?: string;
-  durationSeconds: number;
-  sizeMb: number;
-  resolution: string;
-  fps: number;
+  durationSeconds: number | null;
+  sizeMb: number | null;
+  resolution: string | null;
+  fps: number | null;
   createdAt: string;
   verificationSummary?: {
     guardianPassed: boolean;
     groundingScore: number;
     totalQuestions: number;
     verifiedQuestions: number;
-  };
+  } | null;
 }
 
 export async function GET(req: Request) {
@@ -96,17 +96,12 @@ export async function GET(req: Request) {
         deliveryStatus,
         isScheduled,
         scheduleId: d.scheduleId,
-        durationSeconds: d.durationSeconds || d.renderDurationSeconds || 45,
-        sizeMb: d.videoSizeMb || 4.5,
-        resolution: d.resolution || "1080x1920 (9:16)",
-        fps: d.fps || 60,
+        durationSeconds: typeof d.durationSeconds === "number" && d.durationSeconds > 0 ? d.durationSeconds : (typeof d.renderDurationSeconds === "number" && d.renderDurationSeconds > 0 ? d.renderDurationSeconds : null),
+        sizeMb: typeof d.videoSizeMb === "number" && d.videoSizeMb > 0 ? d.videoSizeMb : null,
+        resolution: d.resolution || null,
+        fps: typeof d.fps === "number" && d.fps > 0 ? d.fps : null,
         createdAt: d.createdAt || new Date().toISOString(),
-        verificationSummary: d.verificationSummary || {
-          guardianPassed: true,
-          groundingScore: 1.0,
-          totalQuestions: d.quizData?.questions?.length || 6,
-          verifiedQuestions: d.quizData?.questions?.length || 6,
-        },
+        verificationSummary: d.verificationSummary || null,
       });
     });
 

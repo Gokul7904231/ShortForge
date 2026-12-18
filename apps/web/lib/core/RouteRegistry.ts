@@ -51,6 +51,7 @@ export const ROUTE_SECTIONS: RouteSection[] = [
     routes: [
       { id: "engines-index",      label: "All Engines",   href: "/engines",                section: "Engines", surface: "creator", icon: "Cpu",        description: "Browse all registered content engines",    keywords: ["engines", "quiz", "facts"] },
       { id: "engines-quiz",       label: "Quiz",          href: "/engines/quiz",           section: "Engines", surface: "creator", icon: "HelpCircle", description: "AI-powered quiz video engine",             keywords: ["quiz", "questions"] },
+      { id: "engines-facts",      label: "Facts",         href: "/engines/facts",          section: "Engines", surface: "creator", icon: "BookOpen",   description: "Verified science & world facts engine",    keywords: ["facts", "science"] },
       { id: "engines-gk",         label: "GK",            href: "/engines/gk",             section: "Engines", surface: "creator", icon: "BookOpen",   description: "General Knowledge content engine",         keywords: ["gk", "general knowledge"] },
       { id: "engines-history",    label: "History",       href: "/engines/history",        section: "Engines", surface: "creator", icon: "History",    description: "Historical facts and stories engine",      keywords: ["history", "timeline"] },
       { id: "engines-motivation", label: "Motivation",    href: "/engines/motivation",     section: "Engines", surface: "creator", icon: "Flame",      description: "Motivational content engine",              keywords: ["motivation", "inspiration"] },
@@ -72,7 +73,6 @@ export const ROUTE_SECTIONS: RouteSection[] = [
       { id: "factory-jobs",      label: "My Videos",     href: "/factory/jobs",           section: "Library", surface: "creator", icon: "ListOrdered",  description: "View and manage your created Shorts",      keywords: ["jobs", "videos", "creations", "history"] },
       { id: "creator-assets",    label: "Assets",        href: "/media/assets",           section: "Library", surface: "creator", icon: "Image",        description: "Generated images, voice, and scene media", keywords: ["assets", "images", "audio", "cache"] },
       { id: "media-library",     label: "Rendered Videos", href: "/media/library",        section: "Library", surface: "creator", icon: "Film",         description: "Browse completed video renders",           keywords: ["library", "videos", "renders"] },
-      { id: "ai-overseer",       label: "AI Overseer",   href: "/overseer",               section: "Library", surface: "creator", icon: "Sparkles",     description: "Autonomous creator assistant and presence control", keywords: ["overseer", "chat", "voice", "assistant"] },
     ],
   },
   {
@@ -108,7 +108,7 @@ export const ROUTE_SECTIONS: RouteSection[] = [
     basePath: "/settings",
     routes: [
       { id: "user-settings", label: "Account Settings", href: "/settings", section: "Settings", surface: "creator", icon: "Settings", description: "Manage account and profile preferences", keywords: ["settings", "profile", "account"] },
-      { id: "compute-settings", label: "Compute Connections", href: "/settings/compute", section: "Settings", surface: "creator", icon: "Cpu", description: "Connect and manage remote compute", keywords: ["compute", "gpu", "notebook", "sandbox", "provider"] },
+      { id: "compute-settings", label: "Compute Connections", href: "/settings/compute", section: "Settings", surface: "factory", icon: "Cpu", description: "Connect and manage remote compute", keywords: ["compute", "gpu", "notebook", "sandbox", "provider"], minRole: "ADMIN" },
     ],
   },
   {

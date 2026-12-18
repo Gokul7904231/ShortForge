@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSessionFromIdToken, destroySession } from "@/lib/auth/session";
+import { createSignedSessionToken } from "@/lib/auth/jwt-session";
+import { buildSessionCookieHeader, getSessionDurationMs } from "@/lib/auth/cookies";
 import { verifySession } from "@/lib/auth/auth";
 import { isEffectiveAdmin } from "@/lib/auth/roles";
 
@@ -45,8 +47,16 @@ export async function POST(request: NextRequest) {
       safeUser.role = rawUser.role || "USER";
     }
 
+    const signedCookie = buildSessionCookieHeader(
+      createSignedSessionToken(
+        safeUser.uid,
+        safeUser.email,
+        (safeUser.role || "USER") as any,
+        getSessionDurationMs(),
+      ),
+    );
     const response = NextResponse.json({ success: true, user: safeUser });
-    response.headers.set("Set-Cookie", cookieHeader);
+    response.headers.set("Set-Cookie", signedCookie);
     return response;
   } catch (error: any) {
     const status = error.status || 401;

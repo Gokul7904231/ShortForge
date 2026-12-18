@@ -2,6 +2,9 @@ import { NextResponse } from "next/server";
 import path from "path";
 import fs from "fs";
 import { TempManager } from "@/lib/core/TempManager";
+import { verifySession } from "@/lib/auth/auth";
+import { isAdminUser } from "@/lib/auth/roles";
+import { readJobManifest } from "@/lib/jobs-history";
 
 async function getVideoPath(jobId: string): Promise<string | null> {
   const root = process.cwd();
@@ -93,6 +96,30 @@ export async function GET(
 ) {
   const { jobId } = await params;
   if (!jobId) return NextResponse.json({ error: "Missing jobId" }, { status: 400 });
+
+  let user: any;
+  try {
+    ({ user } = await verifySession(_req));
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Unauthorized" },
+      { status: err?.status || 401 },
+    );
+  }
+
+  const manifest = await readJobManifest(jobId).catch(() => null);
+  if (manifest && !isAdminUser(user.role) && manifest.userId && manifest.userId !== user.uid) {
+    return NextResponse.json(
+      { error: "Forbidden: You do not have permission to access this video." },
+      { status: 403 },
+    );
+  }
+  if (!manifest && !isAdminUser(user.role)) {
+    return NextResponse.json(
+      { error: "Video not found", jobId },
+      { status: 404 },
+    );
+  }
 
   const videoPath = await getVideoPath(jobId);
   if (!videoPath || !fs.existsSync(videoPath)) {

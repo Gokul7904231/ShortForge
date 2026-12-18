@@ -9,6 +9,7 @@
 // Dynamically import better-sqlite3 to write directly to queues.db
 import path from "path";
 import fs from "fs";
+import os from "os";
 import getSafeDatabase, { SafeDatabase } from "./safe-sqlite";
 
 export interface AuditRecord {
@@ -24,7 +25,8 @@ let _db: SafeDatabase | null = null;
 function getAuditDB(): SafeDatabase {
   if (_db) return _db;
 
-  const dataDir = path.resolve(process.cwd(), "data");
+  const isReadOnlyVercel = Boolean(process.env.VERCEL) || process.cwd().startsWith("/var/task");
+  const dataDir = isReadOnlyVercel ? path.join(os.tmpdir(), "shortforge") : path.resolve(process.cwd(), "data");
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 
   const dbPath = path.join(dataDir, "queues.db");
