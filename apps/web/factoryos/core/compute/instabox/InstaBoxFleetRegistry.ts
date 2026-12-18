@@ -484,15 +484,16 @@ export class InstaBoxFleetRegistry {
 
   /**
    * Wake up to `neededCount` sleeping worker nodes (excluding box1 and box9)
-   * with a per-node cooldown so sleeping nodes are never spammed.
+   * using zero-key SSH gateway poke (`ssh -o BatchMode=yes -o ConnectTimeout=5 <nodeId> exit`),
+   * with optional REST API fallback only when machine ID + key are configured.
    */
   public async wakeSleepingWorkers(neededCount: number): Promise<string[]> {
     const count = Math.max(0, Math.floor(neededCount));
     if (count === 0) return [];
 
-    const { isBlockedInstaBoxNode, resolveMachineId, wakeMachine } = await import(
-      "@/lib/instabox/wake-client"
-    );
+    const { execFile } = await import("node:child_process");
+    const { isBlockedInstaBoxNode, resolveApiKeyForMachine, resolveMachineId, wakeMachine } =
+      await import("@/lib/instabox/wake-client");
     const now = Date.now();
     const cooldownMs = 60_000;
     const woken: string[] = [];
@@ -505,15 +506,22 @@ export class InstaBoxFleetRegistry {
       const lastWake = this.lastWakeAttemptAt.get(nodeId) ?? 0;
       if (now - lastWake < cooldownMs) continue;
 
-      const machineId = resolveMachineId(nodeId);
-      if (!machineId || machineId === nodeId) {
-        // No machine mapping configured yet for this node; skip cleanly
-        continue;
-      }
-
       this.lastWakeAttemptAt.set(nodeId, now);
       woken.push(nodeId);
-      void wakeMachine(machineId, undefined, { nodeId, timeoutMs: 5000 }).catch(() => {});
+
+      // Zero-API-Key Wake-on-Use: non-background SSH poke through ssh.instabox.sh
+      execFile(
+        "ssh",
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", nodeId, "exit"],
+        { timeout: 6000 },
+        () => {},
+      );
+
+      // Optional secondary REST fallback if machine ID + key exist
+      const machineId = resolveMachineId(nodeId);
+      if (machineId && machineId !== nodeId && resolveApiKeyForMachine(nodeId, machineId)) {
+        void wakeMachine(machineId, undefined, { nodeId, timeoutMs: 5000 }).catch(() => {});
+      }
     }
 
     return woken;
