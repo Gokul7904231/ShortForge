@@ -136,4 +136,26 @@ describe("S3CasDriver B2_ENDPOINT fallback & /api/media/video/[jobId] Range stre
     const res = await GET(req, { params: Promise.resolve({ jobId: "job_2fd4daa9b0c6f973" }) });
     expect(res.status).toBe(403);
   });
+
+  it("returns 307 redirect to signed B2 URL on Vercel so browser <video> streams natively without 4.5MB/chunked stalls", async () => {
+    mockReadJobManifest.mockResolvedValue({
+      id: "job_2fd4daa9b0c6f973",
+      jobId: "job_2fd4daa9b0c6f973",
+      userId: "owner-uid-1",
+      status: "completed",
+      artifactSha256: "60" + "a".repeat(62),
+    });
+    process.env.VERCEL = "1";
+    const req = new Request("https://shortforge.gokul.software/api/media/video/job_2fd4daa9b0c6f973", {
+      headers: { Range: "bytes=0-" },
+    });
+    const res = await GET(req, { params: Promise.resolve({ jobId: "job_2fd4daa9b0c6f973" }) });
+    delete process.env.VERCEL;
+
+    expect(res.status).toBe(307);
+    expect(res.headers.get("Location")).toContain(
+      "https://s3.eu-central-003.backblazeb2.com/botkeep-storage/cas/60/",
+    );
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+  });
 });

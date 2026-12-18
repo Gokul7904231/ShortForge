@@ -87,6 +87,7 @@ export default function VideoDetailPage() {
               src={video.videoUrl}
               controls
               playsInline
+              preload="metadata"
               className="w-full h-full object-contain"
             />
           </div>

@@ -146,6 +146,12 @@ export async function GET(
             : `s3://${process.env.B2_BUCKET_NAME || "botkeep-storage"}/${casUri.replace(/^cas:\/\//, "")}`,
         );
         const presigned = driver.getPresignedUrl("GET", key, 300);
+        if (process.env.VERCEL === "1") {
+          return NextResponse.redirect(presigned, {
+            status: 307,
+            headers: { "Cache-Control": "private, no-store" },
+          });
+        }
         const rangeHeader = _req.headers.get("range");
         const upstream = await fetch(
           presigned,
