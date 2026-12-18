@@ -29,7 +29,7 @@ export function assertCasKey(key: string): string {
 }
 
 export function loadS3CasConfig(): S3CasConfig {
-  let endpointUrl = (process.env.B2_ENDPOINT_URL || "").trim().replace(/\/+$/, "");
+  let endpointUrl = (process.env.B2_ENDPOINT_URL || process.env.B2_ENDPOINT || "").trim().replace(/\/+$/, "");
   if (endpointUrl && !endpointUrl.startsWith("http")) {
     endpointUrl = `https://${endpointUrl}`;
   }

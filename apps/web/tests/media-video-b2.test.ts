@@ -1,0 +1,75 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+const { mockReadJobManifest } = vi.hoisted(() => ({
+  mockReadJobManifest: vi.fn(),
+}));
+
+vi.mock("@/lib/jobs-history", () => ({
+  readJobManifest: mockReadJobManifest,
+}));
+
+import { loadS3CasConfig } from "@/factoryos/core/compute/cas/S3CasDriver";
+import { GET } from "@/app/api/media/video/[jobId]/route";
+
+describe("S3CasDriver B2_ENDPOINT fallback & /api/media/video/[jobId] Range streaming", () => {
+  const originalEnv = { ...process.env };
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    process.env = { ...originalEnv };
+    delete process.env.B2_ENDPOINT_URL;
+    process.env.B2_ENDPOINT = "s3.us-west-004.backblazeb2.com";
+    process.env.B2_BUCKET_NAME = "botkeep-storage";
+    process.env.B2_APPLICATION_KEY_ID = "test-key-id";
+    process.env.B2_APPLICATION_KEY = "test-app-key";
+    mockReadJobManifest.mockReset();
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+    global.fetch = originalFetch;
+  });
+
+  it("loadS3CasConfig falls back to B2_ENDPOINT when B2_ENDPOINT_URL is unset", () => {
+    const cfg = loadS3CasConfig();
+    expect(cfg.endpointUrl).toBe("https://s3.us-west-004.backblazeb2.com");
+    expect(cfg.bucketName).toBe("botkeep-storage");
+  });
+
+  it("streams 206 Partial Content with Content-Range when Range header is sent", async () => {
+    mockReadJobManifest.mockResolvedValue({
+      id: "job_2fd4daa9b0c6f973",
+      jobId: "job_2fd4daa9b0c6f973",
+      status: "completed",
+      localVideoPath:
+        "s3://botkeep-storage/cas/60/60ba5af3fab0eed6c6d4d97f42ae9f07de7e233e303d951d1a0ccf41750a453c.mp4",
+      artifactSha256: "60ba5af3fab0eed6c6d4d97f42ae9f07de7e233e303d951d1a0ccf41750a453c",
+    });
+
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), {
+        status: 206,
+        headers: {
+          "Content-Type": "video/mp4",
+          "Content-Length": "8",
+          "Content-Range": "bytes 0-7/10272456",
+        },
+      }),
+    );
+    global.fetch = fetchMock as any;
+
+    const req = new Request("https://shortforge.gokul.software/api/media/video/job_2fd4daa9b0c6f973", {
+      headers: { Range: "bytes=0-7" },
+    });
+    const res = await GET(req, { params: Promise.resolve({ jobId: "job_2fd4daa9b0c6f973" }) });
+
+    expect(res.status).toBe(206);
+    expect(res.headers.get("Content-Type")).toBe("video/mp4");
+    expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(res.headers.get("Content-Range")).toBe("bytes 0-7/10272456");
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("https://s3.us-west-004.backblazeb2.com/botkeep-storage/cas/60/"),
+      { headers: { Range: "bytes=0-7" } },
+    );
+  });
+});
