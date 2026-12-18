@@ -147,6 +147,9 @@ export const CANONICAL_V2_TEMPLATE_MAP: Record<string, string> = {
   "guess-flag": "guess_flag.interactive.v2",
   guess_flag: "guess_flag.interactive.v2",
   guess_flag_shorts: "guess_flag.interactive.v2",
+  psychology: "psychology.editorial.v2",
+  psychology_shorts: "psychology.editorial.v2",
+  "why-you-do-this": "psychology.editorial.v2",
 };
 
 export const CANONICAL_BRAND_LOGO_PATH = "assets/branding/shortforge-watermark.png";
