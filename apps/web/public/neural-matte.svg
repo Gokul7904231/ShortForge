@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1080" y2="1920" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1020" />
+      <stop offset="50%" stop-color="#111228" />
+      <stop offset="100%" stop-color="#171230" />
+    </linearGradient>
+    <radialGradient id="glow1" cx="50%" cy="32%" r="45%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow2" cx="45%" cy="70%" r="45%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="1080" height="1920" fill="url(#bg)" />
+  <rect width="1080" height="1920" fill="url(#glow1)" />
+  <rect width="1080" height="1920" fill="url(#glow2)" />
+  <g stroke="#6366F1" stroke-opacity="0.12" stroke-width="1.5">
+    <path d="M-40 420 Q 280 310, 540 440 T 1120 390" />
+    <path d="M-40 620 Q 320 740, 580 580 T 1120 680" />
+    <path d="M-40 1240 Q 260 1120, 520 1280 T 1120 1190" />
+    <path d="M-40 1480 Q 340 1590, 620 1440 T 1120 1540" />
+    <line x1="220" y1="360" x2="480" y2="590" />
+    <line x1="480" y1="590" x2="780" y2="410" />
+    <line x1="260" y1="1210" x2="540" y2="1460" />
+    <line x1="540" y1="1460" x2="820" y2="1230" />
+  </g>
+  <g fill="#8B5CF6" fill-opacity="0.22">
+    <circle cx="220" cy="360" r="5" />
+    <circle cx="480" cy="590" r="7" />
+    <circle cx="780" cy="410" r="5" />
+    <circle cx="260" cy="1210" r="6" />
+    <circle cx="540" cy="1460" r="7" />
+    <circle cx="820" cy="1230" r="5" />
+  </g>
+</svg>

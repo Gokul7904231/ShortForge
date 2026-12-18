@@ -49,6 +49,11 @@ import {
   type ImageCandidateMeta,
 } from "./v2-content-helpers";
 import { buildGuessFlagRounds, TOPO_MATTE_FALLBACK_URL } from "./guess-flag-helpers";
+import {
+  assertEducationalPsychologySafe,
+  buildPsychologyScript,
+  NEURAL_MATTE_FALLBACK_URL,
+} from "./psychology-helpers";
 import { verifyVisualImageSafety } from "../verification/VisualSafetyGate";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
@@ -1140,6 +1145,13 @@ export class OverseerControlPlane {
             scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
           ).toLowerCase();
           const isGuessFlagF02 = engineHintF02.includes("guess-flag") || engineHintF02.includes("guess_flag");
+          const isPsychologyF02 = engineHintF02.includes("psychology") || engineHintF02.includes("why-you-do-this");
+          if (isPsychologyF02) {
+            const psychSafety = assertEducationalPsychologySafe(effectiveTopic);
+            if (!psychSafety.safe) {
+              throw new Error(psychSafety.reason || "Blocked by Educational Psychology Policy.");
+            }
+          }
           const f02PlanInput = {
             requestId: executionId,
             topic: isGuessFlagF02
@@ -1452,28 +1464,41 @@ export class OverseerControlPlane {
           scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
         ).toLowerCase();
         const isGuessFlagF03 = engineHintF03.includes("guess-flag") || engineHintF03.includes("guess_flag");
+        const isPsychologyF03 = engineHintF03.includes("psychology") || engineHintF03.includes("why-you-do-this");
         const flagRoundsF03 = isGuessFlagF03
           ? buildGuessFlagRounds(String(scope.topic || "World Flags Challenge"), 5)
           : [];
+        const psychScriptF03 = isPsychologyF03
+          ? buildPsychologyScript(String(scope.topic || "The Spotlight Effect in Daily Life"))
+          : null;
         const topicText = `${String(scope.topic || "")} ${String(scope.mode || "")}`.trim();
 
         for (let rIdx = 0; rIdx < visualRequirements.length; rIdx++) {
           const req = visualRequirements[rIdx];
           const flagRound = flagRoundsF03[rIdx % Math.max(1, flagRoundsF03.length)];
+          const psychBeat = psychScriptF03?.beats[rIdx % Math.max(1, psychScriptF03.beats.length)];
           const kwQuery = isGuessFlagF03 && flagRound
             ? flagRound.scenicQuery
-            : cleanSearchKeywords(String(req.prompt_text || ""));
+            : isPsychologyF03 && psychBeat
+              ? psychBeat.scenicQuery
+              : cleanSearchKeywords(String(req.prompt_text || ""));
           const topicKw = isGuessFlagF03 && flagRound
             ? flagRound.scenicQuery
-            : cleanSearchKeywords(String(scope.topic || ""));
+            : isPsychologyF03 && psychBeat
+              ? psychBeat.scenicQuery
+              : cleanSearchKeywords(String(scope.topic || ""));
           const anchoredQuery = topicKw && kwQuery && !kwQuery.includes(topicKw) ? `${topicKw} ${kwQuery}` : kwQuery;
           const queryCandidates = isGuessFlagF03
             ? Array.from(new Set([flagRound?.scenicQuery, "mountain landscape scenery nature"].filter(Boolean))) as string[]
-            : Array.from(new Set([anchoredQuery, topicKw, kwQuery, "science nature space"].filter(Boolean)));
+            : isPsychologyF03
+              ? Array.from(new Set([psychBeat?.scenicQuery, "minimalist architecture shadows moody", "library books warm light quiet"].filter(Boolean))) as string[]
+              : Array.from(new Set([anchoredQuery, topicKw, kwQuery, "science nature space"].filter(Boolean)));
           let chosenUrl: string | undefined;
           const sceneRelevanceText = isGuessFlagF03 && flagRound
             ? flagRound.scenicQuery
-            : `${topicText} ${String(req.prompt_text || "")}`.trim();
+            : isPsychologyF03 && psychBeat
+              ? psychBeat.scenicQuery
+              : `${topicText} ${String(req.prompt_text || "")}`.trim();
           const rejectedUrls = new Set<string>(usedUrls);
 
           for (const q of queryCandidates) {
@@ -1501,13 +1526,14 @@ export class OverseerControlPlane {
             }
             if (chosenUrl) break;
           }
-          if (!chosenUrl && isGuessFlagF03) {
-            console.warn(`[Overseer Floor03] VISUAL_SAFETY_FALLBACK for scene '${req.scene_id}' — using TOPO_MATTE`);
-            chosenUrl = TOPO_MATTE_FALLBACK_URL;
+          if (!chosenUrl && (isGuessFlagF03 || isPsychologyF03)) {
+            const fallbackCat = isPsychologyF03 ? "NEURAL_MATTE" : "TOPO_MATTE";
+            console.warn(`[Overseer Floor03] VISUAL_SAFETY_FALLBACK for scene '${req.scene_id}' — using ${fallbackCat}`);
+            chosenUrl = isPsychologyF03 ? NEURAL_MATTE_FALLBACK_URL : TOPO_MATTE_FALLBACK_URL;
             visualSafetyReceipts.push({
               url: chosenUrl,
               safe: true,
-              category: "TOPO_MATTE",
+              category: fallbackCat,
               reason: "VISUAL_SAFETY_FALLBACK",
             });
           }
@@ -1600,11 +1626,13 @@ export class OverseerControlPlane {
         const modeF04 =
           engineHintF04.includes("guess-flag") || engineHintF04.includes("guess_flag")
             ? "guess-flag"
-            : engineHintF04.includes("quiz")
-              ? "quiz"
-              : engineHintF04.includes("history")
-                ? "history"
-                : "facts";
+            : engineHintF04.includes("psychology") || engineHintF04.includes("why-you-do-this")
+              ? "psychology"
+              : engineHintF04.includes("quiz")
+                ? "quiz"
+                : engineHintF04.includes("history")
+                  ? "history"
+                  : "facts";
 
         const resolvedVisuals: Array<{ imageUrl: string; text?: string; imagePrompt?: string }> =
           Array.isArray(scope.scenes) && scope.scenes.length > 0
@@ -1717,6 +1745,59 @@ export class OverseerControlPlane {
               headline: "QUIZ COMPLETED",
               subheadline: `How many did you get right out of ${totalQ}?`,
               cta: "Comment your score & Subscribe!",
+            },
+          });
+        } else if (modeF04 === "psychology") {
+          const psychScript = buildPsychologyScript(String(scope.topic || "The Spotlight Effect in Daily Life"));
+          const psychCheck = assertEducationalPsychologySafe(psychScript);
+          if (!psychCheck.safe) {
+            throw new Error(psychCheck.reason || "Blocked by Educational Psychology Policy.");
+          }
+          structuredBeats.push({
+            sceneId: "psychology_intro",
+            recipeId: "INTRO",
+            narration: `${psychScript.introTitle}. ${psychScript.introSubtitle}.`,
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: "WHY YOU DO THIS",
+              headline: psychScript.introTitle,
+              subheadline: psychScript.introSubtitle,
+            },
+          });
+          psychScript.beats.forEach((beat, bi) => {
+            const bImg = resolvedVisuals[(bi + 1) % resolvedVisuals.length].imageUrl;
+            structuredBeats.push({
+              sceneId: `psychology_beat_${bi + 1}`,
+              recipeId: beat.role,
+              narration: beat.narration,
+              durationSeconds: 6.5,
+              imageUrl: bImg,
+              props: {
+                category: "PSYCHOLOGY",
+                stateType: beat.role,
+                stepIndex: bi + 1,
+                totalSteps: psychScript.beats.length,
+                conceptName: beat.conceptName,
+                headline: beat.headline,
+                body: beat.body,
+                everydayExample: beat.everydayExample || "",
+                mechanism: beat.mechanism || "",
+                footerNote: "Behavioral Science • Educational Only",
+              },
+            });
+          });
+          structuredBeats.push({
+            sceneId: "psychology_outro",
+            recipeId: "OUTRO",
+            narration: `${psychScript.outroTitle} ${psychScript.outroSubtitle}`,
+            durationSeconds: 3.5,
+            imageUrl: resolvedVisuals[0].imageUrl,
+            props: {
+              category: "MINDSET CHECK",
+              headline: psychScript.outroTitle,
+              subheadline: psychScript.outroSubtitle,
+              cta: psychScript.cta,
             },
           });
         } else if (modeF04 === "guess-flag") {
@@ -2032,11 +2113,13 @@ export class OverseerControlPlane {
         const resolvedCompositionType =
           engineHint.includes("guess-flag") || engineHint.includes("guess_flag")
             ? "GUESS_FLAG_SHORTS"
-            : engineHint.includes("quiz")
-              ? "QUIZ_SHORTS"
-              : engineHint.includes("history")
-                ? "HISTORY_SHORTS"
-                : "FACTS_SHORTS";
+            : engineHint.includes("psychology") || engineHint.includes("why-you-do-this")
+              ? "PSYCHOLOGY_SHORTS"
+              : engineHint.includes("quiz")
+                ? "QUIZ_SHORTS"
+                : engineHint.includes("history")
+                  ? "HISTORY_SHORTS"
+                  : "FACTS_SHORTS";
 
         let visualAssetsList = (scope.scenes || []).map((s: any, idx: number) => {
           if (!s.imageUrl || !String(s.imageUrl).startsWith("https://")) {
@@ -2093,11 +2176,13 @@ export class OverseerControlPlane {
         const v2TemplateForComp =
           resolvedCompositionType === "GUESS_FLAG_SHORTS"
             ? "guess_flag.interactive.v2"
-            : resolvedCompositionType === "QUIZ_SHORTS"
-              ? "quiz.universal.cinematic.v2"
-              : resolvedCompositionType === "HISTORY_SHORTS"
-                ? "history.editorial.v2"
-                : "facts.editorial.v2";
+            : resolvedCompositionType === "PSYCHOLOGY_SHORTS"
+              ? "psychology.editorial.v2"
+              : resolvedCompositionType === "QUIZ_SHORTS"
+                ? "quiz.universal.cinematic.v2"
+                : resolvedCompositionType === "HISTORY_SHORTS"
+                  ? "history.editorial.v2"
+                  : "facts.editorial.v2";
 
         if (structuredBeats.length > 0) {
           let cursorSec = 0;
