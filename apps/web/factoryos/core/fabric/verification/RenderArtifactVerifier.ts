@@ -41,6 +41,8 @@ export interface RenderArtifactVerificationExpectation {
   /** Enforce non-silent audio activity and 5-keyframe non-uniform variance checks. */
   verifyAudioActivity?: boolean;
   verifyKeyframes?: boolean;
+  /** Optional Layer 3 visual safety gate receipts from F03. */
+  visualSafetyReceipts?: Array<{ url: string; safe: boolean; category: string }>;
 }
 
 export interface RenderArtifactVerificationRequest {
@@ -194,6 +196,19 @@ export class RenderArtifactVerifier {
         numberOrUndefined(video.duration) ??
         numberOrUndefined(probe.format?.duration);
       const audioDuration = numberOrUndefined(audio.duration);
+
+      // G06: Brand-safety / NSFW visual safety receipt verification
+      if (Array.isArray(request.expected.visualSafetyReceipts) && request.expected.visualSafetyReceipts.length > 0) {
+        const unsafe = request.expected.visualSafetyReceipts.find(
+          (r) => !r.safe && r.category !== "TOPO_MATTE",
+        );
+        if (unsafe) {
+          throw new Error(
+            `G06_NSFW_BRAND_SAFETY failed: unsafe visual background (${unsafe.category}) for ${unsafe.url}.`,
+          );
+        }
+        checks.push("G06_NSFW_BRAND_SAFETY");
+      }
 
       // G1: geometry == 1080x1920
       const expectedWidth = request.expected.width || DOCTRINE_WIDTH;
