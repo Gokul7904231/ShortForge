@@ -109,6 +109,20 @@ export function mapValidationError(codeOrMessage: string, details?: string): Map
         actionLabel: "View library",
       },
     },
+    {
+      code: "STORAGE_UNAVAILABLE",
+      test: (m) =>
+        m.includes("enoent") ||
+        m.includes("eacces") ||
+        m.includes("erofs") ||
+        m.includes("/var/task") ||
+        m.includes("mkdir"),
+      mapped: {
+        title: "Service temporarily unavailable",
+        why: "Our storage service hit a temporary issue. Please try again in a moment.",
+        actionLabel: "Try again",
+      },
+    },
   ];
 
   for (const p of patterns) {
@@ -117,12 +131,16 @@ export function mapValidationError(codeOrMessage: string, details?: string): Map
     }
   }
 
-  // Generic fallback — still actionable, never raw
+  // Generic fallback — never leak raw filesystem paths or stack traces
+  const sanitized =
+    codeOrMessage && !/(\/var\/task|[A-Z]:\\|at\s+\S+\s+\(|ENOENT|EACCES|EROFS)/i.test(codeOrMessage)
+      ? codeOrMessage
+      : "Something went wrong while preparing your draft. Please try again.";
   return {
     code: "VALIDATION_FAILED",
     raw,
     title: "Something needs your attention",
-    why: codeOrMessage || "Validation did not pass. Review the draft and try again.",
+    why: sanitized,
     actionLabel: "Review draft",
   };
 }

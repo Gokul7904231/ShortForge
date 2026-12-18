@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { RenderQueueManager } from "../../../../lib/rendering/RenderQueueManager";
+import { verifyAuthAndRole } from "@/lib/auth/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -7,8 +8,9 @@ export const dynamic = "force-dynamic";
  * GET /api/rendering/workers
  * Returns render worker pool health, active jobs, and queue stats.
  */
-export async function GET() {
+export async function GET(req: Request) {
   try {
+    await verifyAuthAndRole(req, "ADMIN");
     const queue = RenderQueueManager.getQueue();
     const activeJobs = RenderQueueManager.getActiveJobs();
     const workers = RenderQueueManager.getWorkers();
@@ -26,7 +28,8 @@ export async function GET() {
       },
     });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    const status = err?.status || (err?.message?.includes("Forbidden") ? 403 : err?.message?.includes("Unauthorized") ? 401 : 500);
+    return NextResponse.json({ success: false, error: err?.message || "Failed to fetch workers" }, { status });
   }
 }
 
@@ -36,6 +39,7 @@ export async function GET() {
  */
 export async function POST(req: Request) {
   try {
+    await verifyAuthAndRole(req, "ADMIN");
     const body = await req.json();
     const { action, jobId, id, topic, tenantId = "tenant_default", userId = "user_default", tier = "FREE", contentEngine = "quiz", aiExecutionMode = "CLOUD" } = body;
 

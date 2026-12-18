@@ -12,8 +12,9 @@ export class TempManagerClass {
     } else {
       // 2. Identify safe local root, escaping cloud sync folders (OneDrive, Dropbox, etc.)
       const cwd = process.cwd();
-      if (this.isSynchronizedPath(cwd)) {
-        // Redirect to a local machine temp directory outside of the project folder
+      const isReadOnlyVercel = Boolean(process.env.VERCEL) || cwd.startsWith("/var/task");
+      if (this.isSynchronizedPath(cwd) || isReadOnlyVercel) {
+        // Redirect to a local machine temp directory outside of the project folder / read-only /var/task
         this.baseDir = path.join(os.tmpdir(), "ShortFactory", "temp");
       } else {
         this.baseDir = path.join(cwd, "data", "temp");

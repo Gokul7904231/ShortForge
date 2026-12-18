@@ -136,7 +136,11 @@ export default function MediaLibraryPage() {
                       </span>
                     )}
 
-                    {item.deliveryStatus === "DELIVERED" ? (
+                    {item.status === "failed" ? (
+                      <span className="text-[9px] px-2 py-0.5 rounded-full bg-red-500/10 text-red-500 font-mono font-bold flex items-center gap-1">
+                        <AlertCircle className="w-3 h-3" /> Failed
+                      </span>
+                    ) : item.deliveryStatus === "DELIVERED" ? (
                       <span className="text-[9px] px-2 py-0.5 rounded-full bg-[#19C37D]/10 text-[#19C37D] font-mono font-bold flex items-center gap-1">
                         <CheckCircle2 className="w-3 h-3" /> Google Drive
                       </span>
@@ -157,7 +161,7 @@ export default function MediaLibraryPage() {
                   <h3 className="text-sm font-bold text-[#111827] dark:text-[#F5F7FA] line-clamp-2">{item.title}</h3>
                   <p className="text-[11px] text-[#667085] dark:text-[#A8B2C1] mt-1 flex items-center gap-3">
                     <span className="flex items-center gap-1">
-                      <Clock className="w-3 h-3" /> {item.durationSeconds}s
+                      <Clock className="w-3 h-3" /> {item.durationSeconds ? `${item.durationSeconds}s` : "—"}
                     </span>
                     <span>•</span>
                     <span>{new Date(item.createdAt).toLocaleDateString()}</span>

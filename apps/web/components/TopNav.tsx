@@ -93,11 +93,13 @@ export default function TopNav({ title = "Dashboard" }: TopNavProps) {
           </button>
           <h1 className="text-sm font-semibold text-[#111827] dark:text-[#F5F7FA] tracking-tight">{title}</h1>
           
-          {/* Active System Mode Badge */}
-          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 bg-black/[0.03] dark:bg-[#08101B] border border-black/[0.06] dark:border-white/[0.08] rounded-full text-[10px] text-[#667085] dark:text-[#A7B0BC] font-medium">
-            <Activity className="w-3 h-3 text-[#179E69] dark:text-[#21C58B] animate-pulse" />
-            <span>Router Mode: <span className="text-[#1769E8] font-bold uppercase">{selectedProfile}</span></span>
-          </div>
+          {/* Active System Mode Badge (Admin only) */}
+          {isAdmin && (
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 bg-black/[0.03] dark:bg-[#08101B] border border-black/[0.06] dark:border-white/[0.08] rounded-full text-[10px] text-[#667085] dark:text-[#A7B0BC] font-medium">
+              <Activity className="w-3 h-3 text-[#179E69] dark:text-[#21C58B] animate-pulse" />
+              <span>Router Mode: <span className="text-[#1769E8] font-bold uppercase">{selectedProfile}</span></span>
+            </div>
+          )}
 
           {/* User Quota Render Limit Badge in Dashboard Header */}
           {isAdmin || quota?.isUnlimited || quota?.limit === null ? (
@@ -122,22 +124,24 @@ export default function TopNav({ title = "Dashboard" }: TopNavProps) {
         </div>
 
         <div className="flex items-center gap-3">
-          {/* Profile Selector */}
-          <div className="relative">
-            <select
-              id="router-mode-selector"
-              aria-label="Router Mode AI Profile Selector"
-              value={selectedProfile}
-              onChange={(e) => setSelectedProfile(e.target.value as AIProfile)}
-              className="bg-black/[0.03] dark:bg-[#08101B] border border-black/[0.06] dark:border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[10px] font-bold text-[#111827] dark:text-[#F5F7FA] outline-none focus:border-[#1769E8] cursor-pointer"
-            >
-              {profiles.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Profile Selector (Admin only) */}
+          {isAdmin && (
+            <div className="relative">
+              <select
+                id="router-mode-selector"
+                aria-label="Router Mode AI Profile Selector"
+                value={selectedProfile}
+                onChange={(e) => setSelectedProfile(e.target.value as AIProfile)}
+                className="bg-black/[0.03] dark:bg-[#08101B] border border-black/[0.06] dark:border-white/[0.08] rounded-lg px-2.5 py-1.5 text-[10px] font-bold text-[#111827] dark:text-[#F5F7FA] outline-none focus:border-[#1769E8] cursor-pointer"
+              >
+                {profiles.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Theme Toggle Button */}
           {mounted ? (

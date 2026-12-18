@@ -27,7 +27,7 @@ export async function GET(req: Request) {
     });
   } catch (err: any) {
     const isForbidden = err.message?.includes("Forbidden") || err.message?.includes("Role");
-    const status = isForbidden ? 403 : 500;
+    const status = err?.status || (isForbidden ? 403 : 500);
     return NextResponse.json(
       { error: err?.message ?? "Failed to fetch automation state" },
       { status }

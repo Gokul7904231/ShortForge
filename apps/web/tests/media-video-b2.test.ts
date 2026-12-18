@@ -1,11 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const { mockReadJobManifest } = vi.hoisted(() => ({
+const { mockReadJobManifest, mockVerifySession } = vi.hoisted(() => ({
   mockReadJobManifest: vi.fn(),
+  mockVerifySession: vi.fn(),
 }));
 
 vi.mock("@/lib/jobs-history", () => ({
   readJobManifest: mockReadJobManifest,
+}));
+
+vi.mock("@/lib/auth/auth", () => ({
+  verifySession: mockVerifySession,
 }));
 
 import { loadS3CasConfig } from "@/factoryos/core/compute/cas/S3CasDriver";
@@ -24,6 +29,10 @@ describe("S3CasDriver B2_ENDPOINT fallback & /api/media/video/[jobId] Range stre
     process.env.B2_APPLICATION_KEY_ID = "test-key-id";
     process.env.B2_APPLICATION_KEY = "test-app-key";
     mockReadJobManifest.mockReset();
+    mockVerifySession.mockResolvedValue({
+      user: { uid: "owner-uid-1", email: "owner@shortforge.ai", role: "ADMIN" },
+      isSecretKey: false,
+    });
   });
 
   afterEach(() => {
@@ -109,5 +118,22 @@ describe("S3CasDriver B2_ENDPOINT fallback & /api/media/video/[jobId] Range stre
         },
       },
     );
+  });
+
+  it("returns 403 Forbidden when a non-owner Basic User requests another user's video", async () => {
+    mockVerifySession.mockResolvedValue({
+      user: { uid: "other-user-uid", email: "other@shortforge.ai", role: "USER" },
+      isSecretKey: false,
+    });
+    mockReadJobManifest.mockResolvedValue({
+      id: "job_2fd4daa9b0c6f973",
+      jobId: "job_2fd4daa9b0c6f973",
+      userId: "owner-uid-1",
+      status: "completed",
+    });
+
+    const req = new Request("https://shortforge.gokul.software/api/media/video/job_2fd4daa9b0c6f973");
+    const res = await GET(req, { params: Promise.resolve({ jobId: "job_2fd4daa9b0c6f973" }) });
+    expect(res.status).toBe(403);
   });
 });
