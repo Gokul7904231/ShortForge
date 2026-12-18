@@ -633,4 +633,94 @@ def test_coding_v2_template_states_and_safe_bounds(tmp_path: Path):
             browser.close()
 
 
+def test_guess_logo_v2_template_states_and_safe_bounds(tmp_path: Path):
+    import base64
+    from playwright.sync_api import sync_playwright
+    from factoryos_render.backends.html_chromium import (
+        GUESS_LOGO_TEMPLATE_PATH,
+        _validate_and_to_data_uri,
+        _validate_logo_to_data_uri,
+        launch_chromium,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    logo_uri = _validate_logo_to_data_uri(str(repo_root / "assets" / "branding" / "shortforge-watermark.png"))
+    brand_svg_uri, brand_sha = _validate_and_to_data_uri(str(repo_root / "apps" / "web" / "public" / "brand-matte.svg"))
+    assert brand_svg_uri.startswith("data:image/svg+xml;base64,")
+    assert len(brand_sha) == 64
+
+    sample_icon_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#1DB954"><circle cx="12" cy="12" r="10"/></svg>'
+    icon_uri = "data:image/svg+xml;base64," + base64.b64encode(sample_icon_svg.encode("utf-8")).decode("ascii")
+
+    states = [
+        {"stateType": "INTRO", "backgroundUrl": brand_svg_uri, "brand_logo_uri": logo_uri, "category": "GUESS THE LOGO", "title": "GUESS THE LOGO — 5 ICONIC BRANDS", "subtitle": "Can you name all 5 before the blur clears?"},
+        {"stateType": "CLUE", "backgroundUrl": brand_svg_uri, "brand_logo_uri": logo_uri, "logoUrl": icon_uri, "roundIndex": 1, "totalRounds": 5, "difficulty": "EASY", "clues": ["Swedish audio streaming giant", "Known for green soundwaves", "Founded in Stockholm in 2006"]},
+        {"stateType": "COUNTDOWN", "backgroundUrl": brand_svg_uri, "brand_logo_uri": logo_uri, "logoUrl": icon_uri, "roundIndex": 1, "totalRounds": 5, "difficulty": "EASY", "countdownSec": 2, "clues": ["Swedish audio streaming giant", "Known for green soundwaves", "Founded in Stockholm in 2006"]},
+        {"stateType": "REVEAL", "backgroundUrl": brand_svg_uri, "brand_logo_uri": logo_uri, "logoUrl": icon_uri, "roundIndex": 1, "totalRounds": 5, "difficulty": "EASY", "brandName": "SPOTIFY", "logoFact": "The three curved bars represent wireless music waves.", "clues": ["Swedish audio streaming giant", "Known for green soundwaves", "Founded in Stockholm in 2006"]},
+        {"stateType": "OUTRO", "backgroundUrl": brand_svg_uri, "brand_logo_uri": logo_uri, "category": "GAME COMPLETE", "title": "HOW MANY DID YOU RECOGNIZE?", "subtitle": "Comment your score out of 5!", "cta": "Follow for daily logo challenges!"},
+    ]
+
+    with sync_playwright() as p:
+        browser = launch_chromium(p)
+        try:
+            page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
+            page.goto(GUESS_LOGO_TEMPLATE_PATH.as_uri(), wait_until="load")
+            for idx, st in enumerate(states):
+                page.evaluate("arg => window.renderState(arg)", st)
+                page.wait_for_function(
+                    "() => { const bg = document.getElementById('bg-photo'); const logo = document.getElementById('brand-logo'); const b = document.getElementById('brand-svg-img'); const bv = b && b.offsetParent !== null && b.getAttribute('src'); return bg && bg.complete && bg.naturalWidth > 0 && logo && logo.complete && logo.naturalWidth > 0 && (!bv || (b.complete && b.naturalWidth > 0)); }"
+                )
+                out_png = tmp_path / f"logo_{idx}.png"
+                page.screenshot(path=str(out_png), type="png")
+                assert out_png.stat().st_size > 10_000
+
+                rep = page.evaluate("""() => {
+                    const safe = { left: 48, right: 940, top: 160, bottom: 1580 };
+                    const visible = (el) => {
+                        if (!el) return false;
+                        const s = getComputedStyle(el);
+                        if (s.display === 'none' || s.visibility === 'hidden') return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    };
+                    const els = [];
+                    for (const id of ['header-block', 'hero-center', 'logo-frame', 'clues-panel', 'action-zone']) {
+                        const el = document.getElementById(id);
+                        if (visible(el)) els.push({ name: id, rect: el.getBoundingClientRect() });
+                    }
+                    const outOfBounds = [];
+                    for (const item of els) {
+                        const r = item.rect;
+                        if (r.left < safe.left - 1 || r.right > safe.right + 1 || r.top < safe.top - 1 || r.bottom > safe.bottom + 1) {
+                            outOfBounds.push({ name: item.name, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                        }
+                    }
+                    const overlaps = [];
+                    for (let i = 0; i < els.length; i++) {
+                        for (let j = i + 1; j < els.length; j++) {
+                            const a = els[i].rect, b = els[j].rect;
+                            const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+                            const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+                            if (ix * iy > 1) overlaps.push([els[i].name, els[j].name, ix * iy]);
+                        }
+                    }
+                    const brandImg = document.getElementById('brand-svg-img');
+                    const filterStr = brandImg ? getComputedStyle(brandImg).filter : '';
+                    const logo = document.getElementById('brand-logo');
+                    const lr = logo ? logo.getBoundingClientRect() : null;
+                    const logoOk = Boolean(logo && logo.complete && logo.naturalWidth > 0 && lr && lr.left >= 950 && lr.right <= 1032 && lr.top >= 1790 && lr.bottom <= 1864);
+                    return { outOfBounds, overlaps, filterStr, logoOk };
+                }""")
+                assert rep["logoOk"] is True
+                assert rep["outOfBounds"] == [], f"Out of bounds for {st['stateType']}: {rep['outOfBounds']}"
+                assert rep["overlaps"] == [], f"Overlaps for {st['stateType']}: {rep['overlaps']}"
+                if st["stateType"] == "CLUE":
+                    assert "blur(16px)" in rep["filterStr"]
+                elif st["stateType"] == "REVEAL":
+                    assert rep["filterStr"] in ("none", "blur(0px)")
+        finally:
+            browser.close()
+
+
+
 

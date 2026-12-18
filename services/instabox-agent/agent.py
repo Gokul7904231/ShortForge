@@ -767,10 +767,13 @@ def resolve_render_intent(manifest: Dict[str, Any], output_path: Path, workspace
         else:
             for sh_idx, shot in enumerate(shots):
                 props = shot.get("props", {})
-                for prop_key in ("source", "image_path", "background_image", "bg_image", "flag_image", "flag_url"):
+                for prop_key in ("source", "image_path", "background_image", "bg_image", "flag_image", "flag_url", "logo_image", "logo_url"):
                     src = props.get(prop_key)
                     if src and (str(src).startswith("http://") or str(src).startswith("https://")):
-                        local_asset = workspace / f"asset_{s_idx}_{sh_idx}_{prop_key}_{Path(urllib.parse.urlparse(str(src)).path).name or 'asset.png'}"
+                        raw_name = Path(urllib.parse.urlparse(str(src)).path).name or "asset.png"
+                        if prop_key in ("logo_image", "logo_url") and Path(raw_name).suffix.lower() not in (".svg", ".png", ".jpg", ".jpeg", ".webp"):
+                            raw_name = f"{raw_name}.svg"
+                        local_asset = workspace / f"asset_{s_idx}_{sh_idx}_{prop_key}_{raw_name}"
                         download_asset_safe(str(src), local_asset)
                         props[prop_key] = str(local_asset)
                         if prop_key in ("source", "image_path"):
@@ -778,6 +781,8 @@ def resolve_render_intent(manifest: Dict[str, Any], output_path: Path, workspace
                             props["image_path"] = str(local_asset)
                         if prop_key in ("flag_image", "flag_url"):
                             props["flag_image"] = str(local_asset)
+                        if prop_key in ("logo_image", "logo_url"):
+                            props["logo_image"] = str(local_asset)
 
     return RenderIntent.from_dict(raw_intent)
 

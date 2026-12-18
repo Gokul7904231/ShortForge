@@ -61,7 +61,7 @@ export const ROUTE_SECTIONS: RouteSection[] = [
       { id: "engines-news",       label: "News",          href: "/engines/news",           section: "Engines", surface: "creator", icon: "Activity",   description: "Current affairs and news engine",          keywords: ["news", "events"], badge: "SOON" },
       { id: "engines-reddit",     label: "Reddit",        href: "/engines/reddit",         section: "Engines", surface: "creator", icon: "MessageSquare", description: "Reddit stories content engine",         keywords: ["reddit", "stories"], badge: "SOON" },
       { id: "engines-guess-flag", label: "Guess Flag",    href: "/engines/guess-flag",     section: "Engines", surface: "creator", icon: "Flag",       description: "Flag guessing quiz engine",                keywords: ["flags", "countries"] },
-      { id: "engines-guess-logo", label: "Guess Logo",    href: "/engines/guess-logo",     section: "Engines", surface: "creator", icon: "Image",      description: "Logo guessing quiz engine",                keywords: ["logos", "brands"], badge: "SOON" },
+      { id: "engines-guess-logo", label: "Guess Logo",    href: "/engines/guess-logo",     section: "Engines", surface: "creator", icon: "Image",      description: "Logo guessing quiz engine",                keywords: ["logos", "brands"] },
     ],
   },
   {

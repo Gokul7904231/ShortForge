@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 1080 1920" fill="none">
+  <defs>
+    <linearGradient id="brandBg" x1="0" y1="0" x2="1080" y2="1920" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#080B14" />
+      <stop offset="50%" stop-color="#0D1221" />
+      <stop offset="100%" stop-color="#12182B" />
+    </linearGradient>
+    <radialGradient id="spotTop" cx="50%" cy="32%" r="48%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="spotBottom" cx="50%" cy="76%" r="45%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0" />
+    </radialGradient>
+    <pattern id="studioGrid" width="72" height="72" patternUnits="userSpaceOnUse">
+      <path d="M 72 0 L 0 0 0 72" fill="none" stroke="#F59E0B" stroke-opacity="0.06" stroke-width="1" />
+    </pattern>
+  </defs>
+  <rect width="1080" height="1920" fill="url(#brandBg)" />
+  <rect width="1080" height="1920" fill="url(#studioGrid)" />
+  <rect width="1080" height="1920" fill="url(#spotTop)" />
+  <rect width="1080" height="1920" fill="url(#spotBottom)" />
+</svg>

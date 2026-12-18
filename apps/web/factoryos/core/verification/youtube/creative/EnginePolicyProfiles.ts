@@ -141,6 +141,7 @@ export class EnginePolicyProfiles {
     const lower = raw.toLowerCase();
     if (lower === "facts") return "GK";
     if (lower === "guess-flag" || lower === "guess_flag") return "Guess Flag";
+    if (lower === "guess-logo" || lower === "guess_logo") return "Guess Logo";
     if (lower === "coding-tech" || lower === "code" || lower === "coding_shorts") return "Coding";
     return APPROVED_CONTENT_ENGINES.find((e) => e.toLowerCase() === lower);
   }
