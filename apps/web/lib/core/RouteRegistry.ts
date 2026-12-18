@@ -25,6 +25,7 @@ export interface RouteEntry {
   keywords?: string[]; // For search/CommandPalette
   minRole?: UserRole; // Minimum role required to view this route in navigation
   maxRole?: UserRole; // Maximum role allowed to view this route (e.g. USER only)
+  badge?: "SOON";
 }
 
 export interface RouteSection {
@@ -52,14 +53,15 @@ export const ROUTE_SECTIONS: RouteSection[] = [
       { id: "engines-index",      label: "All Engines",   href: "/engines",                section: "Engines", surface: "creator", icon: "Cpu",        description: "Browse all registered content engines",    keywords: ["engines", "quiz", "facts"] },
       { id: "engines-quiz",       label: "Quiz",          href: "/engines/quiz",           section: "Engines", surface: "creator", icon: "HelpCircle", description: "AI-powered quiz video engine",             keywords: ["quiz", "questions"] },
       { id: "engines-facts",      label: "Facts",         href: "/engines/facts",          section: "Engines", surface: "creator", icon: "BookOpen",   description: "Verified science & world facts engine",    keywords: ["facts", "science"] },
-      { id: "engines-gk",         label: "GK",            href: "/engines/gk",             section: "Engines", surface: "creator", icon: "BookOpen",   description: "General Knowledge content engine",         keywords: ["gk", "general knowledge"] },
+      { id: "engines-gk",         label: "GK",            href: "/engines/gk",             section: "Engines", surface: "creator", icon: "BookOpen",   description: "General Knowledge content engine",         keywords: ["gk", "general knowledge"], badge: "SOON" },
       { id: "engines-history",    label: "History",       href: "/engines/history",        section: "Engines", surface: "creator", icon: "History",    description: "Historical facts and stories engine",      keywords: ["history", "timeline"] },
-      { id: "engines-motivation", label: "Motivation",    href: "/engines/motivation",     section: "Engines", surface: "creator", icon: "Flame",      description: "Motivational content engine",              keywords: ["motivation", "inspiration"] },
+      { id: "engines-motivation", label: "Motivation",    href: "/engines/motivation",     section: "Engines", surface: "creator", icon: "Flame",      description: "Motivational content engine",              keywords: ["motivation", "inspiration"], badge: "SOON" },
       { id: "engines-psychology", label: "Psychology",    href: "/engines/psychology",     section: "Engines", surface: "creator", icon: "Brain",      description: "Psychology and mind facts engine",         keywords: ["psychology", "mind"] },
-      { id: "engines-news",       label: "News",          href: "/engines/news",           section: "Engines", surface: "creator", icon: "Activity",   description: "Current affairs and news engine",          keywords: ["news", "events"] },
-      { id: "engines-reddit",     label: "Reddit",        href: "/engines/reddit",         section: "Engines", surface: "creator", icon: "MessageSquare", description: "Reddit stories content engine",         keywords: ["reddit", "stories"] },
+      { id: "engines-coding",     label: "Coding & Tech", href: "/engines/coding",         section: "Engines", surface: "creator", icon: "Code2",      description: "Developer explainers, bugs, and clean code", keywords: ["coding", "tech", "code", "python"] },
+      { id: "engines-news",       label: "News",          href: "/engines/news",           section: "Engines", surface: "creator", icon: "Activity",   description: "Current affairs and news engine",          keywords: ["news", "events"], badge: "SOON" },
+      { id: "engines-reddit",     label: "Reddit",        href: "/engines/reddit",         section: "Engines", surface: "creator", icon: "MessageSquare", description: "Reddit stories content engine",         keywords: ["reddit", "stories"], badge: "SOON" },
       { id: "engines-guess-flag", label: "Guess Flag",    href: "/engines/guess-flag",     section: "Engines", surface: "creator", icon: "Flag",       description: "Flag guessing quiz engine",                keywords: ["flags", "countries"] },
-      { id: "engines-guess-logo", label: "Guess Logo",    href: "/engines/guess-logo",     section: "Engines", surface: "creator", icon: "Image",      description: "Logo guessing quiz engine",                keywords: ["logos", "brands"] },
+      { id: "engines-guess-logo", label: "Guess Logo",    href: "/engines/guess-logo",     section: "Engines", surface: "creator", icon: "Image",      description: "Logo guessing quiz engine",                keywords: ["logos", "brands"], badge: "SOON" },
     ],
   },
   {

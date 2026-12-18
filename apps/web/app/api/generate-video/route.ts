@@ -271,7 +271,7 @@ export async function POST(req: Request) {
 
     // Resolve and compile the Content Engine configuration before content
     // generation. The compiled ProductionSpec becomes the mission snapshot.
-    const PUBLIC_V1_ENGINES = new Set(["quiz", "facts", "history", "guess-flag", "guess_flag", "psychology", "why-you-do-this"]);
+    const PUBLIC_V1_ENGINES = new Set(["quiz", "facts", "history", "guess-flag", "guess_flag", "psychology", "why-you-do-this", "coding", "code", "coding-tech"]);
     const engineId =
       parsed.data.engineId ||
       parsed.data.contentEngine ||
@@ -281,11 +281,11 @@ export async function POST(req: Request) {
     if (!PUBLIC_V1_ENGINES.has(normalizedEngineId) && !isAdminRole && !experimentalEnabled) {
       return NextResponse.json(
         {
-          error: `Content engine "${engineId}" is gated behind ADMIN / EXPERIMENTAL access. Public v1 supports: quiz, facts, history.`,
-          code: "ENGINE_EXPERIMENTAL_GATED",
+          error: `Content engine "${engineId}" is Coming Soon. Live engines: Quiz, Facts, History, Guess the Flag, Psychology, and Coding & Tech.`,
+          code: "ENGINE_COMING_SOON",
           traceId,
         },
-        { status: 403 },
+        { status: 400 },
       );
     }
     const engineDef = await EngineRegistry.getEngine(engineId);
@@ -409,7 +409,9 @@ export async function POST(req: Request) {
               ? "GUESS_FLAG"
               : engineId === "psychology" || engineId === "why-you-do-this"
                 ? "PSYCHOLOGY"
-                : parsed.data.contentType || "MOTIVATIONAL",
+                : engineId === "coding" || engineId === "code" || engineId === "coding-tech"
+                  ? "CODING"
+                  : parsed.data.contentType || "MOTIVATIONAL",
       quizData: isQuizContent
         ? {
             hook: parsed.data.hook ?? "",

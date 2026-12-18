@@ -31,6 +31,7 @@ TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "quiz_v2.html"
 EDITORIAL_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "editorial_v2.html"
 GUESS_FLAG_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "guess_flag_v2.html"
 PSYCHOLOGY_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "psychology_v2.html"
+CODE_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "code_v2.html"
 
 
 def _resolve_brand_logo_path(intent: RenderIntent) -> str:
@@ -160,6 +161,66 @@ def _resolve_correct_index(props: Dict[str, Any]) -> int:
     return -1
 
 
+def _is_coding_intent(intent: RenderIntent) -> bool:
+    meta_tid = str((intent.metadata or {}).get("template_id") or "").lower()
+    if any(k in meta_tid for k in ("coding", "code.explainer", "coding-tech")):
+        return True
+    for s in intent.scenes:
+        tid = str(s.template_id or "").lower()
+        if any(k in tid for k in ("coding", "code.explainer", "coding-tech")):
+            return True
+    return False
+
+
+def _build_coding_states(
+    scene: SceneIntent,
+    bg_data_uri: str,
+    step_index: int,
+    total_steps: int,
+) -> List[Tuple[Dict[str, Any], float]]:
+    shot = scene.shots[0] if scene.shots else None
+    recipe = (shot.recipe_id if shot else "BUG").upper()
+    props = dict(shot.props or {}) if shot else {}
+    dur = max(0.5, float(scene.duration_seconds or 2.0))
+
+    if recipe in ("KINETIC_HOOK", "INTRO", "HOOK_INTRO"):
+        return [({
+            "stateType": "INTRO",
+            "backgroundUrl": bg_data_uri,
+            "category": props.get("category") or "CODING & TECH",
+            "title": props.get("headline") or props.get("title") or "CODING EXPLAINED",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+        }, dur)]
+
+    if recipe in ("OUTRO", "OUTRO_CTA"):
+        return [({
+            "stateType": "OUTRO",
+            "backgroundUrl": bg_data_uri,
+            "category": props.get("category") or "CODE SMARTER EVERY DAY",
+            "title": props.get("headline") or props.get("title") or "CLEAN CODE. ZERO SURPRISES.",
+            "subtitle": props.get("subheadline") or props.get("subtitle") or scene.narration_text or "",
+            "cta": props.get("cta") or "Save & Subscribe for daily dev tips!",
+        }, dur)]
+
+    state_type = str(props.get("stateType") or recipe or "BUG").upper()
+    return [({
+        "stateType": state_type,
+        "backgroundUrl": bg_data_uri,
+        "category": props.get("category") or "CODING & TECH",
+        "language": props.get("language") or "PYTHON",
+        "fileName": props.get("fileName") or props.get("file_name") or "main.py",
+        "stepIndex": props.get("stepIndex") or step_index,
+        "totalSteps": props.get("totalSteps") or total_steps,
+        "label": props.get("label") or "",
+        "headline": props.get("headline") or props.get("title") or "",
+        "explanation": props.get("explanation") or props.get("body") or scene.narration_text or "",
+        "codeSnippet": props.get("codeSnippet") or props.get("code_snippet") or "",
+        "highlightLines": props.get("highlightLines") or props.get("highlight_lines") or [],
+        "highlightKind": props.get("highlightKind") or props.get("highlight_kind") or "info",
+        "terminalOutput": props.get("terminalOutput") or props.get("terminal_output") or "",
+    }, dur)]
+
+
 def _is_psychology_intent(intent: RenderIntent) -> bool:
     meta_tid = str((intent.metadata or {}).get("template_id") or "").lower()
     if any(k in meta_tid for k in ("psychology", "why-you-do-this", "why_you_do_this")):
@@ -231,7 +292,7 @@ def _build_psychology_states(
 def _is_editorial_intent(intent: RenderIntent) -> Optional[str]:
     for s in intent.scenes:
         tid = str(s.template_id or "").lower()
-        if "guess_flag" in tid or "guess-flag" in tid or "psychology" in tid:
+        if "guess_flag" in tid or "guess-flag" in tid or "psychology" in tid or "coding" in tid:
             return None
         if "history" in tid:
             return "history"
@@ -506,15 +567,20 @@ class HtmlChromiumBackend:
         brand_logo_uri = _validate_logo_to_data_uri(brand_logo_path)
 
         guess_flag_mode = _is_guess_flag_intent(intent)
-        psychology_mode = False if guess_flag_mode else _is_psychology_intent(intent)
-        editorial_mode = None if (guess_flag_mode or psychology_mode) else _is_editorial_intent(intent)
+        coding_mode = False if guess_flag_mode else _is_coding_intent(intent)
+        psychology_mode = False if (guess_flag_mode or coding_mode) else _is_psychology_intent(intent)
+        editorial_mode = None if (guess_flag_mode or coding_mode or psychology_mode) else _is_editorial_intent(intent)
         active_template = (
             GUESS_FLAG_TEMPLATE_PATH
             if guess_flag_mode
             else (
-                PSYCHOLOGY_TEMPLATE_PATH
-                if psychology_mode
-                else (EDITORIAL_TEMPLATE_PATH if editorial_mode else self.template_path)
+                CODE_TEMPLATE_PATH
+                if coding_mode
+                else (
+                    PSYCHOLOGY_TEMPLATE_PATH
+                    if psychology_mode
+                    else (EDITORIAL_TEMPLATE_PATH if editorial_mode else self.template_path)
+                )
             )
         )
         if not active_template.is_file():
@@ -631,6 +697,16 @@ class HtmlChromiumBackend:
                                 scene_flag_uris[s_idx],
                                 max(1, flag_round_num),
                                 total_flag_rounds,
+                            )
+                        elif coding_mode:
+                            recipe_u = scene_copy.shots[0].recipe_id.upper() if scene_copy.shots else ""
+                            if recipe_u not in ("KINETIC_HOOK", "INTRO", "HOOK_INTRO", "OUTRO", "OUTRO_CTA"):
+                                editorial_beat_num += 1
+                            states = _build_coding_states(
+                                scene_copy,
+                                scene_bg_uris[s_idx],
+                                max(1, editorial_beat_num),
+                                total_editorial_beats,
                             )
                         elif psychology_mode:
                             recipe_u = scene_copy.shots[0].recipe_id.upper() if scene_copy.shots else ""

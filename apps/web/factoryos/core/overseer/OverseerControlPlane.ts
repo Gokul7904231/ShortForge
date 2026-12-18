@@ -54,6 +54,7 @@ import {
   buildPsychologyScript,
   NEURAL_MATTE_FALLBACK_URL,
 } from "./psychology-helpers";
+import { buildCodingScript, TERMINAL_MATTE_FALLBACK_URL } from "./coding-helpers";
 import { verifyVisualImageSafety } from "../verification/VisualSafetyGate";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
@@ -1464,7 +1465,8 @@ export class OverseerControlPlane {
           scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
         ).toLowerCase();
         const isGuessFlagF03 = engineHintF03.includes("guess-flag") || engineHintF03.includes("guess_flag");
-        const isPsychologyF03 = engineHintF03.includes("psychology") || engineHintF03.includes("why-you-do-this");
+        const isCodingF03 = engineHintF03.includes("coding") || engineHintF03 === "code";
+        const isPsychologyF03 = !isCodingF03 && (engineHintF03.includes("psychology") || engineHintF03.includes("why-you-do-this"));
         const flagRoundsF03 = isGuessFlagF03
           ? buildGuessFlagRounds(String(scope.topic || "World Flags Challenge"), 5)
           : [];
@@ -1501,6 +1503,15 @@ export class OverseerControlPlane {
               : `${topicText} ${String(req.prompt_text || "")}`.trim();
           const rejectedUrls = new Set<string>(usedUrls);
 
+          if (isCodingF03) {
+            chosenUrl = TERMINAL_MATTE_FALLBACK_URL;
+            visualSafetyReceipts.push({
+              url: chosenUrl,
+              safe: true,
+              category: "TERMINAL_MATTE",
+              reason: "DETERMINISTIC_TERMINAL_MATTE",
+            });
+          } else {
           for (const q of queryCandidates) {
             const batch: ImageCandidateMeta[] = [];
             for (const searchFn of [searchOpenverse, searchWikimedia]) {
@@ -1525,6 +1536,7 @@ export class OverseerControlPlane {
               rejectedUrls.add(match);
             }
             if (chosenUrl) break;
+          }
           }
           if (!chosenUrl && (isGuessFlagF03 || isPsychologyF03)) {
             const fallbackCat = isPsychologyF03 ? "NEURAL_MATTE" : "TOPO_MATTE";
@@ -1626,13 +1638,15 @@ export class OverseerControlPlane {
         const modeF04 =
           engineHintF04.includes("guess-flag") || engineHintF04.includes("guess_flag")
             ? "guess-flag"
-            : engineHintF04.includes("psychology") || engineHintF04.includes("why-you-do-this")
-              ? "psychology"
-              : engineHintF04.includes("quiz")
-                ? "quiz"
-                : engineHintF04.includes("history")
-                  ? "history"
-                  : "facts";
+            : engineHintF04.includes("coding") || engineHintF04 === "code"
+              ? "coding"
+              : engineHintF04.includes("psychology") || engineHintF04.includes("why-you-do-this")
+                ? "psychology"
+                : engineHintF04.includes("quiz")
+                  ? "quiz"
+                  : engineHintF04.includes("history")
+                    ? "history"
+                    : "facts";
 
         const resolvedVisuals: Array<{ imageUrl: string; text?: string; imagePrompt?: string }> =
           Array.isArray(scope.scenes) && scope.scenes.length > 0
@@ -1745,6 +1759,58 @@ export class OverseerControlPlane {
               headline: "QUIZ COMPLETED",
               subheadline: `How many did you get right out of ${totalQ}?`,
               cta: "Comment your score & Subscribe!",
+            },
+          });
+        } else if (modeF04 === "coding") {
+          const codingScript = buildCodingScript(String(scope.topic || "Python Mutable Default Argument Trap"));
+          const matteUrl = resolvedVisuals[0]?.imageUrl || TERMINAL_MATTE_FALLBACK_URL;
+          structuredBeats.push({
+            sceneId: "coding_intro",
+            recipeId: "INTRO",
+            narration: `${codingScript.introTitle}. ${codingScript.introSubtitle}.`,
+            durationSeconds: 3.5,
+            imageUrl: matteUrl,
+            props: {
+              category: "CODING & TECH",
+              headline: codingScript.introTitle,
+              subheadline: codingScript.introSubtitle,
+            },
+          });
+          codingScript.beats.forEach((beat, bi) => {
+            structuredBeats.push({
+              sceneId: `coding_beat_${bi + 1}`,
+              recipeId: beat.stateType,
+              narration: beat.narration,
+              durationSeconds: 6.5,
+              imageUrl: matteUrl,
+              props: {
+                category: "CODING & TECH",
+                stateType: beat.stateType,
+                language: codingScript.language,
+                fileName: codingScript.fileName,
+                stepIndex: bi + 1,
+                totalSteps: codingScript.beats.length,
+                label: beat.label,
+                headline: beat.headline,
+                explanation: beat.explanation,
+                codeSnippet: beat.codeSnippet,
+                highlightLines: beat.highlightLines,
+                highlightKind: beat.highlightKind,
+                terminalOutput: beat.terminalOutput || "",
+              },
+            });
+          });
+          structuredBeats.push({
+            sceneId: "coding_outro",
+            recipeId: "OUTRO",
+            narration: `${codingScript.outroTitle} ${codingScript.outroSubtitle}`,
+            durationSeconds: 3.5,
+            imageUrl: matteUrl,
+            props: {
+              category: "CODE SMARTER EVERY DAY",
+              headline: codingScript.outroTitle,
+              subheadline: codingScript.outroSubtitle,
+              cta: codingScript.cta,
             },
           });
         } else if (modeF04 === "psychology") {
@@ -2113,13 +2179,15 @@ export class OverseerControlPlane {
         const resolvedCompositionType =
           engineHint.includes("guess-flag") || engineHint.includes("guess_flag")
             ? "GUESS_FLAG_SHORTS"
-            : engineHint.includes("psychology") || engineHint.includes("why-you-do-this")
-              ? "PSYCHOLOGY_SHORTS"
-              : engineHint.includes("quiz")
-                ? "QUIZ_SHORTS"
-                : engineHint.includes("history")
-                  ? "HISTORY_SHORTS"
-                  : "FACTS_SHORTS";
+            : engineHint.includes("coding") || engineHint === "code"
+              ? "CODING_SHORTS"
+              : engineHint.includes("psychology") || engineHint.includes("why-you-do-this")
+                ? "PSYCHOLOGY_SHORTS"
+                : engineHint.includes("quiz")
+                  ? "QUIZ_SHORTS"
+                  : engineHint.includes("history")
+                    ? "HISTORY_SHORTS"
+                    : "FACTS_SHORTS";
 
         let visualAssetsList = (scope.scenes || []).map((s: any, idx: number) => {
           if (!s.imageUrl || !String(s.imageUrl).startsWith("https://")) {
@@ -2176,13 +2244,15 @@ export class OverseerControlPlane {
         const v2TemplateForComp =
           resolvedCompositionType === "GUESS_FLAG_SHORTS"
             ? "guess_flag.interactive.v2"
-            : resolvedCompositionType === "PSYCHOLOGY_SHORTS"
-              ? "psychology.editorial.v2"
-              : resolvedCompositionType === "QUIZ_SHORTS"
-                ? "quiz.universal.cinematic.v2"
-                : resolvedCompositionType === "HISTORY_SHORTS"
-                  ? "history.editorial.v2"
-                  : "facts.editorial.v2";
+            : resolvedCompositionType === "CODING_SHORTS"
+              ? "coding.explainer.v2"
+              : resolvedCompositionType === "PSYCHOLOGY_SHORTS"
+                ? "psychology.editorial.v2"
+                : resolvedCompositionType === "QUIZ_SHORTS"
+                  ? "quiz.universal.cinematic.v2"
+                  : resolvedCompositionType === "HISTORY_SHORTS"
+                    ? "history.editorial.v2"
+                    : "facts.editorial.v2";
 
         if (structuredBeats.length > 0) {
           let cursorSec = 0;

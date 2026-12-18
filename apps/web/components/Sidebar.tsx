@@ -147,7 +147,11 @@ export default function Sidebar() {
                 const isActive = pathname === route.href || pathname.startsWith(route.href + "/");
                 const isEngineSection = section.id === "engines";
                 const isAdmin = ["ADMIN", "OWNER", "SUPERADMIN"].includes(effectiveRole?.toUpperCase());
-                const isComingSoonEngine = !isAdmin && isEngineSection && !["engines-index", "engines-quiz", "engines-facts", "engines-history", "engines-guess-flag", "engines-psychology"].includes(route.id) && route.href.startsWith("/engines/");
+                const isComingSoonEngine =
+                  route.badge === "SOON" ||
+                  (isEngineSection &&
+                    !["engines-index", "engines-quiz", "engines-facts", "engines-history", "engines-guess-flag", "engines-psychology", "engines-coding"].includes(route.id) &&
+                    route.href.startsWith("/engines/"));
                 return (
                   <Link
                     key={route.id}
