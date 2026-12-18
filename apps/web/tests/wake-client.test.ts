@@ -111,11 +111,30 @@ describe("InstaBox 2-Tier Wake Client", () => {
     // box9 peer URL was filtered out and never called
     expect(t2Fetch.mock.calls.every((c) => !String(c[0]).includes("box9"))).toBe(true);
 
-    // Tier 3: box1 asleep + peers unreachable -> direct Vercel wake
+    // Tier 3 (Zero-API-Key): box1 asleep + peers unreachable, no INSTABOX_API_KEY -> public URL wake-ping
+    delete process.env.INSTABOX_API_KEY;
+    delete process.env.INSTABOX_ORCHESTRATOR_MACHINE;
+    const t3ZeroKeyFetch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockRejectedValueOnce(new Error("peer down"))
+      .mockResolvedValueOnce(new Response("waking", { status: 200 }));
+    globalThis.fetch = t3ZeroKeyFetch as any;
+
+    const t3Zero = await wakeFleetCascade();
+    expect(t3Zero.tier).toBe("vercel_direct");
+    expect(t3Zero.waking).toEqual(["box1"]);
+    expect(t3Zero.result?.ok).toBe(true);
+    expect(String(t3ZeroKeyFetch.mock.calls[2][0])).toBe("https://box1.instabox.test/api/health");
+
+    // Tier 3 (Optional REST fallback when machine ID + API key are set)
+    process.env.INSTABOX_API_KEY = "default-org-key";
+    process.env.INSTABOX_ORCHESTRATOR_MACHINE = "m_box1_test";
     const t3Fetch = vi
       .fn()
       .mockRejectedValueOnce(new Error("timeout"))
       .mockRejectedValueOnce(new Error("peer down"))
+      .mockResolvedValueOnce(new Response("waking", { status: 502 }))
       .mockResolvedValueOnce(new Response("{}", { status: 202 }));
     globalThis.fetch = t3Fetch as any;
 
@@ -123,6 +142,6 @@ describe("InstaBox 2-Tier Wake Client", () => {
     expect(t3.tier).toBe("vercel_direct");
     expect(t3.waking).toEqual(["box1"]);
     expect(t3.result?.ok).toBe(true);
-    expect(String(t3Fetch.mock.calls[2][0])).toContain("/v1/machines/m_box1_test/wake");
+    expect(String(t3Fetch.mock.calls[3][0])).toContain("/v1/machines/m_box1_test/wake");
   });
 });

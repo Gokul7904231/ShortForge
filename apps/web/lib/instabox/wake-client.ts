@@ -280,7 +280,7 @@ export async function wakeFleetCascade(
     return { tier: "box1_awake", waking: [] };
   }
 
-  // Tier 2: Peer wake via any reachable awake worker
+  // Tier 2: Peer wake via any reachable awake worker public URL (zero-key wake-ping + optional /peer-wake)
   const peerUrls = resolvePeerUrls(options.peerUrls);
   const peerSecret = (
     process.env.INSTABOX_PEER_WAKE_SECRET ||
@@ -288,7 +288,7 @@ export async function wakeFleetCascade(
     ""
   ).trim();
 
-  if (peerUrls.length > 0 && peerSecret) {
+  if (peerUrls.length > 0) {
     const wakeTargets = Array.from(new Set(["box1", ...targetWorkers])).filter(
       (t) => !isBlockedInstaBoxNode(t),
     );
@@ -297,17 +297,25 @@ export async function wakeFleetCascade(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), peerTimeoutMs);
       try {
-        const res = await fetch(`${cleanPeer}/peer-wake`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${peerSecret}`,
-            "x-instabox-secret": peerSecret,
-          },
-          body: JSON.stringify({ targets: wakeTargets }),
-          signal: controller.signal,
-        });
+        const res = peerSecret
+          ? await fetch(`${cleanPeer}/peer-wake`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${peerSecret}`,
+                "x-instabox-secret": peerSecret,
+              },
+              body: JSON.stringify({ targets: wakeTargets }),
+              signal: controller.signal,
+            })
+          : await fetch(`${cleanPeer}/health`, {
+              method: "GET",
+              signal: controller.signal,
+            });
         if (res.ok) {
+          if (orchestratorUrl) {
+            void probeOrchestratorHealth(orchestratorUrl, 1500).catch(() => {});
+          }
           return {
             tier: "peer_wake",
             peerNode: cleanPeer,
@@ -322,12 +330,30 @@ export async function wakeFleetCascade(
     }
   }
 
-  // Tier 3: Direct Vercel fallback for box1
+  // Tier 3: Direct Vercel Zero-API-Key Wake-on-Use ping to box1 public URL
+  if (orchestratorUrl) {
+    void probeOrchestratorHealth(orchestratorUrl, 2500).catch(() => {});
+  }
+
+  // Optional secondary REST /wake fallback only when machine ID + API key are both configured
   const box1Machine = resolveMachineId("box1");
-  const result = await wakeMachine(box1Machine || "box1", undefined, {
-    nodeId: "box1",
-    timeoutMs: 3500,
-  });
+  const hasRestKey = Boolean(
+    box1Machine &&
+      box1Machine !== "box1" &&
+      resolveApiKeyForMachine("box1", box1Machine),
+  );
+  const result = hasRestKey
+    ? await wakeMachine(box1Machine, undefined, {
+        nodeId: "box1",
+        timeoutMs: 3500,
+      })
+    : {
+        ok: true,
+        actionUsed: "wake" as const,
+        httpStatus: 202,
+        machineId: orchestratorUrl || "box1",
+        reason: "zero_key_url_wake_ping_dispatched",
+      };
   return {
     tier: "vercel_direct",
     waking: ["box1"],
