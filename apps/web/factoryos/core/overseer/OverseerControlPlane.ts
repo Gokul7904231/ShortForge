@@ -1134,23 +1134,36 @@ export class OverseerControlPlane {
 
         if (useCanonicalPythonF02) {
           const runtime = new Floor02RuntimeAdapter();
-          const f02 = await runtime.plan({
+          const engineHintF02 = String(
+            scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
+          ).toLowerCase();
+          const isGuessFlagF02 = engineHintF02.includes("guess-flag") || engineHintF02.includes("guess_flag");
+          const f02PlanInput = {
             requestId: executionId,
-            topic: effectiveTopic,
-            targetDurationSeconds: 22,
+            topic: isGuessFlagF02
+              ? `${effectiveTopic} — famous world landmarks, geography, and national flag symbolism`
+              : effectiveTopic,
+            targetDurationSeconds: isGuessFlagF02 ? 25 : 22,
             strategy: upstreamStrategy || {},
             upstreamHandoff:
               (scope.floor01Handoff as Record<string, any> | undefined) ||
               (sharedScope as any).floor01Handoff,
-          });
+          };
+          let f02;
+          try {
+            f02 = await runtime.plan(f02PlanInput);
+          } catch (f02Err) {
+            if (!isGuessFlagF02) throw f02Err;
+            f02 = await runtime.plan({
+              ...f02PlanInput,
+              requestId: `${executionId}_retry`,
+              targetDurationSeconds: 26,
+            });
+          }
 
           const canonical = f02.handoffPayload;
           const scriptIR = canonical.script_ir;
           const scenes = Array.isArray(canonical.scenes) ? canonical.scenes : [];
-
-          const engineHintF02 = String(
-            scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
-          ).toLowerCase();
 
           if (engineHintF02.includes("quiz")) {
             let quizQuestions: any[] = Array.isArray(scope.quizData?.questions)
