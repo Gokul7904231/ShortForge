@@ -34,7 +34,8 @@ export function loadS3CasConfig(): S3CasConfig {
     endpointUrl = `https://${endpointUrl}`;
   }
   const bucketName = (process.env.B2_BUCKET_NAME || "").trim();
-  const region = (process.env.B2_REGION || "us-east-1").trim();
+  const derivedRegion = endpointUrl.match(/s3\.([a-z0-9-]+)\.backblazeb2\.com/i)?.[1];
+  const region = (process.env.B2_REGION || derivedRegion || "us-east-1").trim();
   const accessKeyId = (process.env.B2_APPLICATION_KEY_ID || process.env.AWS_ACCESS_KEY_ID || "").trim();
   const secretAccessKey = (process.env.B2_APPLICATION_KEY || process.env.AWS_SECRET_ACCESS_KEY || "").trim();
 

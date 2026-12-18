@@ -18,7 +18,8 @@ describe("S3CasDriver B2_ENDPOINT fallback & /api/media/video/[jobId] Range stre
   beforeEach(() => {
     process.env = { ...originalEnv };
     delete process.env.B2_ENDPOINT_URL;
-    process.env.B2_ENDPOINT = "s3.us-west-004.backblazeb2.com";
+    delete process.env.B2_REGION;
+    process.env.B2_ENDPOINT = "s3.eu-central-003.backblazeb2.com";
     process.env.B2_BUCKET_NAME = "botkeep-storage";
     process.env.B2_APPLICATION_KEY_ID = "test-key-id";
     process.env.B2_APPLICATION_KEY = "test-app-key";
@@ -30,9 +31,10 @@ describe("S3CasDriver B2_ENDPOINT fallback & /api/media/video/[jobId] Range stre
     global.fetch = originalFetch;
   });
 
-  it("loadS3CasConfig falls back to B2_ENDPOINT when B2_ENDPOINT_URL is unset", () => {
+  it("loadS3CasConfig falls back to B2_ENDPOINT and derives B2_REGION when unset", () => {
     const cfg = loadS3CasConfig();
-    expect(cfg.endpointUrl).toBe("https://s3.us-west-004.backblazeb2.com");
+    expect(cfg.endpointUrl).toBe("https://s3.eu-central-003.backblazeb2.com");
+    expect(cfg.region).toBe("eu-central-003");
     expect(cfg.bucketName).toBe("botkeep-storage");
   });
 
@@ -68,7 +70,7 @@ describe("S3CasDriver B2_ENDPOINT fallback & /api/media/video/[jobId] Range stre
     expect(res.headers.get("Accept-Ranges")).toBe("bytes");
     expect(res.headers.get("Content-Range")).toBe("bytes 0-7/10272456");
     expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("https://s3.us-west-004.backblazeb2.com/botkeep-storage/cas/60/"),
+      expect.stringContaining("https://s3.eu-central-003.backblazeb2.com/botkeep-storage/cas/60/"),
       { headers: { Range: "bytes=0-7" } },
     );
   });
