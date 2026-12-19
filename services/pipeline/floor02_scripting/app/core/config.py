@@ -15,6 +15,9 @@ class Settings(BaseModel):
     DEFAULT_LLM_PROVIDER: str = os.getenv("FLOOR02_LLM_PROVIDER", os.getenv("DEFAULT_LLM_PROVIDER", "openai_compatible"))
     DEFAULT_LLM_MODEL: str = os.getenv("FLOOR02_LLM_MODEL", os.getenv("DEFAULT_LLM_MODEL", "gpt-4.1-mini"))
     DEFAULT_LLM_BASE_URL: str = os.getenv("FLOOR02_LLM_BASE_URL", "")
+    # A 400 that survives stripping response_format falls over to this model.
+    # It must be an OmniRoute model that actually returns 200 OK.
+    FALLBACK_LLM_MODEL: str = os.getenv("FLOOR02_FALLBACK_MODEL", "gemini/gemini-2.5-flash")
     DEFAULT_API_KEY: str = os.getenv("FLOOR02_API_KEY", "dev-secret-key-floor02")
 
     # Deterministic fallback is permitted for tests/simulation, never silently in production.

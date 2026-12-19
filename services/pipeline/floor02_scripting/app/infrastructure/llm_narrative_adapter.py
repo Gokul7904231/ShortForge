@@ -115,7 +115,7 @@ class LLMNarrativeAdapter:
                         return json.loads(raw.decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 # Some OmniRoute fallback models reject response_format: json_object or return transient HTTP 400.
-                # Strip response_format once; if 400 persists, retry once on a fallback model alias (auto/fast).
+                # Strip response_format once; if 400 persists, retry once on a verified 200 OK fallback model.
                 if exc.code == 400:
                     try:
                         err_body = exc.read().decode("utf-8", "replace")[:240]
@@ -126,7 +126,7 @@ class LLMNarrativeAdapter:
                         payload = {k: v for k, v in payload.items() if k != "response_format"}
                         body = json.dumps(payload).encode("utf-8")
                         continue
-                    fallback_model = (os.getenv("FLOOR02_FALLBACK_MODEL") or "auto/fast").strip()
+                    fallback_model = (os.getenv("FLOOR02_FALLBACK_MODEL") or settings.FALLBACK_LLM_MODEL).strip()
                     if payload.get("model") and payload.get("model") != fallback_model and attempt < LLM_MAX_ATTEMPTS:
                         logger.warning("floor02_llm_retry_fallback_model", attempt=attempt, status=exc.code, fallback_model=fallback_model, detail=err_body)
                         payload = {**payload, "model": fallback_model}

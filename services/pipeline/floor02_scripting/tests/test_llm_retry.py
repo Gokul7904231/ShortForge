@@ -253,7 +253,7 @@ def test_http_400_falls_over_to_fallback_model(adapter, monkeypatch):
         {},
     )
     assert out == {"ok": True}
-    assert seen_models == ["cc-fast", "auto/fast"]
+    assert seen_models == ["cc-fast", "gemini/gemini-2.5-flash"]
 
 
 
