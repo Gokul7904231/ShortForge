@@ -114,13 +114,24 @@ class LLMNarrativeAdapter:
                             raise RuntimeError("LLM response exceeded configured size limit")
                         return json.loads(raw.decode("utf-8"))
             except urllib.error.HTTPError as exc:
-                # Some OmniRoute fallback models reject response_format: json_object with HTTP 400.
-                # Strip response_format once and retry immediately using the JSON extraction parser.
-                if exc.code == 400 and "response_format" in payload:
-                    logger.warning("floor02_llm_retry_no_response_format", attempt=attempt, status=exc.code)
-                    payload = {k: v for k, v in payload.items() if k != "response_format"}
-                    body = json.dumps(payload).encode("utf-8")
-                    continue
+                # Some OmniRoute fallback models reject response_format: json_object or return transient HTTP 400.
+                # Strip response_format once; if 400 persists, retry once on a fallback model alias (auto/fast).
+                if exc.code == 400:
+                    try:
+                        err_body = exc.read().decode("utf-8", "replace")[:240]
+                    except Exception:
+                        err_body = ""
+                    if "response_format" in payload:
+                        logger.warning("floor02_llm_retry_no_response_format", attempt=attempt, status=exc.code, detail=err_body)
+                        payload = {k: v for k, v in payload.items() if k != "response_format"}
+                        body = json.dumps(payload).encode("utf-8")
+                        continue
+                    fallback_model = (os.getenv("FLOOR02_FALLBACK_MODEL") or "auto/fast").strip()
+                    if payload.get("model") and payload.get("model") != fallback_model and attempt < LLM_MAX_ATTEMPTS:
+                        logger.warning("floor02_llm_retry_fallback_model", attempt=attempt, status=exc.code, fallback_model=fallback_model, detail=err_body)
+                        payload = {**payload, "model": fallback_model}
+                        body = json.dumps(payload).encode("utf-8")
+                        continue
                 # Contract errors (bad request, auth, unknown model) are not
                 # transient: retrying them only burns the budget.
                 if exc.code not in RETRYABLE_HTTP_STATUS:

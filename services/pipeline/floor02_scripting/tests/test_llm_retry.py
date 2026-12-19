@@ -233,3 +233,27 @@ def test_http_400_strips_response_format_and_retries(adapter, monkeypatch):
     assert "response_format" not in seen_payloads[1]
 
 
+def test_http_400_falls_over_to_fallback_model(adapter, monkeypatch):
+    import json
+
+    seen_models = []
+
+    def fake_urlopen(req, timeout=None):
+        payload = json.loads(req.data.decode("utf-8"))
+        seen_models.append(payload.get("model"))
+        if payload.get("model") == "cc-fast":
+            raise _http_error(400, body=b'{"error":"bad upstream model"}')
+        return _FakeResponse(b'{"ok": true}')
+
+    monkeypatch.setattr(adapter_module.urllib.request, "urlopen", fake_urlopen)
+
+    out = adapter._post_json(
+        "https://provider.invalid/chat/completions",
+        {"model": "cc-fast", "messages": []},
+        {},
+    )
+    assert out == {"ok": True}
+    assert seen_models == ["cc-fast", "auto/fast"]
+
+
+
