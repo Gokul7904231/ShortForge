@@ -306,4 +306,49 @@ describe("Regressive Audit Remediation", () => {
       expect(res.headers.get("location")).toBeNull();
     }
   });
+
+  it("IntelligentRouter bounds concurrent OmniRoute calls to OMNIROUTE_MAX_CONCURRENT=2", async () => {
+    const prevBase = process.env.OMNIROUTE_BASE_URL;
+    const prevKey = process.env.OMNIROUTE_API_KEY;
+    const prevMax = process.env.OMNIROUTE_MAX_CONCURRENT;
+    process.env.OMNIROUTE_BASE_URL = "http://127.0.0.1:20128/v1";
+    process.env.OMNIROUTE_API_KEY = "unit-test-omni-key";
+    process.env.OMNIROUTE_MAX_CONCURRENT = "2";
+
+    let active = 0;
+    let peak = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 35));
+      active--;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "ok" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    try {
+      const { IntelligentRouter } = await import("@/ai/intelligent-router");
+      const results = await Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          IntelligentRouter.routeExecute(
+            { capability: "CLASSIFICATION", subtask: "json" },
+            { prompt: `classify ${i}` },
+          ),
+        ),
+      );
+      expect(results).toHaveLength(8);
+      expect(results.every((r) => r === "ok")).toBe(true);
+      expect(peak).toBeLessThanOrEqual(2);
+      expect(fetchSpy).toHaveBeenCalledTimes(8);
+    } finally {
+      if (prevBase === undefined) delete process.env.OMNIROUTE_BASE_URL;
+      else process.env.OMNIROUTE_BASE_URL = prevBase;
+      if (prevKey === undefined) delete process.env.OMNIROUTE_API_KEY;
+      else process.env.OMNIROUTE_API_KEY = prevKey;
+      if (prevMax === undefined) delete process.env.OMNIROUTE_MAX_CONCURRENT;
+      else process.env.OMNIROUTE_MAX_CONCURRENT = prevMax;
+    }
+  });
 });

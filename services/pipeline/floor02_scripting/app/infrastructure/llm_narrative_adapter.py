@@ -30,7 +30,7 @@ logger = structlog.get_logger(__name__)
 # failures, with a bounded budget so the DAG never hangs on a provider.
 LLM_MAX_ATTEMPTS = int(os.getenv("FLOOR02_LLM_MAX_ATTEMPTS", "4"))
 LLM_BACKOFF_SECONDS = (1.5, 3.0, 6.0)
-FLOOR02_MAX_CONCURRENT_LLM = max(1, int(os.getenv("FLOOR02_MAX_CONCURRENT_LLM", "3")))
+FLOOR02_MAX_CONCURRENT_LLM = max(1, int(os.getenv("FLOOR02_MAX_CONCURRENT_LLM", "2")))
 _LLM_SEMAPHORE = threading.BoundedSemaphore(FLOOR02_MAX_CONCURRENT_LLM)
 # Gemini's free tier counts requests per minute and reports the reset window, so
 # a burst that saturates the minute needs a wait that crosses it (up to 60 s).
