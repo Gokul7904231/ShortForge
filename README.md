@@ -333,7 +333,7 @@ ShortForge runs an active STRIDE threat model:
 - **Capability sandboxes** — agents run inside `AgentRuntime` with strictly scoped grants; a Floor-02 script agent cannot invoke rendering or publishing.
 - **Fail-closed everywhere** — missing config → `AUTH_NOT_CONFIGURED`; timeout → abort; unparseable artifact → BLOCK.
 
-To report security issues: email security@shortforge.dev or file a private advisory on GitHub.
+To report security issues: email gokul32499@gmail.com or file a private advisory on GitHub.
 
 ---
 
