@@ -1,3 +1,4 @@
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
@@ -30,7 +31,7 @@ export class DiskFloorBlackboardJournal implements FloorBlackboardJournal {
   private readonly file: string;
 
   constructor(baseDir: string | undefined, floorId: string) {
-    const root = baseDir || path.join(process.cwd(), "data", "factoryos_state");
+    const root = baseDir || resolveWritableStateDir("factoryos_state");
     const safeFloorId = floorId.replace(/[^a-zA-Z0-9_.-]/g, "_");
     const dir = path.join(root, "governance", "blackboards");
     fs.mkdirSync(dir, { recursive: true });

@@ -24,6 +24,7 @@ export interface AEREpisodeTelemetrySink {
   append(event: AEREpisodeTelemetryEvent): void | Promise<void>;
 }
 
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -33,13 +34,8 @@ export class JsonlAEREpisodeTelemetrySink implements AEREpisodeTelemetrySink {
   public constructor(filePath?: string) {
     const root =
       filePath ??
-      path.join(
-        process.cwd(),
-        "data",
-        "factoryos_state",
-        "aer",
-        "episodes.jsonl",
-      );
+      resolveWritableStateDir("factoryos_state", "aer",
+        "episodes.jsonl");
     this.filePath = root;
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
   }

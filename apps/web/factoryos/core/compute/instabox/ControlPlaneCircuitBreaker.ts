@@ -1,3 +1,4 @@
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
@@ -32,7 +33,7 @@ export class ControlPlaneCircuitBreaker {
     const dbPath =
       options?.dbPath ||
       process.env.INSTABOX_BREAKER_DB ||
-      path.join(process.cwd(), "data", "factoryos_state", "circuit_breaker.sqlite3");
+      resolveWritableStateDir("factoryos_state", "circuit_breaker.sqlite3");
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");

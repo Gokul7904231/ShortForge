@@ -1,3 +1,4 @@
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { JointHealingSessionRecord } from "./FloorGovernanceContracts";
@@ -15,7 +16,7 @@ export class DiskJointHealingSessionStore implements JointHealingSessionStore {
   private readonly file: string;
 
   constructor(baseDir: string | undefined) {
-    const root = baseDir || path.join(process.cwd(), "data", "factoryos_state");
+    const root = baseDir || resolveWritableStateDir("factoryos_state");
     const dir = path.join(root, "governance", "joint-healing");
     fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, "sessions.json");

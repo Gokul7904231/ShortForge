@@ -1,3 +1,4 @@
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,7 +29,7 @@ export class NotebookOperationJournal {
   private readonly db: SafeDatabase;
 
   constructor(dbPath?: string) {
-    const dir = path.resolve(process.cwd(), "data", "factoryos_state");
+    const dir = resolveWritableStateDir("factoryos_state");
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     this.db = getSafeDatabase(
       dbPath ?? path.join(dir, "notebook_operations.db"),

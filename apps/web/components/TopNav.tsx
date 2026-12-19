@@ -20,7 +20,7 @@ interface TopNavProps {
 
 export default function TopNav({ title = "Dashboard" }: TopNavProps) {
   const mounted = useMounted();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const selectedProfile = useOSStore((state) => state.selectedProfile);
   const setSelectedProfile = useOSStore((state) => state.setSelectedProfile);
   const notificationsCount = useOSStore((state) => state.notificationsCount);
@@ -102,13 +102,14 @@ export default function TopNav({ title = "Dashboard" }: TopNavProps) {
           )}
 
           {/* User Quota Render Limit Badge in Dashboard Header */}
-          {isAdmin || quota?.isUnlimited || quota?.limit === null ? (
+          {!mounted || authLoading ? (
+            <div className="h-6 w-16 rounded-full bg-black/[0.05] dark:bg-white/[0.06] animate-pulse" aria-hidden="true" />
+          ) : isAdmin || quota?.isUnlimited || quota?.limit === null ? (
             <div 
-              className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-500/10 dark:bg-amber-400/10 border border-amber-500/30 dark:border-amber-400/30 rounded-full text-xs font-bold text-amber-600 dark:text-amber-400 shadow-2xs"
+              className="flex items-center gap-1 px-2.5 py-1 bg-amber-500/10 dark:bg-amber-400/10 border border-amber-500/30 dark:border-amber-400/30 rounded-full text-xs font-bold text-amber-600 dark:text-amber-400 shadow-2xs"
               title="Admin Quota: Strictly Unlimited Video Generation (∞)"
             >
               <InfinityIcon className="w-3.5 h-3.5" />
-              <span className="font-mono text-[11px] font-bold">∞</span>
             </div>
           ) : (
             <div 
@@ -124,9 +125,9 @@ export default function TopNav({ title = "Dashboard" }: TopNavProps) {
         </div>
 
         <div className="flex items-center gap-3">
-          {/* Profile Selector (Admin only) */}
+          {/* Profile Selector (Admin only, desktop/tablet) */}
           {isAdmin && (
-            <div className="relative">
+            <div className="relative hidden sm:block">
               <select
                 id="router-mode-selector"
                 aria-label="Router Mode AI Profile Selector"

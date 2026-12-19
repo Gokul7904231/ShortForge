@@ -269,4 +269,41 @@ describe("Regressive Audit Remediation", () => {
     expect(body.video.sizeMb).toBeNull();
     expect(body.video.fps).toBeNull();
   });
+
+  it("resolveWritableStateDir redirects factoryos_state to os.tmpdir() when VERCEL=1", async () => {
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { resolveWritableStateDir } = await import("@/factoryos/core/database/writable-state-dir");
+
+    const prevVercel = process.env.VERCEL;
+    try {
+      process.env.VERCEL = "1";
+      expect(resolveWritableStateDir("factoryos_state")).toBe(
+        path.join(os.tmpdir(), "shortforge", "factoryos_state"),
+      );
+      expect(resolveWritableStateDir("factoryos_state", "aer", "episodes.jsonl")).toBe(
+        path.join(os.tmpdir(), "shortforge", "factoryos_state", "aer", "episodes.jsonl"),
+      );
+
+      delete process.env.VERCEL;
+      expect(resolveWritableStateDir("factoryos_state")).toBe(
+        path.join(process.cwd(), "data", "factoryos_state"),
+      );
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+    }
+  });
+
+  it("middleware allows unauthenticated GET /privacy and GET /terms without 307 redirect", async () => {
+    const { NextRequest } = await import("next/server");
+    const { middleware } = await import("@/middleware");
+
+    for (const p of ["/privacy", "/terms"]) {
+      const res = middleware(new NextRequest(`https://shortforge.gokul.software${p}`));
+      expect(res.status).not.toBe(307);
+      expect(res.status).not.toBe(302);
+      expect(res.headers.get("location")).toBeNull();
+    }
+  });
 });

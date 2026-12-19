@@ -3,6 +3,7 @@
  * Implements durable filesystem-backed repositories for authentic process-restart persistence.
  */
 
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -168,7 +169,7 @@ export class PersistentDiskDatabase {
   public baseDir: string;
 
   constructor(baseDir?: string) {
-    this.baseDir = baseDir || path.join(process.cwd(), "data", "factoryos_state");
+    this.baseDir = baseDir || resolveWritableStateDir("factoryos_state");
     this.ensureDirs();
   }
 
