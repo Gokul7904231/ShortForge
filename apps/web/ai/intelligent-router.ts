@@ -16,6 +16,26 @@ import { AIConfigManager, type ProviderConfig, type ModelConfig } from "./ai-con
 import { MetricsDB } from "../lib/queue-db";
 import { AIDoctor } from "../lib/core/AIDoctor";
 
+// Bound concurrent Node-side calls to local OmniRoute so bursts queue cleanly
+// alongside shortforge-floor02 instead of saturating the upstream gateway.
+let omniInFlight = 0;
+const omniWaiters: Array<() => void> = [];
+
+async function withOmniRouteSlot<T>(fn: () => Promise<T>): Promise<T> {
+  const maxConcurrent = Math.max(1, Number(process.env.OMNIROUTE_MAX_CONCURRENT ?? "2") || 2);
+  if (omniInFlight >= maxConcurrent) {
+    await new Promise<void>((resolve) => omniWaiters.push(resolve));
+  }
+  omniInFlight++;
+  try {
+    return await fn();
+  } finally {
+    omniInFlight--;
+    const next = omniWaiters.shift();
+    if (next) next();
+  }
+}
+
 export type AIProfile =
   | "Maximum Quality"
   | "Maximum Speed"
@@ -172,26 +192,32 @@ class IntelligentRouterClass {
           messages.push({ role: "system", content: String(params.system) });
         }
         messages.push({ role: "user", content: params.prompt });
-        const resp = await fetch(`${omniBase}/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${omniKey}`,
-          },
-          body: JSON.stringify({
-            model: omniModel,
-            messages,
-            temperature: typeof params.temperature === "number" ? params.temperature : 0.4,
-            max_tokens: typeof params.maxTokens === "number" ? params.maxTokens : 1200,
-          }),
-          signal: AbortSignal.timeout(Math.max(30_000, Number(process.env.AI_EXECUTION_TIMEOUT_MS ?? "45000"))),
-        });
-        if (resp.ok) {
-          const data: any = await resp.json();
-          const content = data?.choices?.[0]?.message?.content;
-          if (typeof content === "string" && content.trim().length > 0) {
-            return content;
+        const content = await withOmniRouteSlot(async () => {
+          const resp = await fetch(`${omniBase}/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${omniKey}`,
+            },
+            body: JSON.stringify({
+              model: omniModel,
+              messages,
+              temperature: typeof params.temperature === "number" ? params.temperature : 0.4,
+              max_tokens: typeof params.maxTokens === "number" ? params.maxTokens : 1200,
+            }),
+            signal: AbortSignal.timeout(Math.max(30_000, Number(process.env.AI_EXECUTION_TIMEOUT_MS ?? "45000"))),
+          });
+          if (resp.ok) {
+            const data: any = await resp.json();
+            const text = data?.choices?.[0]?.message?.content;
+            if (typeof text === "string" && text.trim().length > 0) {
+              return text;
+            }
           }
+          return null;
+        });
+        if (content) {
+          return content;
         }
       } catch (omniErr: any) {
         console.warn(`[IntelligentRouter] OmniRoute fast-path fallback: ${omniErr?.message || omniErr}`);

@@ -31,7 +31,7 @@ class Settings(BaseModel):
     # HTTP safety limits.
     MAX_REQUEST_BODY_BYTES: int = 256 * 1024
     MAX_RESPONSE_BYTES: int = 512 * 1024
-    REQUEST_TIMEOUT_SECONDS: float = 30.0
+    REQUEST_TIMEOUT_SECONDS: float = 45.0
 
     # Rate Limiter settings
     RATE_LIMIT_REQUESTS_PER_MINUTE: int = int(os.getenv("FLOOR02_RATE_LIMIT_RPM", "100"))
