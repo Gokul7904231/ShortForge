@@ -13,6 +13,7 @@ import { verifySession, UnauthorizedError, ForbiddenError } from "../../../../li
 
 export async function GET(req: Request) {
   try {
+    await verifySession(req);
     const stats = PublisherQueue.getStats();
     const healthReports = await Promise.allSettled(
       PublishingRegistry.getAllProviders().map(async (p) => ({
@@ -47,6 +48,12 @@ export async function GET(req: Request) {
       })),
     });
   } catch (err: any) {
+    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError") {
+      return NextResponse.json({ error: err.message }, { status: 401 });
+    }
+    if (err instanceof ForbiddenError || err?.name === "ForbiddenError") {
+      return NextResponse.json({ error: err.message }, { status: 403 });
+    }
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
