@@ -1,4 +1,9 @@
 import crypto from "node:crypto";
+import {
+  clearVisualSafetyL1Cache,
+  getCachedVisualSafetyVerdict,
+  setCachedVisualSafetyVerdict,
+} from "./VisualSafetyCache";
 
 export type VisualSafetyCategory =
   | "SAFE_SCENERY"
@@ -32,10 +37,8 @@ const REJECTED_CATEGORIES = new Set<VisualSafetyCategory>([
   "UNVERIFIED_SAFETY",
 ]);
 
-const globalSafetyCache = new Map<string, VisualSafetyVerdict>();
-
 export function clearVisualSafetyCacheForTesting(): void {
-  globalSafetyCache.clear();
+  clearVisualSafetyL1Cache();
 }
 
 async function defaultGeminiVisionClassifier(params: {
@@ -92,6 +95,12 @@ export async function verifyVisualImageSafety(
     };
   }
 
+  // L1/L2 cache lookup immediately BEFORE downloading image bytes or invoking Gemini Vision.
+  const cachedByUrl = await getCachedVisualSafetyVerdict(imageUrl);
+  if (cachedByUrl) {
+    return cachedByUrl;
+  }
+
   let buffer: Buffer;
   let mimeType = "image/jpeg";
   try {
@@ -125,10 +134,6 @@ export async function verifyVisualImageSafety(
   }
 
   const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
-  const cached = globalSafetyCache.get(sha256);
-  if (cached) {
-    return { ...cached, url: imageUrl, cached: true };
-  }
 
   const prompt = [
     "You are a strict brand-safety image classifier for family-friendly educational YouTube Shorts.",
@@ -162,7 +167,7 @@ export async function verifyVisualImageSafety(
       category,
       reason: String(parsed?.reason || (isSafe ? "Verified safe scenery" : `Rejected as ${category}`)),
     };
-    globalSafetyCache.set(sha256, verdict);
+    await setCachedVisualSafetyVerdict(imageUrl, verdict);
     return verdict;
   } catch (err: any) {
     // Fail-closed: never blindly pass an unverified remote photo

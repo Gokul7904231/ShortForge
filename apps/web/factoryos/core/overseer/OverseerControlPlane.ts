@@ -56,6 +56,7 @@ import {
 } from "./psychology-helpers";
 import { buildCodingScript, TERMINAL_MATTE_FALLBACK_URL } from "./coding-helpers";
 import { buildGuessLogoRounds, BRAND_MATTE_FALLBACK_URL } from "./guess-logo-helpers";
+import { fetchOpenverse } from "@/lib/visual-assets/openverse-auth";
 import { verifyVisualImageSafety } from "../verification/VisualSafetyGate";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
@@ -1438,7 +1439,7 @@ export class OverseerControlPlane {
 
         const searchOpenverse = async (q: string): Promise<ImageCandidateMeta[]> => {
           const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=15&category=photograph&mature=false`;
-          const res = await fetch(url, {
+          const res = await fetchOpenverse(url, {
             headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
             signal: AbortSignal.timeout(8000),
           });
