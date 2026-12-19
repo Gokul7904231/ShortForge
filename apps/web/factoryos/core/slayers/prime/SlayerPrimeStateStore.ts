@@ -1,3 +1,4 @@
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -300,7 +301,7 @@ export class DiskSlayerPrimeStateStore implements SlayerPrimeStateStore {
   private readonly file: string;
   private readonly limit: number;
 
-  constructor(baseDir = path.join(process.cwd(), "data", "factoryos_state"), journalLimit = 5000) {
+  constructor(baseDir = resolveWritableStateDir("factoryos_state"), journalLimit = 5000) {
     const dir = path.join(baseDir, "slayer_prime");
     fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, "state.json");

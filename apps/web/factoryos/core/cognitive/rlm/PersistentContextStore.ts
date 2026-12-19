@@ -3,6 +3,7 @@
  * Provides persistent externalized storage for RLM-style context references and raw evidence chunks.
  */
 
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -14,7 +15,7 @@ export class PersistentContextStore {
   private rawDir: string;
 
   constructor(baseDir?: string) {
-    this.baseDir = baseDir || path.join(process.cwd(), "data", "factoryos_state", "context_store");
+    this.baseDir = baseDir || resolveWritableStateDir("factoryos_state", "context_store");
     this.refsFile = path.join(this.baseDir, "index_manifest.json");
     this.rawDir = path.join(this.baseDir, "raw_chunks");
     this.ensureDirs();

@@ -10,6 +10,7 @@
  * monotonic attempt tracking, and lease recovery.
  */
 
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -78,12 +79,7 @@ export class InstaBoxFleetRegistry {
     this.stateFilePath =
       customStatePath ||
       process.env.INSTABOX_STATE_FILE ||
-      path.join(
-        process.cwd(),
-        "data",
-        "factoryos_state",
-        "instabox_fleet_state.json",
-      );
+      resolveWritableStateDir("factoryos_state", "instabox_fleet_state.json");
 
     for (const nodeId of INSTABOX_WORKER_NODE_IDS) {
       const workerId = formatInstaBoxWorkerId(nodeId);
@@ -222,11 +218,7 @@ export class InstaBoxFleetRegistry {
     }
     const stateFile =
       customStatePath ||
-      path.join(
-        process.cwd(),
-        "data",
-        "factoryos_state",
-        `test_fleet_state_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.json`,
+      resolveWritableStateDir("factoryos_state", `test_fleet_state_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.json`,
       );
     globalObj[globalKey] = new InstaBoxFleetRegistry(stateFile);
     return globalObj[globalKey];

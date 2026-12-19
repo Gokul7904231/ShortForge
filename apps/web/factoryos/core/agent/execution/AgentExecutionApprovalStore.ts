@@ -1,3 +1,4 @@
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -214,7 +215,7 @@ export class DiskAgentExecutionApprovalStore
 
   constructor(baseDir?: string) {
     const root =
-      baseDir || path.join(process.cwd(), "data", "factoryos_state");
+      baseDir || resolveWritableStateDir("factoryos_state");
     const dir = path.join(root, "agent-execution");
     fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, "approvals.jsonl");

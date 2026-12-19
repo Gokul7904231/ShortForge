@@ -39,11 +39,25 @@ function getIcon(name: string): LucideIcon {
 export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const sidebarOpen = useOSStore((state) => state.sidebarOpen);
   const toggleSidebar = useOSStore((state) => state.toggleSidebar);
+  const setSidebarOpen = useOSStore((state) => state.setSidebarOpen);
   const toggleQuickGenerate = useOSStore((state) => state.toggleQuickGenerate);
   const selectedAvatar = useOSStore((state) => state.selectedAvatar);
+
+  // Default sidebar to collapsed/closed on mobile viewports (< 768px)
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+  }, [setSidebarOpen]);
+
+  const closeOnMobile = () => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+  };
 
   const activeEngines = useFactoryStore((state) => state.activeEngines);
   const fetchState = useFactoryStore((state) => state.fetchState);
@@ -158,7 +172,13 @@ export default function Sidebar() {
                     href={route.href}
                     aria-disabled={isComingSoonEngine}
                     tabIndex={isComingSoonEngine ? -1 : 0}
-                    onClick={(e) => { if (isComingSoonEngine) e.preventDefault(); }}
+                    onClick={(e) => {
+                      if (isComingSoonEngine) {
+                        e.preventDefault();
+                        return;
+                      }
+                      closeOnMobile();
+                    }}
                     onMouseEnter={() => { if (!isComingSoonEngine) router.prefetch(route.href); }}
                     className={`flex items-center gap-3 px-3 py-2 rounded-xl transition-colors text-xs ${
                       isComingSoonEngine
@@ -248,6 +268,7 @@ export default function Sidebar() {
         {/* Dashboard Link */}
         <Link
           href="/dashboard"
+          onClick={closeOnMobile}
           onMouseEnter={() => router.prefetch("/dashboard")}
           className={`flex items-center gap-3 px-3 py-2 rounded-xl transition-colors text-xs font-semibold ${
             pathname === "/dashboard"
@@ -288,6 +309,7 @@ export default function Sidebar() {
         {/* Settings Link */}
         <Link
           href="/settings"
+          onClick={closeOnMobile}
           onMouseEnter={() => router.prefetch("/settings")}
           className={`flex items-center gap-3 px-3 py-2 rounded-xl transition-colors text-xs font-semibold ${
             pathname === "/settings"
@@ -316,21 +338,31 @@ export default function Sidebar() {
       {/* Footer Profile */}
       {sidebarOpen && (
         <div className="p-3 border-t border-black/[0.06] dark:border-white/[0.08] bg-white dark:bg-[#050A12] flex items-center justify-between">
-          <div className="flex items-center gap-2.5 overflow-hidden">
-            <img
-              src={displayAvatar}
-              alt="User Avatar"
-              width={32}
-              height={32}
-              loading="lazy"
-              decoding="async"
-              className="w-8 h-8 rounded-full border border-[#1769E8]/30 object-cover flex-shrink-0 shadow-2xs"
-            />
-            <div className="flex flex-col min-w-0">
-              <span className="text-[11px] font-semibold text-[#111827] dark:text-[#F5F7FA] truncate">{effectiveName}</span>
-              <span className="text-[10px] text-[#667085] dark:text-[#98A2B3] truncate font-semibold uppercase tracking-wider">{roleBadge}</span>
+          {authLoading ? (
+            <div className="flex items-center gap-2.5 w-full animate-pulse">
+              <div className="w-8 h-8 rounded-full bg-black/[0.06] dark:bg-white/[0.08] flex-shrink-0" />
+              <div className="flex flex-col gap-1.5 flex-1 min-w-0">
+                <div className="h-3 w-20 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+                <div className="h-2.5 w-12 rounded bg-black/[0.05] dark:bg-white/[0.06]" />
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex items-center gap-2.5 overflow-hidden">
+              <img
+                src={displayAvatar}
+                alt="User Avatar"
+                width={32}
+                height={32}
+                loading="lazy"
+                decoding="async"
+                className="w-8 h-8 rounded-full border border-[#1769E8]/30 object-cover flex-shrink-0 shadow-2xs"
+              />
+              <div className="flex flex-col min-w-0">
+                <span className="text-[11px] font-semibold text-[#111827] dark:text-[#F5F7FA] truncate">{effectiveName}</span>
+                <span className="text-[10px] text-[#667085] dark:text-[#98A2B3] truncate font-semibold uppercase tracking-wider">{roleBadge}</span>
+              </div>
+            </div>
+          )}
         </div>
       )}
       </motion.nav>

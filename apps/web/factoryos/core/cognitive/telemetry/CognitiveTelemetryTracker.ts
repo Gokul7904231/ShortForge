@@ -3,6 +3,7 @@
  * Tracks information provenance, decision context, tools considered, predictions vs actual, and reasoning metrics.
  */
 
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -38,7 +39,7 @@ export class DiskTelemetrySink implements IPersistentTelemetrySink {
   private file: string;
 
   constructor(baseDir?: string) {
-    const dir = baseDir || path.join(process.cwd(), "data", "factoryos_state", "telemetry");
+    const dir = baseDir || resolveWritableStateDir("factoryos_state", "telemetry");
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     this.file = path.join(dir, "telemetry_records.jsonl");
   }

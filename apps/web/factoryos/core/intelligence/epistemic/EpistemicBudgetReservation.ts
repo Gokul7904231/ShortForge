@@ -1,3 +1,4 @@
+import { resolveWritableStateDir } from "@/factoryos/core/database/writable-state-dir";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
@@ -100,7 +101,7 @@ export class DurableEpistemicBudgetReservationStore implements EpistemicBudgetRe
   private readonly db: SafeDatabase;
 
   public constructor(dbPath?: string) {
-    const defaultDir = path.resolve(process.cwd(), "data", "factoryos_state");
+    const defaultDir = resolveWritableStateDir("factoryos_state");
     if (!fs.existsSync(defaultDir)) fs.mkdirSync(defaultDir, { recursive: true });
     this.db = getSafeDatabase(dbPath ?? path.join(defaultDir, "aer_budget_reservations.db"));
     this.db.pragma("journal_mode = WAL");
