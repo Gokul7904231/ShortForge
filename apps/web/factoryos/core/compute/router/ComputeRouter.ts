@@ -95,6 +95,7 @@ export class ComputeRouter {
   private readonly glideRoutingMode: GlideRoutingMode;
   private readonly telemetryMinSamples: number;
   private workerPool?: ComputePool;
+  private roundRobinCursor = 0;
 
   constructor(
     policy: ComputePolicy = DEFAULT_COMPUTE_POLICY,
@@ -334,6 +335,16 @@ export class ComputeRouter {
 
     // Sort by utility score ascending (lowest cost = best score)
     candidates.sort((a, b) => a.utilityScore - b.utilityScore);
+
+    // Break utility-score ties deterministically via round-robin across equally good healthy idle workers
+    const bestScore = candidates[0].utilityScore;
+    const tied = candidates.filter((c) => Math.abs(c.utilityScore - bestScore) < 0.01);
+    if (tied.length > 1) {
+      const pickedIdx = this.roundRobinCursor % tied.length;
+      this.roundRobinCursor = (this.roundRobinCursor + 1) % 1_000_000;
+      const picked = tied[pickedIdx];
+      candidates.splice(0, tied.length, picked, ...tied.filter((c) => c !== picked));
+    }
 
     const deterministicSelected = candidates[0];
     let selected = deterministicSelected;

@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
+import { verifyAuthAndRole } from "@/lib/auth/auth";
 import { LocalRenderAdapter } from "@/factoryos/core/render/LocalRenderAdapter";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
+    await verifyAuthAndRole(req, "ADMIN");
     const adapter = LocalRenderAdapter.getInstance();
     const health = await adapter.healthCheck();
 
@@ -14,15 +16,17 @@ export async function GET() {
       health
     });
   } catch (err: any) {
+    const status = err?.status || (err?.message?.includes("Unauthorized") ? 401 : err?.message?.includes("Forbidden") ? 403 : 500);
     return NextResponse.json({
       success: false,
       error: err.message || "Failed to check renderer health"
-    }, { status: 500 });
+    }, { status });
   }
 }
 
 export async function POST(req: Request) {
   try {
+    await verifyAuthAndRole(req, "ADMIN");
     const body = await req.json();
     const { action } = body;
 
@@ -34,6 +38,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ success: false, error: `Unknown action: ${action}` }, { status: 400 });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    const status = err?.status || (err?.message?.includes("Unauthorized") ? 401 : err?.message?.includes("Forbidden") ? 403 : 500);
+    return NextResponse.json({ success: false, error: err.message }, { status });
   }
 }

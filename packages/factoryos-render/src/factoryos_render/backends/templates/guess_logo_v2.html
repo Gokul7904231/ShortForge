@@ -226,12 +226,9 @@
   }
 
   #brand-svg-img {
-    max-width: 440px;
-    max-height: 270px;
-    width: auto;
-    height: auto;
+    width: 260px;
+    height: 260px;
     object-fit: contain;
-    transition: filter 0.2s ease;
   }
 
   /* Clues Panel */
@@ -475,7 +472,7 @@
       blurBadge.style.display = "inline-flex";
       blurBadge.textContent = "FOCUS IN...";
     } else {
-      brandImg.style.filter = "blur(0px)";
+      brandImg.style.filter = "none";
       logoFrame.classList.add("revealed");
       blurBadge.style.display = "none";
     }

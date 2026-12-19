@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { verifyAuthAndRole } from "@/lib/auth/auth";
 import { getFactoryOSController } from "@/lib/overseer/factoryos-runtime";
 
 export async function POST(request: NextRequest) {
   try {
+    await verifyAuthAndRole(request, "ADMIN");
     const controller = await getFactoryOSController();
     const body = await request.json();
     const { action, command, target, payload, mode = "OPERATE" } = body;
@@ -90,6 +92,12 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (err: any) {
+    if (err?.status === 401 || err?.statusCode === 401) {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+    }
+    if (err?.status === 403 || err?.statusCode === 403) {
+      return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+    }
     console.error("[API /overseer/command POST] Error:", err);
     return NextResponse.json(
       { success: false, error: err.message || "Failed to execute Overseer command" },
