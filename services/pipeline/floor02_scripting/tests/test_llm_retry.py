@@ -154,3 +154,56 @@ def test_extract_json_object_handles_fenced_and_prose_wrapped_json(adapter):
         "logline": "Four verified wonders",
         "scenes": [],
     }
+
+
+def test_timeout_error_is_retried_until_success(adapter, monkeypatch):
+    calls = []
+    waits = []
+    monkeypatch.setattr(adapter_module.time, "sleep", lambda s: waits.append(s))
+
+    def flaky_timeout(_req, timeout=None):
+        calls.append(1)
+        if len(calls) < 3:
+            raise TimeoutError("timed out")
+        return _FakeResponse(b'{"recovered": true}')
+
+    monkeypatch.setattr(adapter_module.urllib.request, "urlopen", flaky_timeout)
+
+    assert _post(adapter) == {"recovered": True}
+    assert len(calls) == 3
+    assert len(waits) == 2
+    assert waits[0] >= 1.5
+    assert waits[1] >= 3.0
+
+
+def test_semaphore_bounds_11_concurrent_llm_calls(adapter, monkeypatch):
+    import asyncio
+    import threading
+    import time as real_time
+
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+    monkeypatch.setattr(adapter_module, "FLOOR02_MAX_CONCURRENT_LLM", 3)
+    monkeypatch.setattr(adapter_module, "_LLM_SEMAPHORE", threading.BoundedSemaphore(3))
+
+    def slow_ok(_req, timeout=None):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        real_time.sleep(0.05)
+        with lock:
+            active -= 1
+        return _FakeResponse(b'{"ok": true}')
+
+    monkeypatch.setattr(adapter_module.urllib.request, "urlopen", slow_ok)
+
+    async def burst():
+        return await asyncio.gather(*[asyncio.to_thread(_post, adapter) for _ in range(11)])
+
+    results = asyncio.run(burst())
+    assert len(results) == 11
+    assert all(r == {"ok": True} for r in results)
+    assert peak <= 3
+

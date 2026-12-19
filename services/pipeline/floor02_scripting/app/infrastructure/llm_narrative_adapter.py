@@ -11,6 +11,7 @@ import json
 import os
 import random
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,7 +29,9 @@ logger = structlog.get_logger(__name__)
 # when the key is healthy. Retry only rate limits and transient transport
 # failures, with a bounded budget so the DAG never hangs on a provider.
 LLM_MAX_ATTEMPTS = int(os.getenv("FLOOR02_LLM_MAX_ATTEMPTS", "4"))
-LLM_BACKOFF_SECONDS = (2.0, 5.0, 10.0)
+LLM_BACKOFF_SECONDS = (1.5, 3.0, 6.0)
+FLOOR02_MAX_CONCURRENT_LLM = max(1, int(os.getenv("FLOOR02_MAX_CONCURRENT_LLM", "3")))
+_LLM_SEMAPHORE = threading.BoundedSemaphore(FLOOR02_MAX_CONCURRENT_LLM)
 # Gemini's free tier counts requests per minute and reports the reset window, so
 # a burst that saturates the minute needs a wait that crosses it (up to 60 s).
 LLM_MAX_TOTAL_WAIT_SECONDS = float(os.getenv("FLOOR02_LLM_MAX_TOTAL_WAIT_SECONDS", "60"))
@@ -104,11 +107,12 @@ class LLMNarrativeAdapter:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=settings.REQUEST_TIMEOUT_SECONDS) as resp:
-                    raw = resp.read(settings.MAX_RESPONSE_BYTES + 1)
-                    if len(raw) > settings.MAX_RESPONSE_BYTES:
-                        raise RuntimeError("LLM response exceeded configured size limit")
-                    return json.loads(raw.decode("utf-8"))
+                with _LLM_SEMAPHORE:
+                    with urllib.request.urlopen(req, timeout=settings.REQUEST_TIMEOUT_SECONDS) as resp:
+                        raw = resp.read(settings.MAX_RESPONSE_BYTES + 1)
+                        if len(raw) > settings.MAX_RESPONSE_BYTES:
+                            raise RuntimeError("LLM response exceeded configured size limit")
+                        return json.loads(raw.decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 # Contract errors (bad request, auth, unknown model) are not
                 # transient: retrying them only burns the budget.
