@@ -207,3 +207,29 @@ def test_semaphore_bounds_11_concurrent_llm_calls(adapter, monkeypatch):
     assert all(r == {"ok": True} for r in results)
     assert peak <= 3
 
+
+def test_http_400_strips_response_format_and_retries(adapter, monkeypatch):
+    import json
+
+    seen_payloads = []
+
+    def fake_urlopen(req, timeout=None):
+        payload = json.loads(req.data.decode("utf-8"))
+        seen_payloads.append(payload)
+        if "response_format" in payload:
+            raise _http_error(400, body=b'{"error":"response_format not supported"}')
+        return _FakeResponse(b'{"ok": true}')
+
+    monkeypatch.setattr(adapter_module.urllib.request, "urlopen", fake_urlopen)
+
+    out = adapter._post_json(
+        "https://provider.invalid/chat/completions",
+        {"model": "m", "response_format": {"type": "json_object"}, "messages": []},
+        {},
+    )
+    assert out == {"ok": True}
+    assert len(seen_payloads) == 2
+    assert "response_format" in seen_payloads[0]
+    assert "response_format" not in seen_payloads[1]
+
+

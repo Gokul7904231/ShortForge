@@ -114,6 +114,13 @@ class LLMNarrativeAdapter:
                             raise RuntimeError("LLM response exceeded configured size limit")
                         return json.loads(raw.decode("utf-8"))
             except urllib.error.HTTPError as exc:
+                # Some OmniRoute fallback models reject response_format: json_object with HTTP 400.
+                # Strip response_format once and retry immediately using the JSON extraction parser.
+                if exc.code == 400 and "response_format" in payload:
+                    logger.warning("floor02_llm_retry_no_response_format", attempt=attempt, status=exc.code)
+                    payload = {k: v for k, v in payload.items() if k != "response_format"}
+                    body = json.dumps(payload).encode("utf-8")
+                    continue
                 # Contract errors (bad request, auth, unknown model) are not
                 # transient: retrying them only burns the budget.
                 if exc.code not in RETRYABLE_HTTP_STATUS:
