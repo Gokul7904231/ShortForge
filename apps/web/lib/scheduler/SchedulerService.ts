@@ -350,6 +350,7 @@ export class SchedulerService {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "Authorization": `Bearer ${internalSecret}`,
           "x-factoryos-internal-caller": "SCHEDULER",
           "x-internal-api-secret": internalSecret,
           "x-scheduler-user-id": schedule.ownerId || schedule.userId || "",
