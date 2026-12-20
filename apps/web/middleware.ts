@@ -154,7 +154,15 @@ export function middleware(request: NextRequest) {
       ? authHeader.slice(7)
       : authHeader
     : "";
-  const isSecretKeyValid = !!secretKey && !!providedSecret && constantTimeEqualEdge(providedSecret, secretKey);
+  // /api/cron/* routes enforce their own CRON_SECRET gate; accept that secret
+  // here too so a local timer sending Bearer CRON_SECRET can reach the route.
+  const cronSecret = process.env.CRON_SECRET;
+  const isSecretKeyValid =
+    (!!secretKey && !!providedSecret && constantTimeEqualEdge(providedSecret, secretKey)) ||
+    (pathname.startsWith("/api/cron/") &&
+      !!cronSecret &&
+      !!providedSecret &&
+      constantTimeEqualEdge(providedSecret, cronSecret));
 
   const isAuthenticated = !!sessionCookie || isSecretKeyValid;
   const sessionRole = resolveSessionRole(sessionCookie, isSecretKeyValid);
