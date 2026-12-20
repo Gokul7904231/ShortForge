@@ -277,6 +277,7 @@ describe("SchedulerService — timezone, weekly cadence and engine payloads", ()
     expect(sentBody.topic).toBe("TypeScript Discriminated Unions");
     expect(sentBody.quizContext).toBeUndefined();
     expect(init.headers["x-factoryos-internal-caller"]).toBe("SCHEDULER");
+    expect(init.headers["Authorization"]).toBe("Bearer sched-test-secret");
     expect(init.headers["x-internal-api-secret"]).toBe("sched-test-secret");
     expect(init.headers["x-scheduler-user-id"]).toBe("owner_1");
 
