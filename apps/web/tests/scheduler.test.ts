@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NextRequest } from "next/server";
+import { middleware } from "@/middleware";
 
 let mockSession: { uid: string; role: string } | null = null;
 
@@ -308,6 +310,42 @@ describe("SchedulerService — timezone, weekly cadence and engine payloads", ()
     });
     const claimed = await SchedulerService.claimDueSchedules(5);
     expect(claimed.find((s: any) => s.scheduleId === "sched_paused")).toBeUndefined();
+  });
+});
+
+describe("middleware — CRON_SECRET scoped to /api/cron", () => {
+  const originalCron = process.env.CRON_SECRET;
+  const originalInternal = process.env.INTERNAL_API_SECRET_KEY;
+
+  afterEach(() => {
+    if (originalCron === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = originalCron;
+    if (originalInternal === undefined) delete process.env.INTERNAL_API_SECRET_KEY;
+    else process.env.INTERNAL_API_SECRET_KEY = originalInternal;
+  });
+
+  it("accepts Bearer CRON_SECRET only on /api/cron/* and rejects it elsewhere", () => {
+    process.env.CRON_SECRET = "cron-test-secret";
+    process.env.INTERNAL_API_SECRET_KEY = "internal-test-secret";
+
+    const cronAllowed = middleware(
+      new NextRequest("https://shortforge.gokul.software/api/cron/scheduler", {
+        headers: { authorization: "Bearer cron-test-secret" },
+      }),
+    );
+    expect(cronAllowed.status).toBe(200);
+
+    const otherDenied = middleware(
+      new NextRequest("https://shortforge.gokul.software/api/scheduler", {
+        headers: { authorization: "Bearer cron-test-secret" },
+      }),
+    );
+    expect(otherDenied.status).toBe(401);
+
+    const missingDenied = middleware(
+      new NextRequest("https://shortforge.gokul.software/api/cron/scheduler"),
+    );
+    expect(missingDenied.status).toBe(401);
   });
 });
 
