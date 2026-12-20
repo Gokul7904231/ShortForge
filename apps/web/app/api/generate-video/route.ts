@@ -69,8 +69,35 @@ const GenerateVideoRequestSchema = z.object({
 
 
 import { verifySession, verifyWritePermission } from "../../../lib/auth/auth";
+import { UserRepository } from "../../../lib/auth/user-repository";
 import { extractDeviceContext } from "../../../lib/fingerprint/server";
 import { db } from "../../../lib/firebase-admin";
+
+/** Constant-time secret comparison (hashes first so lengths always match). */
+function constantTimeSecretEqual(provided: string, expected: string): boolean {
+  const a = crypto.createHash("sha256").update(provided).digest();
+  const b = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/** Fail-closed authentication for internal SCHEDULER dispatches. */
+function authenticateSchedulerCall(req: Request): { ok: true; userId: string } | { ok: false; status: number; error: string } {
+  const provided = (req.headers.get("x-internal-api-secret") || "").trim();
+  const expectedKeys = [process.env.INTERNAL_API_SECRET_KEY, process.env.CRON_SECRET].filter(
+    (k): k is string => typeof k === "string" && k.length > 0,
+  );
+  if (expectedKeys.length === 0) {
+    return { ok: false, status: 500, error: "Internal scheduler auth misconfigured." };
+  }
+  if (!provided || !expectedKeys.some((expected) => constantTimeSecretEqual(provided, expected))) {
+    return { ok: false, status: 401, error: "Unauthorized internal scheduler call." };
+  }
+  const schedulerUserId = (req.headers.get("x-scheduler-user-id") || "").trim();
+  if (!schedulerUserId) {
+    return { ok: false, status: 400, error: "Missing x-scheduler-user-id header." };
+  }
+  return { ok: true, userId: schedulerUserId };
+}
 
 const RATE_WINDOW_MS = 60_000;
 const HOUR_WINDOW_MS = 3_600_000;
@@ -147,13 +174,37 @@ export async function POST(req: Request) {
   const deviceContext = extractDeviceContext(req);
   try {
     let authenticatedUser: any = null;
-    try {
-      const { user } = await verifySession(req);
-      authenticatedUser = user;
-      verifyWritePermission(user);
-    } catch (err: any) {
-      if (err.message?.includes("Read-only access") || err.status === 403) {
-        return NextResponse.json({ error: err.message }, { status: 403 });
+    const internalCaller = (req.headers.get("x-factoryos-internal-caller") || "").trim().toUpperCase();
+    if (internalCaller === "SCHEDULER") {
+      // Internal scheduler dispatch: only a valid shared secret is accepted (fail-closed),
+      // then the job is attributed to the schedule owner with normal quota checks applied.
+      const internalAuth = authenticateSchedulerCall(req);
+      if ("error" in internalAuth) {
+        return NextResponse.json({ error: internalAuth.error }, { status: internalAuth.status });
+      }
+      const owner = await UserRepository.findById(internalAuth.userId);
+      if (!owner || owner.status === "DISABLED") {
+        return NextResponse.json(
+          { error: "Scheduler owner account not found or disabled." },
+          { status: 403 },
+        );
+      }
+      authenticatedUser = {
+        uid: owner.id,
+        email: owner.email,
+        role: (owner.role || "USER").toUpperCase(),
+        active: owner.status === "ACTIVE",
+        disabled: false,
+      };
+    } else {
+      try {
+        const { user } = await verifySession(req);
+        authenticatedUser = user;
+        verifyWritePermission(user);
+      } catch (err: any) {
+        if (err.message?.includes("Read-only access") || err.status === 403) {
+          return NextResponse.json({ error: err.message }, { status: 403 });
+        }
       }
     }
 
