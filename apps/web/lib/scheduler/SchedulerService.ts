@@ -249,7 +249,12 @@ export class SchedulerService {
       updatedAt: new Date().toISOString(),
     };
 
-    await db.collection("schedules").doc(scheduleId).set(schedule);
+    // Firestore rejects explicit undefined values (e.g. optional topic/daysOfWeek).
+    const firestoreDoc = Object.fromEntries(
+      Object.entries(schedule).filter(([, value]) => value !== undefined),
+    );
+
+    await db.collection("schedules").doc(scheduleId).set(firestoreDoc);
     return schedule;
   }
 

@@ -293,6 +293,34 @@ describe("SchedulerService — timezone, weekly cadence and engine payloads", ()
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("createSchedule omits undefined optional fields before persisting to Firestore", async () => {
+    const { SchedulerService, db } = await loadModules();
+    const created = await SchedulerService.createSchedule({
+      ownerId: "owner_1",
+      userRole: "OWNER",
+      name: "No optional fields",
+      topic: undefined,
+      engineId: "coding",
+      quizMode: "geo",
+      countryCode: "IN",
+      topics: [],
+      totalQuestions: 6,
+      time: "09:00",
+      timezone: "UTC",
+      frequency: "DAILY",
+      daysOfWeek: undefined,
+      deliveryTarget: "GOOGLE_DRIVE",
+      enabled: true,
+    } as any);
+    const doc = await db.collection("schedules").doc(created.scheduleId).get();
+    const stored = doc.data() as Record<string, any>;
+    expect(stored.topic).toBeUndefined();
+    expect(stored.daysOfWeek).toBeUndefined();
+    expect(Object.keys(stored)).not.toContain("topic");
+    expect(Object.keys(stored)).not.toContain("daysOfWeek");
+    expect(Object.values(stored).some((v) => v === undefined)).toBe(false);
+  });
+
   it("paused schedules are never claimed", async () => {
     const { db, SchedulerService } = await loadModules();
     await db.collection("schedules").doc("sched_paused").set({
