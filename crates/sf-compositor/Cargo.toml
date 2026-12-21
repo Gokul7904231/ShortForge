@@ -1,0 +1,10 @@
+[package]
+name = "sf-compositor"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "ShortForge compile-time layout solver, Merkle scene cache, and zero-disk FFmpeg 8.1 pipe"
+
+[features]
+default = []
+gpu = []
