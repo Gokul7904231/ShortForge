@@ -1,16 +1,18 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
+	"github.com/shortforge/sf-go/internal/edition"
 	"github.com/shortforge/sf-go/internal/sse"
 	"github.com/shortforge/sf-go/internal/store"
 )
 
-func TestLocalHealthzAndRestartPersistence(t *testing.T) {
+func TestLocalHealthzXRayAndRestartPersistence(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "jobs.json")
 	st, err := store.OpenLocalFileStore(statePath)
 	if err != nil {
@@ -20,17 +22,25 @@ func TestLocalHealthzAndRestartPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	mux.Handle("/api/v1/events/sse", sse.NewHub())
+	mux := newMux(sse.NewHub(), edition.OpenSourceLocal)
 
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, req)
+	mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected /healthz 200 OK, got %d", rr.Code)
+	}
+
+	xr := httptest.NewRecorder()
+	mux.ServeHTTP(xr, httptest.NewRequest(http.MethodGet, "/api/v1/xray", nil))
+	if xr.Code != http.StatusOK {
+		t.Fatalf("expected /api/v1/xray 200 OK, got %d", xr.Code)
+	}
+	var snap XRaySnapshot
+	if err := json.Unmarshal(xr.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Edition != edition.OpenSourceLocal || !snap.ReadOnly || len(snap.Floors) != 8 {
+		t.Fatalf("unexpected xray snapshot: %+v", snap)
 	}
 
 	st2, err := store.OpenLocalFileStore(statePath)
