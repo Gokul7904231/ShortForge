@@ -316,12 +316,13 @@ export class GeminiTTSProvider {
         }
       );
 
-      const wordCount = options.transcript.split(/\s+/).filter(Boolean).length;
-      const estimatedDuration = Math.max(1.5, parseFloat((wordCount / 2.5).toFixed(2)));
       const isPcm = mimeType.toLowerCase().includes("l16") || mimeType.toLowerCase().includes("pcm") || mimeType.toLowerCase().includes("wav");
-      const durationSeconds = isPcm && audioBuffer.byteLength > 0
-        ? Number((audioBuffer.byteLength / 48000).toFixed(2))
-        : estimatedDuration;
+      if (!isPcm || audioBuffer.byteLength <= 0) {
+        throw new Error(
+          `[GeminiTTSProvider] UNMEASURED_DURATION: refused word-count estimate for non-PCM mimeType "${mimeType}" (bytes=${audioBuffer.byteLength}).`
+        );
+      }
+      const durationSeconds = Number((audioBuffer.byteLength / 48000).toFixed(2));
 
       return {
         audioBuffer,

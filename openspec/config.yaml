@@ -1,0 +1,60 @@
+schema: spec-driven
+
+context: |
+  Project: ShortForge / FactoryOS — Autonomous AI Media Compiler (sub-10s end-to-end target under heavy concurrent load).
+  Canonical Pipeline (7 production floors + optional F00 ingress):
+    F00 (optional Research) -> F01 (Strategy) -> F02 (Scripting) -> (F03 Asset Realization || F04 Media Synthesis) -> F05 (Timeline Composition) -> F06 (Rendering) -> F07 (Verification / Compliance).
+  Canonical Naming & Governance Laws (MANDATORY):
+    - `Worker` = execution specialist. `Slayer` = investigation, severity, blast-radius containment & lease-revocation authority. (Fix legacy docs that called workers "slayers".)
+    - `COMMS != AUTHORITY`: typed Protobuf envelopes only; never let an LLM paraphrase control payloads.
+    - Evidence Hierarchy: live runtime > source code > verified memory > unverified memory > LLM inference.
+    - Supported v1 Content Engines (11): Quiz, GK, History, Coding, Motivation, Psychology, News, Reddit, Story, Guess Flag, Guess Logo. Content Engine is the extension point.
+    - Product Split: Private Hosted (multi-user RBAC, 11-12 InstaBox + RunPod/Modal/Kaggle warm GPU pools) vs. Open-Source Public (single-user, local-rendering-only powerhouse).
+    - Target Architecture:
+        * Control Plane: Single modular Go binary (in-process packages for Overseer, F00-F07 Guardians, Slayer, Healer, ReMaker, Advisor, Auditor, Instructor, Treasurer — NOT 15 networked microservices).
+        * RPC Boundary: ConnectRPC (Protobuf v3) — HTTP/2 gRPC bidi streams for workers + HTTP/1.1 JSON/SSE fallback for browsers/tunnels. Never stream MP4/image bytes inside gRPC messages; use presigned R2/B2 URLs + SHA-256 CAS.
+        * Event & Kill Bus: NATS + JetStream.
+        * Transactional State & Queues: PostgreSQL 17 + River (SQLite WAL adapter behind the same repo interface for single-user OSS). Never put leases, fencing_epoch, or Treasurer XP ledgers inside a graph DB.
+        * Knowledge Graph: LadybugDB (MIT KuzuDB successor, `go-ladybug` Cgo in Control Plane ONLY or Bolt/ADBC sidecar) compiling `.okf/` v0.2 (`sf_*` extensions) + causal provenance. Keep Go Worker Daemon strictly `CGO_ENABLED=0`.
+        * Hot Cache & Limits: Dragonfly / Valkey.
+        * Media Compiler: Audio-Clock-First `NarrationTimingLedger` -> Rust `Taffy` layout solver -> Rust `wgpu`/Skia compositor -> FFmpeg 8.1 (Vulkan/NVENC) GOP-aligned scene shards -> lossless `ffmpeg -f concat -c copy` -> R2/B2 CAS -> Go `shortforge-verify` (F07) Ed25519 receipt.
+        * UI: Thin Next.js 16 / React 19 / Tailwind (3-layer stack: shadcn/ui + DESIGN.md + liquid-glass.css; Sonner/cmdk/Number Flow/Animate UI/Board UI; hero-only Layer 3 flair).
+        * Shadow AI (non-blocking until deterministic F00-F07 passes): AER-Core, Ascalon 4B (`num_predict 1536`), CLM, SelectedMcpGateway (Playwright, ComfyUI with AGPL license gate, Qdrant derived-only).
+    - Time-sensitive Infra Truths (2026):
+        * Kaggle P100 retired Sep 15, 2026 — discover GPUs at runtime (T4x2 etc.), never hardcode GPU SKUs.
+        * Cloudflare Quick Tunnels are dev-only (no SSE, 200 in-flight limit). Long renders MUST be async (Cloudflare default proxy read timeout is 125s).
+        * Never mark a render PASS from HTTP 200, headers, or unit tests — require physical MP4 probing, decode smoke, SHA-256, and F07 acceptance.
+        * Preserve `quiz.universal.glass.v1` untouched when upgrading `quiz.universal.cinematic.v2`.
+    - Git & Worktree Safety:
+        * NEVER run `git reset --hard`, `git clean`, force-push, drop stashes, overwrite sibling worktrees (PR #255, PR #257, `feat/visual-director-iteration2` at `64a332fc`, `maintenance/repository-hygiene-20261102`), or merge PRs without owner approval.
+        * Never persist secrets, tokens, or private keys in code, logs, `.okf/`, or tests.
+
+rules:
+  proposal:
+    - State exact Blast Radius, Out-of-Scope items, and Rollback strategy.
+    - Explicitly name which existing branches/worktrees/templates are preserved untouched.
+    - Classify every dependency decision as ADOPT / ADAPT / INSPIRE / REJECT with license check (flag AGPL/dual-license like Comfy MCP or MinIO).
+  specs:
+    - Every requirement MUST use `### Requirement:` and testable `#### Scenario:` blocks with GIVEN/WHEN/THEN.
+    - Separate deterministic invariants (hashes, timing ms, fencing_epoch, exit codes, contrast ratio) from probabilistic/LLM behaviors.
+    - Define explicit fail-closed failure scenarios (no silent mock fallbacks or synthetic artifacts).
+  design:
+    - Include ASCII architecture/data-flow diagram, failure-mode table, and latency budget breakdown in milliseconds.
+    - Enforce `COMMS != AUTHORITY`, `physicalMediaProduced: true`, and zero media bytes over RPC control channels.
+    - Include exact Windows/Linux portability notes whenever Cgo, FFmpeg, or process groups (`Setpgid`) are involved.
+  tasks:
+    - Order tasks atomically in dependency order; each task must name target files and an exact verification command or proof artifact.
+    - Include at least one negative/chaos test and one physical end-to-end verification task where applicable.
+    - End every change with typecheck/race/build verification and evidence summary path under `docs/verification/`.
+
+operations:
+  apply:
+    guidance:
+      - Inspect actual files before editing; never assume docs or walkthroughs reflect live code.
+      - Never introduce silent `catch {}`, dummy durations, or mock pass-throughs.
+      - Check off tasks in `tasks.md` only after running their verification command and observing real output.
+      - Stop and surface blockers immediately instead of inventing workarounds that weaken F07 or security gates.
+  archive:
+    guidance:
+      - Verify delta specs are synced and all verification evidence paths exist before archiving.
+      - Report final change name, archive path, sync status, unresolved risks, and measured latency/SHA-256 evidence.

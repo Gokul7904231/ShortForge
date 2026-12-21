@@ -1580,12 +1580,18 @@ export class OverseerControlPlane {
         const endTime = performance.now();
         const completedAt = new Date().toISOString();
         const executionTimeMs = Math.max(1, Math.round(endTime - startTime));
+        const physicalMediaProduced = Boolean((canonicalF03 as any)?.physicalMediaProduced);
+        if (!physicalMediaProduced) {
+          throw new Error(
+            `F03_PLAN_ONLY_REJECTED: floor03_asset_realization returned physicalMediaProduced=false; refusing to advance F03 -> F05/F06.`
+          );
+        }
         await this.eventBus.publish("TASK_COMPLETED", {
           taskId: node.taskId, taskNodeId: node.taskId, capabilityId: "FLOOR_ASSET_REALIZATION", executionId,
           floorId: "floor03_asset_realization", workerId: "worker_assets_01", missionId,
           runId, output: assetPayload,
           handoff: canonicalF03, executionReport: f03.executionReport, startedAt, completedAt, executionTimeMs,
-          durationTruth: "MEASURED", evidenceClass: "TYPED_F03_RUNTIME_HANDOFF", physicalMediaProduced: false,
+          durationTruth: "MEASURED", evidenceClass: "TYPED_F03_RUNTIME_HANDOFF", physicalMediaProduced,
         
           loopReceipt: runtimeClosureReceipt(
             "floor03_asset_realization",

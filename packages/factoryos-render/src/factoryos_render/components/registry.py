@@ -77,9 +77,26 @@ CANONICAL_COMPONENTS: Dict[str, Dict[str, Any]] = {
 
 
 # Unified Master Implementation Packet Aliases
+STAGE_CARD_EXCLUSIVE_PAIR = ("sf.quiz.persistent_glass_stage", "sf.quiz.question_glass_card")
+
+
+def assert_no_duplicate_stage_card(component_ids: list[str]) -> None:
+    """Fail closed when both legacy stage alias and question_glass_card appear in one manifest."""
+    present = set(component_ids)
+    if STAGE_CARD_EXCLUSIVE_PAIR[0] in present and STAGE_CARD_EXCLUSIVE_PAIR[1] in present:
+        raise ValueError(
+            "DUPLICATE_STAGE_CARD_ALIAS: manifest cannot contain both "
+            "'sf.quiz.persistent_glass_stage' and 'sf.quiz.question_glass_card'."
+        )
+
+
 CANONICAL_COMPONENTS['sf.intro.opening_challenge_card'] = CANONICAL_COMPONENTS['sf.hook.kinetic_stack']
 CANONICAL_COMPONENTS['sf.stage.b2_semantic_background'] = CANONICAL_COMPONENTS['sf.stage.semantic_b2_bg']
-CANONICAL_COMPONENTS['sf.quiz.persistent_glass_stage'] = CANONICAL_COMPONENTS['sf.quiz.question_glass_card']
+CANONICAL_COMPONENTS['sf.quiz.persistent_glass_stage'] = {
+    **CANONICAL_COMPONENTS['sf.quiz.question_glass_card'],
+    'id': 'sf.quiz.persistent_glass_stage',
+    'alias_of': 'sf.quiz.question_glass_card',
+}
 CANONICAL_COMPONENTS['sf.quiz.option_row'] = CANONICAL_COMPONENTS['sf.quiz.option_matrix_4x1']
 CANONICAL_COMPONENTS['sf.quiz.thinking_timer'] = CANONICAL_COMPONENTS['sf.timer.countdown_ring_5s']
 CANONICAL_COMPONENTS['sf.quiz.inline_explanation'] = CANONICAL_COMPONENTS['sf.payoff.explanation_drawer']

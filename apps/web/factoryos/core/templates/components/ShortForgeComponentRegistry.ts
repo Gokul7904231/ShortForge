@@ -174,9 +174,26 @@ export const SHORTFORGE_CANONICAL_COMPONENTS: Record<string, ComponentDefinition
 
 
 // Unified Master Implementation Packet Aliases
+export const STAGE_CARD_EXCLUSIVE_PAIR = [
+  'sf.quiz.persistent_glass_stage',
+  'sf.quiz.question_glass_card',
+] as const;
+
+export function assertNoDuplicateStageCard(componentIds: readonly string[]): void {
+  const present = new Set(componentIds);
+  if (present.has(STAGE_CARD_EXCLUSIVE_PAIR[0]) && present.has(STAGE_CARD_EXCLUSIVE_PAIR[1])) {
+    throw new Error(
+      'DUPLICATE_STAGE_CARD_ALIAS: manifest cannot contain both sf.quiz.persistent_glass_stage and sf.quiz.question_glass_card.'
+    );
+  }
+}
+
 SHORTFORGE_CANONICAL_COMPONENTS['sf.intro.opening_challenge_card'] = SHORTFORGE_CANONICAL_COMPONENTS['sf.hook.kinetic_stack'];
 SHORTFORGE_CANONICAL_COMPONENTS['sf.stage.b2_semantic_background'] = SHORTFORGE_CANONICAL_COMPONENTS['sf.stage.semantic_b2_bg'];
-SHORTFORGE_CANONICAL_COMPONENTS['sf.quiz.persistent_glass_stage'] = SHORTFORGE_CANONICAL_COMPONENTS['sf.quiz.question_glass_card'];
+SHORTFORGE_CANONICAL_COMPONENTS['sf.quiz.persistent_glass_stage'] = {
+  ...SHORTFORGE_CANONICAL_COMPONENTS['sf.quiz.question_glass_card'],
+  id: 'sf.quiz.persistent_glass_stage',
+};
 SHORTFORGE_CANONICAL_COMPONENTS['sf.quiz.option_row'] = SHORTFORGE_CANONICAL_COMPONENTS['sf.quiz.option_matrix_4x1'];
 SHORTFORGE_CANONICAL_COMPONENTS['sf.quiz.thinking_timer'] = SHORTFORGE_CANONICAL_COMPONENTS['sf.timer.countdown_ring_5s'];
 SHORTFORGE_CANONICAL_COMPONENTS['sf.quiz.inline_explanation'] = SHORTFORGE_CANONICAL_COMPONENTS['sf.payoff.explanation_drawer'];

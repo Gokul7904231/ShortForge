@@ -106,13 +106,9 @@ export class EdgeProvider implements VoiceProvider {
       throw new Error("[EdgeProvider] Cannot synthesize empty narration text.");
     }
 
-    // Estimate duration based on word count (~150 words per minute / 2.5 words/sec, minimum 1.5s)
-    const wordCount = text.trim().split(/\s+/).length;
-    const speed = options.speed && options.speed > 0 ? options.speed : 1.0;
-    const estimatedDuration = Math.max(1.5, parseFloat((wordCount / 2.5 / speed).toFixed(3)));
-
-    // Return valid PCM audio buffer
-    return createSyntheticWavBuffer(estimatedDuration);
+    throw new Error(
+      `[EdgeProvider] LIVE_PROVIDER_REQUIRED: synthetic WAV and word-count duration fallback disabled for voice "${voice}".`
+    );
   }
 }
 
