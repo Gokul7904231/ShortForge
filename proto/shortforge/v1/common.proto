@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package shortforge.v1;
+
+option go_package = "github.com/shortforge/sf-go/gen/go/shortforge/v1;shortforgev1";
+
+// Canonical roles fixing legacy naming collisions (Worker != Slayer).
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_OVERSEER = 1;
+  ROLE_GUARDIAN = 2;
+  ROLE_INSTRUCTOR = 3;
+  ROLE_ADVISOR = 4;
+  ROLE_AUDITOR = 5;
+  ROLE_BDA = 6;
+  ROLE_SLAYER = 7;
+  ROLE_HEALER = 8;
+  ROLE_REMAKER = 9;
+  ROLE_TREASURER = 10;
+  ROLE_WORKER = 11;
+}
+
+enum Floor {
+  FLOOR_UNSPECIFIED = 0;
+  FLOOR_F00 = 1;
+  FLOOR_F01 = 2;
+  FLOOR_F02 = 3;
+  FLOOR_F03 = 4;
+  FLOOR_F04 = 5;
+  FLOOR_F05 = 6;
+  FLOOR_F06 = 7;
+  FLOOR_F07 = 8;
+}
+
+enum MessageKind {
+  MESSAGE_KIND_UNSPECIFIED = 0;
+  MESSAGE_KIND_EVENT = 1;
+  MESSAGE_KIND_COMMAND = 2;
+  MESSAGE_KIND_REQUEST = 3;
+  MESSAGE_KIND_PROPOSAL = 4;
+  MESSAGE_KIND_AUTHORIZATION = 5;
+  MESSAGE_KIND_RESULT = 6;
+  MESSAGE_KIND_INCIDENT = 7;
+  MESSAGE_KIND_AUDIT = 8;
+  MESSAGE_KIND_REPORT = 9;
+}
+
+// COMMS != AUTHORITY: typed envelope only; never carry raw media bytes.
+message CommsEnvelope {
+  string caller_id = 1;
+  Role role = 2;
+  Floor floor_scope = 3;
+  MessageKind kind = 4;
+  string correlation_id = 5;
+  string causation_id = 6;
+  uint64 fencing_epoch = 7;
+  string idempotency_key = 8;
+  string payload_digest = 9;
+  int64 timestamp_unix_ms = 10;
+}
