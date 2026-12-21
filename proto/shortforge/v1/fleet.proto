@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package shortforge.v1;
+
+option go_package = "github.com/shortforge/sf-go/gen/go/shortforge/v1;shortforgev1";
+
+import "shortforge/v1/common.proto";
+import "shortforge/v1/render.proto";
+
+message WorkerCapabilities {
+  string worker_id = 1;
+  int32 cpu_cores = 2;
+  int64 ram_bytes = 3;
+  int64 disk_free_bytes = 4;
+  repeated string ffmpeg_codecs = 5;
+  string hw_accel = 6;
+  int64 gpu_vram_bytes = 7;
+}
+
+message Heartbeat {
+  CommsEnvelope envelope = 1;
+  string worker_id = 2;
+  string active_job_id = 3;
+  bool draining = 4;
+  WorkerCapabilities capabilities = 5;
+}
+
+message WorkerEvent {
+  oneof payload {
+    Heartbeat heartbeat = 1;
+    WorkResult work_result = 2;
+  }
+}
+
+message LeaseGrant {
+  string job_id = 1;
+  uint64 fencing_epoch = 2;
+  int64 lease_expires_unix_ms = 3;
+}
+
+message LeaseRevoke {
+  string job_id = 1;
+  uint64 fencing_epoch = 2;
+  string reason = 3;
+}
+
+message ControlCommand {
+  oneof payload {
+    WorkOrder work_order = 1;
+    LeaseGrant lease_grant = 2;
+    LeaseRevoke lease_revoke = 3;
+  }
+}
+
+message ReportHeartbeatRequest {
+  Heartbeat heartbeat = 1;
+}
+
+message ReportHeartbeatResponse {
+  bool accepted = 1;
+  bool drain_requested = 2;
+}
+
+message SubmitWorkResultRequest {
+  WorkResult result = 1;
+}
+
+message SubmitWorkResultResponse {
+  bool accepted = 1;
+}
+
+// WorkerFleetService supports HTTP/2 gRPC bidi streaming and HTTP/1.1 JSON unary fallbacks.
+service WorkerFleetService {
+  rpc Connect(stream WorkerEvent) returns (stream ControlCommand);
+  rpc ReportHeartbeat(ReportHeartbeatRequest) returns (ReportHeartbeatResponse);
+  rpc SubmitWorkResult(SubmitWorkResultRequest) returns (SubmitWorkResultResponse);
+}

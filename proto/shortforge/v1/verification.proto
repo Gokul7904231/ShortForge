@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package shortforge.v1;
+
+option go_package = "github.com/shortforge/sf-go/gen/go/shortforge/v1;shortforgev1";
+
+import "shortforge/v1/common.proto";
+
+// Strictly separates media content digest from detached Ed25519 signature.
+message SignedVerificationReceipt {
+  CommsEnvelope envelope = 1;
+  string job_id = 2;
+  string content_sha256 = 3;
+  bytes ed25519_signature = 4;
+  string key_id = 5;
+  bool passed = 6;
+  int64 verified_at_unix_ms = 7;
+  string failure_reason = 8;
+}

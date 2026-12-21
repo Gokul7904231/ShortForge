@@ -1,0 +1,23 @@
+{
+  "wave": "w5-studio-ux-shadow-ai-split",
+  "date": "2026-12-21",
+  "environment": {
+    "os": "windows/amd64",
+    "go": "1.27.5",
+    "rustc": "1.94.0",
+    "ffmpeg": "8.1.2-full_build-www.gyan.dev",
+    "nvenc_v1": "NOT_PROVISIONED_LOCAL",
+    "apps_web_node_modules": "absent"
+  },
+  "measurements": {
+    "six_shard_lossless_concat_ms": 465,
+    "six_shard_av_sync_drift_ms": 21.3,
+    "rust_zero_disk_rgba_pipe_x264_ms": 9389,
+    "rust_zero_disk_temp_pngs": 0,
+    "merkle_dirty_shards_on_1_of_6_edit": 1,
+    "merkle_cache_hits_on_1_of_6_edit": 5,
+    "wfq_interactive_under_500_batch_ms": 0,
+    "graph_50k_edges_5_traversals_p95_ms": 0,
+    "proctree_kill_no_orphans_s": 0.83
+  }
+}

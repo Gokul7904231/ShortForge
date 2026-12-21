@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package shortforge.v1;
+
+option go_package = "github.com/shortforge/sf-go/gen/go/shortforge/v1;shortforgev1";
+
+import "shortforge/v1/common.proto";
+
+message RepairCase {
+  CommsEnvelope envelope = 1;
+  string case_id = 2;
+  string job_id = 3;
+  string severity = 4;
+  string root_cause_code = 5;
+  string blast_radius = 6;
+  bool lease_revoked = 7;
+}
+
+message JointHealingSession {
+  CommsEnvelope envelope = 1;
+  string session_id = 2;
+  string case_id = 3;
+  repeated Role participants = 4;
+  string status = 5;
+  int64 started_at_unix_ms = 6;
+  int64 resolved_at_unix_ms = 7;
+}

@@ -70,7 +70,7 @@ async def verify_internal_secret(
     elif x_worker_secret:
         token = x_worker_secret.strip()
 
-    if not token or token != RENDER_WORKER_SECRET:
+    if not RENDER_WORKER_SECRET or not token or token != RENDER_WORKER_SECRET:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized: Missing or invalid Render Worker secret.",

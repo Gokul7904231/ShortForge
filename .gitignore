@@ -260,3 +260,9 @@ searxng/core-config/settings.yml
 
 # local pilot artifacts
 artifacts/
+
+# Wave 1 compiled Go binaries
+services/sf-go/bin/
+
+# Wave 4 Rust build output
+crates/sf-compositor/target/

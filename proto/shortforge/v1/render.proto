@@ -1,0 +1,60 @@
+syntax = "proto3";
+
+package shortforge.v1;
+
+option go_package = "github.com/shortforge/sf-go/gen/go/shortforge/v1;shortforgev1";
+
+import "shortforge/v1/common.proto";
+
+message NarrationSegment {
+  string segment_id = 1;
+  int64 start_ms = 2;
+  int64 end_ms = 3;
+  string duration_source = 4;
+  string audio_sha256 = 5;
+}
+
+message NarrationTimingLedger {
+  string ledger_id = 1;
+  int64 total_duration_ms = 2;
+  repeated NarrationSegment segments = 3;
+}
+
+message CompositionIRRef {
+  string ir_id = 1;
+  string ir_sha256 = 2;
+  string presigned_url = 3;
+  string template_id = 4;
+}
+
+// RenderShardSpec carries metadata and presigned R2/B2 upload URL only (ZERO media bytes).
+message RenderShardSpec {
+  int32 scene_index = 1;
+  string scene_hash = 2;
+  int64 frame_start = 3;
+  int64 frame_end = 4;
+  string codec_profile = 5;
+  string presigned_upload_url = 6;
+}
+
+message WorkOrder {
+  CommsEnvelope envelope = 1;
+  string job_id = 2;
+  string attempt_id = 3;
+  CompositionIRRef composition_ir = 4;
+  NarrationTimingLedger timing_ledger = 5;
+  repeated RenderShardSpec shards = 6;
+  int64 lease_expires_unix_ms = 7;
+}
+
+message WorkResult {
+  CommsEnvelope envelope = 1;
+  string job_id = 2;
+  string attempt_id = 3;
+  bool succeeded = 4;
+  string artifact_sha256 = 5;
+  string artifact_url = 6;
+  int64 artifact_bytes = 7;
+  string error_code = 8;
+  string error_message = 9;
+}

@@ -61,20 +61,9 @@ export class SupertonicProvider implements VoiceProvider {
   }
 
   async benchmark(): Promise<{ latencyMs: number; coldStartMs: number; warmStartMs: number; wordsPerSec: number; rtf: number }> {
-    const start = Date.now();
-    try {
-      await this.synthesize("This is a speed benchmark test sentence.", { voiceId: "calm_male_1" });
-      const duration = Date.now() - start;
-      return {
-        latencyMs: duration,
-        coldStartMs: this.modelPreloaded ? 0 : duration * 1.5,
-        warmStartMs: duration,
-        wordsPerSec: 7.5,
-        rtf: parseFloat((duration / 2500).toFixed(2)) // 2.5 seconds of audio simulated
-      };
-    } catch {
-      return { latencyMs: 0, coldStartMs: 0, warmStartMs: 0, wordsPerSec: 0, rtf: 0 };
-    }
+    throw new Error(
+      `[SupertonicProvider] UNMEASURED_DURATION: simulated RTF benchmark (duration / 2500) is disabled.`
+    );
   }
 
   async synthesize(text: string, options: {
