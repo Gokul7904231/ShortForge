@@ -132,7 +132,7 @@ export default function NewWorkflowForm({ onDismiss, isModal = false }: NewWorkf
                 <div>
                   <div className="font-bold text-zinc-250 font-mono text-[11px]">{s.id} ({s.name})</div>
                   <div className="text-[9px] text-zinc-550 font-mono">
-                    Provider: {s.provider} • Timeout: {s.timeoutMs / 1000}s • Depends: {s.dependsOn.length > 0 ? s.dependsOn.join(", ") : "None"}
+                    Provider: {s.provider} • Timeout: {s.timeoutMs / 1000}s • Depends: {Array.isArray(s.dependsOn) && s.dependsOn.length > 0 ? s.dependsOn.join(", ") : "None"}
                   </div>
                 </div>
                 <button

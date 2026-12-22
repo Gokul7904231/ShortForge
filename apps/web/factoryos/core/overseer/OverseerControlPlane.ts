@@ -42,12 +42,7 @@ import type {
 } from "../treasury/TreasuryEconomicIntelligence";
 import { projectTreasuryEconomicAdvice } from "../treasury/TreasuryEconomicAdvice";
 import { computeTreasuryExecutionScopeDigest } from "../treasury/TreasuryScope";
-import {
-  assertSafeVisualCandidate,
-  buildEditorialBeatFields,
-  selectRelevantImageCandidate,
-  type ImageCandidateMeta,
-} from "./v2-content-helpers";
+import { buildEditorialBeatFields } from "./v2-content-helpers";
 import { buildGuessFlagRounds, TOPO_MATTE_FALLBACK_URL } from "./guess-flag-helpers";
 import {
   assertEducationalPsychologySafe,
@@ -58,6 +53,10 @@ import { buildCodingScript, TERMINAL_MATTE_FALLBACK_URL } from "./coding-helpers
 import { buildGuessLogoRounds, BRAND_MATTE_FALLBACK_URL } from "./guess-logo-helpers";
 import { fetchOpenverse } from "@/lib/visual-assets/openverse-auth";
 import { verifyVisualImageSafety } from "../verification/VisualSafetyGate";
+import {
+  buildFloor03QueryCandidates,
+  resolveFloor03PhotographicImage,
+} from "./floor03-image-resolver";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
 import type { MemoryLifecycleService } from "../intelligence/memory/MemoryLifecycleService";
@@ -111,6 +110,139 @@ function runtimeClosureReceipt(
   };
 }
 
+
+export function buildFactoryTaskNodesForCommand(command: string): TaskNode[] {
+  const isFactoryOp =
+    command.toLowerCase().includes("operate the factory") ||
+    command.toLowerCase().includes("factory") ||
+    command.toLowerCase().includes("generate video") ||
+    command.toLowerCase().includes("shorts") ||
+    command.toLowerCase().includes("floor") ||
+    command.toLowerCase().includes("dag") ||
+    command.toLowerCase().includes("video") ||
+    command.toLowerCase().includes("job");
+
+  if (isFactoryOp) {
+    const needsResearch =
+      command.toLowerCase().includes("research") ||
+      command.toLowerCase().includes("analyze") ||
+      command.toLowerCase().includes("trend") ||
+      command.toLowerCase().includes("competitor") ||
+      command.toLowerCase().includes("deep");
+
+    const nodes: TaskNode[] = [];
+
+    if (needsResearch) {
+      nodes.push({
+        taskId: "task_f00_analyst",
+        name: "Floor 00 Analyst",
+        description: "Floor 00 Market Intelligence, Trend Research & Hook Analysis",
+        requiredAgentType: "FLOOR_ANALYST",
+        payload: { command },
+        status: "PENDING" as const,
+        dependencies: [],
+        attemptCount: 0,
+        maxAttempts: 2,
+      });
+    }
+
+    nodes.push(
+      {
+        taskId: "task_f01_strategy",
+        name: "Floor 01 Strategy",
+        description: "Floor 01 Strategy & Topic Intelligence Planning",
+        requiredAgentType: "FLOOR_STRATEGY",
+        payload: { command },
+        status: "PENDING" as const,
+        dependencies: needsResearch ? ["task_f00_analyst"] : [],
+        attemptCount: 0,
+        maxAttempts: 2,
+      },
+      {
+        taskId: "task_f02_scripting",
+        name: "Floor 02 Scripting",
+        description: "Floor 02 Script & Narrative Synthesis",
+        requiredAgentType: "FLOOR_SCRIPTING",
+        payload: {},
+        status: "PENDING" as const,
+        dependencies: ["task_f01_strategy"],
+        attemptCount: 0,
+        maxAttempts: 2,
+      },
+      {
+        taskId: "task_f03_asset_realization",
+        name: "Floor 03 Asset Realization",
+        description: "Floor 03 Asset Blueprint & Prompt Realization",
+        requiredAgentType: "FLOOR_ASSET_REALIZATION",
+        payload: {},
+        status: "PENDING" as const,
+        dependencies: ["task_f02_scripting"],
+        attemptCount: 0,
+        maxAttempts: 2,
+      },
+      {
+        taskId: "task_f04_media_synthesis",
+        name: "Floor 04 Media Synthesis",
+        description: "Floor 04 Media Synthesis & Voice Generation",
+        requiredAgentType: "FLOOR_MEDIA_SYNTHESIS",
+        payload: {},
+        status: "PENDING" as const,
+        // F04 consumes F03's resolved https:// scene images from sharedScope.
+        dependencies: ["task_f02_scripting", "task_f03_asset_realization"],
+        attemptCount: 0,
+        maxAttempts: 2,
+      },
+      {
+        taskId: "task_f05_timeline_composition",
+        name: "Floor 05 Timeline Composition",
+        description: "Floor 05 Timeline Composition & Render Manifest Assembly",
+        requiredAgentType: "FLOOR_TIMELINE_COMPOSITION",
+        payload: {},
+        status: "PENDING" as const,
+        dependencies: ["task_f03_asset_realization", "task_f04_media_synthesis"],
+        attemptCount: 0,
+        maxAttempts: 2,
+      },
+      {
+        taskId: "task_f06_rendering",
+        name: "Floor 06 Render Orchestration",
+        description: "Floor 06 Render Orchestration & Render Fabric Dispatch",
+        requiredAgentType: "FLOOR_RENDERING",
+        payload: {},
+        status: "PENDING" as const,
+        dependencies: ["task_f05_timeline_composition"],
+        attemptCount: 0,
+        maxAttempts: 2,
+      },
+      {
+        taskId: "task_f07_verification",
+        name: "Floor 07 Media & Artifact Verification",
+        description: "Floor 07 Factual Integrity, Subtitle & Media Quality Audit",
+        requiredAgentType: "FLOOR_VERIFICATION",
+        payload: {},
+        status: "PENDING" as const,
+        dependencies: ["task_f06_rendering"],
+        attemptCount: 0,
+        maxAttempts: 2,
+      }
+    );
+    return nodes;
+  }
+
+  return [
+    {
+      taskId: "task_generic_01",
+      name: "Generic Task",
+      description: `Execute action for goal: ${command}`,
+      requiredAgentType: "TOOL",
+      payload: {},
+      status: "PENDING" as const,
+      dependencies: [],
+      attemptCount: 0,
+      maxAttempts: 2,
+    },
+  ];
+}
 
 export class OverseerControlPlane {
   private thinkingController: OverseerThinkingController;
@@ -707,135 +839,7 @@ export class OverseerControlPlane {
   }
 
   private generateTaskNodesForGoal(command: string): TaskNode[] {
-    const isFactoryOp =
-      command.toLowerCase().includes("operate the factory") ||
-      command.toLowerCase().includes("factory") ||
-      command.toLowerCase().includes("generate video") ||
-      command.toLowerCase().includes("shorts") ||
-      command.toLowerCase().includes("floor") ||
-      command.toLowerCase().includes("dag") ||
-      command.toLowerCase().includes("video") ||
-      command.toLowerCase().includes("job");
-
-    if (isFactoryOp) {
-      const needsResearch =
-        command.toLowerCase().includes("research") ||
-        command.toLowerCase().includes("analyze") ||
-        command.toLowerCase().includes("trend") ||
-        command.toLowerCase().includes("competitor") ||
-        command.toLowerCase().includes("deep");
-
-      const nodes: TaskNode[] = [];
-
-      if (needsResearch) {
-        nodes.push({
-          taskId: "task_f00_analyst",
-          name: "Floor 00 Analyst",
-          description: "Floor 00 Market Intelligence, Trend Research & Hook Analysis",
-          requiredAgentType: "FLOOR_ANALYST",
-          payload: { command },
-          status: "PENDING" as const,
-          dependencies: [],
-          attemptCount: 0,
-          maxAttempts: 2,
-        });
-      }
-
-      nodes.push(
-        {
-          taskId: "task_f01_strategy",
-          name: "Floor 01 Strategy",
-          description: "Floor 01 Strategy & Topic Intelligence Planning",
-          requiredAgentType: "FLOOR_STRATEGY",
-          payload: { command },
-          status: "PENDING" as const,
-          dependencies: needsResearch ? ["task_f00_analyst"] : [],
-          attemptCount: 0,
-          maxAttempts: 2,
-        },
-        {
-          taskId: "task_f02_scripting",
-          name: "Floor 02 Scripting",
-          description: "Floor 02 Script & Narrative Synthesis",
-          requiredAgentType: "FLOOR_SCRIPTING",
-          payload: {},
-          status: "PENDING" as const,
-          dependencies: ["task_f01_strategy"],
-          attemptCount: 0,
-          maxAttempts: 2,
-        },
-        {
-          taskId: "task_f03_asset_realization",
-          name: "Floor 03 Asset Realization",
-          description: "Floor 03 Asset Blueprint & Prompt Realization",
-          requiredAgentType: "FLOOR_ASSET_REALIZATION",
-          payload: {},
-          status: "PENDING" as const,
-          dependencies: ["task_f02_scripting"],
-          attemptCount: 0,
-          maxAttempts: 2,
-        },
-        {
-          taskId: "task_f04_media_synthesis",
-          name: "Floor 04 Media Synthesis",
-          description: "Floor 04 Media Synthesis & Voice Generation",
-          requiredAgentType: "FLOOR_MEDIA_SYNTHESIS",
-          payload: {},
-          status: "PENDING" as const,
-          dependencies: ["task_f02_scripting"],
-          attemptCount: 0,
-          maxAttempts: 2,
-        },
-        {
-          taskId: "task_f05_timeline_composition",
-          name: "Floor 05 Timeline Composition",
-          description: "Floor 05 Timeline Composition & Render Manifest Assembly",
-          requiredAgentType: "FLOOR_TIMELINE_COMPOSITION",
-          payload: {},
-          status: "PENDING" as const,
-          dependencies: ["task_f03_asset_realization", "task_f04_media_synthesis"],
-          attemptCount: 0,
-          maxAttempts: 2,
-        },
-        {
-          taskId: "task_f06_rendering",
-          name: "Floor 06 Render Orchestration",
-          description: "Floor 06 Render Orchestration & Render Fabric Dispatch",
-          requiredAgentType: "FLOOR_RENDERING",
-          payload: {},
-          status: "PENDING" as const,
-          dependencies: ["task_f05_timeline_composition"],
-          attemptCount: 0,
-          maxAttempts: 2,
-        },
-        {
-          taskId: "task_f07_verification",
-          name: "Floor 07 Media & Artifact Verification",
-          description: "Floor 07 Factual Integrity, Subtitle & Media Quality Audit",
-          requiredAgentType: "FLOOR_VERIFICATION",
-          payload: {},
-          status: "PENDING" as const,
-          dependencies: ["task_f06_rendering"],
-          attemptCount: 0,
-          maxAttempts: 2,
-        }
-      );
-      return nodes;
-    }
-
-    return [
-      {
-        taskId: "task_generic_01",
-        name: "Generic Task",
-        description: `Execute action for goal: ${command}`,
-        requiredAgentType: "TOOL",
-        payload: {},
-        status: "PENDING" as const,
-        dependencies: [],
-        attemptCount: 0,
-        maxAttempts: 2,
-      },
-    ];
+    return buildFactoryTaskNodesForCommand(command);
   }
 
   private resolveFloorResearchContract(scope: Record<string, any>) {
@@ -1391,75 +1395,6 @@ export class OverseerControlPlane {
         const canonicalF03 = f03.handoffPayload;
         const visualRequirements = Array.isArray(canonicalF03.visual_asset_requirements) ? canonicalF03.visual_asset_requirements : [];
         const usedUrls = new Set<string>();
-        const isValidHttpsImage = (u: unknown): u is string =>
-          typeof u === "string" &&
-          u.startsWith("https://") &&
-          /\.(?:jpe?g|png|webp)(?:\?|$)/i.test(u);
-
-        const cleanSearchKeywords = (raw: string): string => {
-          const stop = new Set([
-            "visual", "close", "closeup", "up", "of", "the", "a", "an", "and", "or", "in", "on", "with",
-            "cinematic", "archival", "footage", "high", "quality", "crisp", "focus", "background",
-            "sudden", "bursts", "dark", "blue", "glowing", "scene", "image", "photo", "4k", "hd",
-          ]);
-          const words = String(raw || "")
-            .toLowerCase()
-            .replace(/[^a-z0-9\s]/g, " ")
-            .split(/\s+/)
-            .filter((w) => w.length > 2 && !stop.has(w));
-          return words.slice(0, 4).join(" ") || String(scope.topic || "science space").slice(0, 40);
-        };
-
-        const stripHtml = (s: unknown): string =>
-          String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-
-        const searchWikimedia = async (q: string): Promise<ImageCandidateMeta[]> => {
-          const safeQ = `${q} -bikini -swimwear -lingerie -nsfw -nude`;
-          const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(safeQ)}&gsrlimit=15&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`;
-          const res = await fetch(url, {
-            headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
-            signal: AbortSignal.timeout(8000),
-          });
-          if (!res.ok) return [];
-          const data: any = await res.json();
-          const pages = data?.query?.pages || {};
-          const out: ImageCandidateMeta[] = [];
-          for (const p of Object.values(pages) as any[]) {
-            const imgUrl = p?.imageinfo?.[0]?.thumburl || p?.imageinfo?.[0]?.url;
-            if (!isValidHttpsImage(imgUrl)) continue;
-            const meta = p?.imageinfo?.[0]?.extmetadata || {};
-            out.push({
-              url: imgUrl,
-              title: String(p?.title || ""),
-              description: stripHtml(meta?.ImageDescription?.value || meta?.ObjectName?.value || ""),
-            });
-          }
-          return out;
-        };
-
-        const searchOpenverse = async (q: string): Promise<ImageCandidateMeta[]> => {
-          const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=15&category=photograph&mature=false`;
-          const res = await fetchOpenverse(url, {
-            headers: { "User-Agent": "ShortForge/1.0 (https://shortforge.internal)" },
-            signal: AbortSignal.timeout(8000),
-          });
-          if (!res.ok) return [];
-          const data: any = await res.json();
-          const out: ImageCandidateMeta[] = [];
-          for (const r of (data?.results || []) as any[]) {
-            if (!isValidHttpsImage(r?.url)) continue;
-            const tags = Array.isArray(r?.tags)
-              ? r.tags.map((t: any) => (typeof t === "string" ? t : String(t?.name || ""))).filter(Boolean)
-              : [];
-            out.push({
-              url: r.url,
-              title: String(r?.title || ""),
-              tags,
-              description: stripHtml(r?.description || r?.alt_text || ""),
-            });
-          }
-          return out;
-        };
 
         const resolvedScenes: any[] = [];
         const visualSafetyReceipts: Array<{ url: string; safe: boolean; category: string; reason?: string }> = [];
@@ -1482,22 +1417,14 @@ export class OverseerControlPlane {
           const req = visualRequirements[rIdx];
           const flagRound = flagRoundsF03[rIdx % Math.max(1, flagRoundsF03.length)];
           const psychBeat = psychScriptF03?.beats[rIdx % Math.max(1, psychScriptF03.beats.length)];
-          const kwQuery = isGuessFlagF03 && flagRound
-            ? flagRound.scenicQuery
-            : isPsychologyF03 && psychBeat
-              ? psychBeat.scenicQuery
-              : cleanSearchKeywords(String(req.prompt_text || ""));
-          const topicKw = isGuessFlagF03 && flagRound
-            ? flagRound.scenicQuery
-            : isPsychologyF03 && psychBeat
-              ? psychBeat.scenicQuery
-              : cleanSearchKeywords(String(scope.topic || ""));
-          const anchoredQuery = topicKw && kwQuery && !kwQuery.includes(topicKw) ? `${topicKw} ${kwQuery}` : kwQuery;
           const queryCandidates = isGuessFlagF03
             ? Array.from(new Set([flagRound?.scenicQuery, "mountain landscape scenery nature"].filter(Boolean))) as string[]
             : isPsychologyF03
               ? Array.from(new Set([psychBeat?.scenicQuery, "minimalist architecture shadows moody", "library books warm light quiet"].filter(Boolean))) as string[]
-              : Array.from(new Set([anchoredQuery, topicKw, kwQuery, "science nature space"].filter(Boolean)));
+              : buildFloor03QueryCandidates({
+                  promptText: String(req.prompt_text || ""),
+                  topic: String(scope.topic || ""),
+                });
           let chosenUrl: string | undefined;
           const sceneRelevanceText = isGuessFlagF03 && flagRound
             ? flagRound.scenicQuery
@@ -1515,31 +1442,29 @@ export class OverseerControlPlane {
               reason: isGuessLogoF03 ? "DETERMINISTIC_BRAND_MATTE" : "DETERMINISTIC_TERMINAL_MATTE",
             });
           } else {
-          for (const q of queryCandidates) {
-            const batch: ImageCandidateMeta[] = [];
-            for (const searchFn of [searchOpenverse, searchWikimedia]) {
-              const items = await searchFn(q).catch(() => [] as ImageCandidateMeta[]);
-              batch.push(...items.filter((it) => assertSafeVisualCandidate(it).safe));
+            const resolution = await resolveFloor03PhotographicImage({
+              queryCandidates,
+              sceneRelevanceText,
+              usedUrls,
+              rejectedUrls,
+              verifySafety: (url, options) => verifyVisualImageSafety(url, options),
+              openverseFetch: fetchOpenverse,
+              logger: (message) => console.warn(message),
+            });
+            if (resolution.url) {
+              chosenUrl = resolution.url;
+              usedUrls.add(chosenUrl);
+              visualSafetyReceipts.push({
+                url: chosenUrl,
+                safe: true,
+                category: resolution.verdict?.category || "SAFE_SCENERY",
+                reason: resolution.verdict?.reason || `RESOLVED_VIA_${resolution.provider || "provider"}`,
+              });
+            } else {
+              console.warn(
+                `[Overseer Floor03] Image resolution failed for scene '${req.scene_id}' queries=${JSON.stringify(queryCandidates)} attempts=${JSON.stringify(resolution.attempts)} rejections=${JSON.stringify(resolution.rejections.slice(-20))}`,
+              );
             }
-            for (let attempt = 0; attempt < 3; attempt++) {
-              const match = selectRelevantImageCandidate(batch, sceneRelevanceText, rejectedUrls);
-              if (!match) break;
-              const verdict = await verifyVisualImageSafety(match, { topic: sceneRelevanceText });
-              if (verdict.safe) {
-                chosenUrl = match;
-                usedUrls.add(chosenUrl);
-                visualSafetyReceipts.push({
-                  url: chosenUrl,
-                  safe: true,
-                  category: verdict.category,
-                  reason: verdict.reason,
-                });
-                break;
-              }
-              rejectedUrls.add(match);
-            }
-            if (chosenUrl) break;
-          }
           }
           if (!chosenUrl && (isGuessFlagF03 || isPsychologyF03)) {
             const fallbackCat = isPsychologyF03 ? "NEURAL_MATTE" : "TOPO_MATTE";

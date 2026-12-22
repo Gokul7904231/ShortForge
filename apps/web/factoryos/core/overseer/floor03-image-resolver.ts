@@ -1,0 +1,556 @@
+import {
+  assertSafeVisualCandidate,
+  selectRelevantImageCandidate,
+  type ImageCandidateMeta,
+} from "./v2-content-helpers";
+
+export type Floor03FetchLike = (
+  input: string,
+  init?: RequestInit,
+) => Promise<Response>;
+
+export interface Floor03ProviderAttempt {
+  provider: string;
+  query: string;
+  status?: number;
+  candidateCount: number;
+  error?: string;
+}
+
+export interface Floor03ReachabilityResult {
+  ok: boolean;
+  status?: number;
+  mime?: string;
+  reason?: string;
+}
+
+export interface Floor03ImageResolution {
+  url?: string;
+  provider?: string;
+  query?: string;
+  verdict?: { safe: boolean; category: string; reason?: string };
+  attempts: Floor03ProviderAttempt[];
+  rejections: string[];
+}
+
+export interface Floor03ImageResolutionOptions {
+  queryCandidates: string[];
+  sceneRelevanceText: string;
+  usedUrls: Set<string>;
+  rejectedUrls: Set<string>;
+  verifySafety: (
+    url: string,
+    options?: { topic?: string },
+  ) => Promise<{ safe: boolean; category: string; reason?: string }>;
+  fetchImpl?: Floor03FetchLike;
+  openverseFetch?: Floor03FetchLike;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+  logger?: (message: string) => void;
+}
+
+const COMPLIANT_USER_AGENT =
+  "ShortForge/1.0 (https://shortforge.gokul.software; contact: ops@shortforge.gokul.software)";
+
+const QUERY_NOISE_WORDS = new Set([
+  "visual", "close", "closeup", "up", "of", "the", "a", "an", "and", "or", "in", "on", "with",
+  "cinematic", "archival", "footage", "high", "quality", "crisp", "focus", "background",
+  "sudden", "bursts", "dark", "blue", "glowing", "scene", "image", "photo", "4k", "hd",
+  "camera", "photorealistic", "exploration", "sphere", "realistic", "shot", "render", "style",
+  "dramatic", "ultra", "detailed", "footage", "clip", "view", "looking",
+]);
+
+const SPACE_SIGNAL_RE =
+  /\b(space|cosmos|cosmic|galaxy|galaxies|nebula|nebulas|black\s*holes?|stars?|astronomy|universe|planet|planets|solar\s*system|milky\s*way|supernova|deep\s*space)\b/i;
+
+const TOPIC_TOKEN_NORMALIZATION: Record<string, string> = {
+  holes: "hole",
+  galaxies: "galaxy",
+  nebulas: "nebula",
+  nebuale: "nebula",
+  stars: "star",
+  planets: "planet",
+  cameras: "camera",
+  spheres: "sphere",
+  universes: "universe",
+  cosmos: "cosmos",
+};
+
+function normalizeTopicToken(token: string): string {
+  return TOPIC_TOKEN_NORMALIZATION[token] || token;
+}
+
+export function cleanImageSearchKeywords(raw: string): string {
+  const words = String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !QUERY_NOISE_WORDS.has(w))
+    .map(normalizeTopicToken);
+  return words.slice(0, 4).join(" ");
+}
+
+export function buildSubjectFallbacks(promptText: string, topic: string): string[] {
+  const combined = `${topic} ${promptText}`.toLowerCase();
+  const topicWords = cleanImageSearchKeywords(topic).split(/\s+/).filter(Boolean);
+  const promptWords = cleanImageSearchKeywords(promptText).split(/\s+/).filter(Boolean);
+  const words = [...topicWords, ...promptWords];
+  const out: string[] = [];
+
+  if (/\bblack\s*holes?\b/i.test(combined)) out.push("black hole");
+  if (/\bsolar\s*system\b/i.test(combined)) out.push("solar system");
+  if (/\bmilky\s*way\b/i.test(combined)) out.push("milky way");
+  if (/\bdeep\s*space\b/i.test(combined)) out.push("deep space");
+  if (/\bdark\s*matter\b/i.test(combined)) out.push("dark matter");
+  if (/\bevent\s*horizon\b/i.test(combined)) out.push("event horizon");
+
+  if (words.length >= 2) out.push(`${words[0]} ${words[1]}`);
+  if (words.length >= 1) out.push(words[0]);
+
+  if (SPACE_SIGNAL_RE.test(combined)) {
+    out.push("galaxy", "nebula", "space", "cosmos");
+  }
+
+  return Array.from(new Set(out.map((s) => s.trim()).filter(Boolean)));
+}
+
+export function buildFloor03QueryCandidates(params: {
+  promptText: string;
+  topic: string;
+}): string[] {
+  const promptKw = cleanImageSearchKeywords(params.promptText);
+  const topicKw = cleanImageSearchKeywords(params.topic);
+  const anchored =
+    topicKw && promptKw && !promptKw.includes(topicKw) ? `${topicKw} ${promptKw}` : promptKw;
+  const fallbacks = buildSubjectFallbacks(params.promptText, params.topic);
+  return Array.from(
+    new Set([anchored, topicKw, promptKw, ...fallbacks].map((q) => q.trim()).filter(Boolean)),
+  );
+}
+
+class ProviderHttpError extends Error {
+  status: number;
+
+  constructor(status: number, message?: string) {
+    super(message || `HTTP ${status}`);
+    this.name = "ProviderHttpError";
+    this.status = status;
+  }
+}
+
+function isValidHttpsImage(u: unknown): u is string {
+  return typeof u === "string" && u.startsWith("https://") && !/\s/.test(u);
+}
+
+function stripHtml(s: unknown): string {
+  return String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+async function readJsonOrThrow(res: Response, provider: string): Promise<any> {
+  if (!res.ok) {
+    throw new ProviderHttpError(res.status, `${provider} HTTP ${res.status}`);
+  }
+  try {
+    return await res.json();
+  } catch (err: any) {
+    throw new Error(`${provider} JSON parse failed: ${err?.message || "unknown"}`);
+  }
+}
+
+async function fetchWithTimeout(
+  fetchImpl: Floor03FetchLike,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`timeout after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+    return await Promise.race([
+      fetchImpl(url, { ...init, signal: controller.signal }),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function probeImageReachability(
+  url: string,
+  options?: { fetchImpl?: Floor03FetchLike; timeoutMs?: number },
+): Promise<Floor03ReachabilityResult> {
+  if (!url.startsWith("https://")) {
+    return { ok: false, reason: "NON_HTTPS" };
+  }
+  const fetchImpl: Floor03FetchLike =
+    options?.fetchImpl || ((input, init) => fetch(input, init));
+  const timeoutMs = options?.timeoutMs ?? 2500;
+
+  const request = async (init: RequestInit): Promise<Response> => {
+    return fetchWithTimeout(
+      fetchImpl,
+      url,
+      {
+        redirect: "follow",
+        headers: {
+          "User-Agent": COMPLIANT_USER_AGENT,
+          ...(init.headers as Record<string, string> | undefined),
+        },
+        ...init,
+      },
+      timeoutMs,
+    );
+  };
+
+  let res: Response;
+  let method: "HEAD" | "GET" = "HEAD";
+  try {
+    res = await request({ method: "HEAD" });
+    if (res.status === 403 || res.status === 405) {
+      method = "GET";
+      res = await request({ method: "GET", headers: { Range: "bytes=0-0" } });
+    }
+  } catch (err: any) {
+    return { ok: false, reason: `${method} ${err?.message || "fetch_error"}` };
+  }
+
+  if (res.status < 200 || res.status >= 300) {
+    return { ok: false, status: res.status, reason: `${method} HTTP_${res.status}` };
+  }
+
+  const mime = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  try {
+    if (method === "GET") await (res as any).body?.cancel?.();
+  } catch {}
+  if (!mime.startsWith("image/")) {
+    return {
+      ok: false,
+      status: res.status,
+      mime,
+      reason: `MIME_REJECTED:${mime || "none"}`,
+    };
+  }
+  return { ok: true, status: res.status, mime };
+}
+
+function buildProviders(
+  opts: Floor03ImageResolutionOptions,
+  fetchImpl: Floor03FetchLike,
+  openverseFetch: Floor03FetchLike,
+): Array<{ id: string; search: (q: string) => Promise<ImageCandidateMeta[]> }> {
+  const env = opts.env || process.env;
+  const timeoutMs = opts.timeoutMs ?? 8000;
+
+  const searchPexels = async (q: string): Promise<ImageCandidateMeta[]> => {
+    const apiKey = (env.PEXELS_API_KEY || "").trim();
+    if (!apiKey) return [];
+    const url = `https://api.pexels.com/v1/search?query=${encodeURIComponent(q)}&per_page=15&orientation=landscape`;
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      url,
+      { headers: { Authorization: apiKey, "User-Agent": COMPLIANT_USER_AGENT } },
+      timeoutMs,
+    );
+    const data = await readJsonOrThrow(res, "pexels");
+    const out: ImageCandidateMeta[] = [];
+    for (const p of (data?.photos || []) as any[]) {
+      const imgUrl = p?.src?.large2x || p?.src?.large || p?.src?.original;
+      if (!isValidHttpsImage(imgUrl)) continue;
+      out.push({
+        url: imgUrl,
+        title: String(p?.alt || p?.photographer || ""),
+        description: String(p?.alt || ""),
+      });
+    }
+    return out;
+  };
+
+  const searchPixabay = async (q: string): Promise<ImageCandidateMeta[]> => {
+    const apiKey = (env.PIXABAY_API_KEY || "").trim();
+    if (!apiKey) return [];
+    const url = `https://pixabay.com/api/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(q)}&image_type=photo&safesearch=true&per_page=15`;
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      url,
+      { headers: { "User-Agent": COMPLIANT_USER_AGENT } },
+      timeoutMs,
+    );
+    const data = await readJsonOrThrow(res, "pixabay");
+    const out: ImageCandidateMeta[] = [];
+    for (const h of (data?.hits || []) as any[]) {
+      const imgUrl = h?.largeImageURL || h?.webformatURL;
+      if (!isValidHttpsImage(imgUrl)) continue;
+      out.push({
+        url: imgUrl,
+        title: String(h?.tags || ""),
+        tags: String(h?.tags || "").split(",").map((t) => t.trim()).filter(Boolean),
+        description: String(h?.tags || ""),
+      });
+    }
+    return out;
+  };
+
+  const searchUnsplash = async (q: string): Promise<ImageCandidateMeta[]> => {
+    const apiKey = (env.UNSPLASH_ACCESS_KEY || env.UNSPLASH_API_KEY || "").trim();
+    if (!apiKey) return [];
+    const url = `https://api.unsplash.com/search/photos?query=${encodeURIComponent(q)}&per_page=15&orientation=landscape`;
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      url,
+      {
+        headers: {
+          Authorization: `Client-ID ${apiKey}`,
+          "User-Agent": COMPLIANT_USER_AGENT,
+        },
+      },
+      timeoutMs,
+    );
+    const data = await readJsonOrThrow(res, "unsplash");
+    const out: ImageCandidateMeta[] = [];
+    for (const r of (data?.results || []) as any[]) {
+      const imgUrl = r?.urls?.regular || r?.urls?.full || r?.urls?.raw;
+      if (!isValidHttpsImage(imgUrl)) continue;
+      out.push({
+        url: imgUrl,
+        title: String(r?.alt_description || r?.description || ""),
+        description: String(r?.description || r?.alt_description || ""),
+      });
+    }
+    return out;
+  };
+
+  const searchOpenverse = async (q: string): Promise<ImageCandidateMeta[]> => {
+    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&page_size=15&category=photograph&mature=false`;
+    const res = await fetchWithTimeout(
+      openverseFetch,
+      url,
+      { headers: { "User-Agent": COMPLIANT_USER_AGENT } },
+      timeoutMs,
+    );
+    const data = await readJsonOrThrow(res, "openverse");
+    const out: ImageCandidateMeta[] = [];
+    for (const r of (data?.results || []) as any[]) {
+      if (!isValidHttpsImage(r?.url)) continue;
+      const tags = Array.isArray(r?.tags)
+        ? r.tags.map((t: any) => (typeof t === "string" ? t : String(t?.name || ""))).filter(Boolean)
+        : [];
+      out.push({
+        url: r.url,
+        title: String(r?.title || ""),
+        tags,
+        description: stripHtml(r?.description || r?.alt_text || ""),
+      });
+    }
+    return out;
+  };
+
+  const searchWikimedia = async (q: string): Promise<ImageCandidateMeta[]> => {
+    const safeQ = `${q} -bikini -swimwear -lingerie -nsfw -nude`;
+    const url = `https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(safeQ)}&gsrlimit=15&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1280`;
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      url,
+      { headers: { "User-Agent": COMPLIANT_USER_AGENT } },
+      timeoutMs,
+    );
+    const data = await readJsonOrThrow(res, "wikimedia");
+    const pages = data?.query?.pages || {};
+    const out: ImageCandidateMeta[] = [];
+    for (const p of Object.values(pages) as any[]) {
+      const imgUrl = p?.imageinfo?.[0]?.thumburl || p?.imageinfo?.[0]?.url;
+      if (!isValidHttpsImage(imgUrl)) continue;
+      const meta = p?.imageinfo?.[0]?.extmetadata || {};
+      out.push({
+        url: imgUrl,
+        title: String(p?.title || ""),
+        description: stripHtml(meta?.ImageDescription?.value || meta?.ObjectName?.value || ""),
+      });
+    }
+    return out;
+  };
+
+  const searchCurated = async (q: string): Promise<ImageCandidateMeta[]> => {
+    const manifestUrl = (
+      env.FLOOR03_CURATED_IMAGE_LIBRARY_URL ||
+      env.CURATED_IMAGE_LIBRARY_URL ||
+      ""
+    ).trim();
+    if (!manifestUrl) return [];
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      manifestUrl,
+      { headers: { "User-Agent": COMPLIANT_USER_AGENT } },
+      timeoutMs,
+    );
+    const data = await readJsonOrThrow(res, "curated");
+    const rawItems: any[] = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.items)
+        ? data.items
+        : [];
+    const queryTokens = cleanImageSearchKeywords(q).split(/\s+/).filter(Boolean);
+    const out: ImageCandidateMeta[] = [];
+    for (const item of rawItems) {
+      const imgUrl = typeof item === "string" ? item : item?.url;
+      if (!isValidHttpsImage(imgUrl)) continue;
+      const title = typeof item === "string" ? "" : String(item?.title || "");
+      const tags = typeof item === "string" ? [] : Array.isArray(item?.tags) ? item.tags : [];
+      const haystack = `${title} ${tags.join(" ")} ${String(item?.topic || "")}`.toLowerCase();
+      if (
+        queryTokens.length > 0 &&
+        !queryTokens.some((tok) => haystack.includes(tok))
+      ) {
+        continue;
+      }
+      out.push({ url: imgUrl, title, tags, description: title });
+    }
+    return out;
+  };
+
+  const providers: Array<{ id: string; search: (q: string) => Promise<ImageCandidateMeta[]> }> = [];
+  if ((env.PEXELS_API_KEY || "").trim()) providers.push({ id: "pexels", search: searchPexels });
+  if ((env.PIXABAY_API_KEY || "").trim()) providers.push({ id: "pixabay", search: searchPixabay });
+  if ((env.UNSPLASH_ACCESS_KEY || env.UNSPLASH_API_KEY || "").trim()) {
+    providers.push({ id: "unsplash", search: searchUnsplash });
+  }
+  providers.push(
+    { id: "openverse", search: searchOpenverse },
+    { id: "wikimedia", search: searchWikimedia },
+  );
+  if ((env.FLOOR03_CURATED_IMAGE_LIBRARY_URL || env.CURATED_IMAGE_LIBRARY_URL || "").trim()) {
+    providers.push({ id: "curated", search: searchCurated });
+  }
+  return providers;
+}
+
+export async function resolveFloor03PhotographicImage(
+  opts: Floor03ImageResolutionOptions,
+): Promise<Floor03ImageResolution> {
+  const fetchImpl: Floor03FetchLike = opts.fetchImpl || ((input, init) => fetch(input, init));
+  const openverseFetch: Floor03FetchLike =
+    opts.openverseFetch || opts.fetchImpl || ((input, init) => fetch(input, init));
+  const timeoutMs = opts.timeoutMs ?? 2500;
+  const logger = opts.logger || ((msg: string) => console.warn(msg));
+  const attempts: Floor03ProviderAttempt[] = [];
+  const rejections: string[] = [];
+  const providers = buildProviders(opts, fetchImpl, openverseFetch);
+
+  const logRejection = (msg: string) => {
+    rejections.push(msg);
+    logger(`[Overseer Floor03][Reject] ${msg}`);
+  };
+
+  for (const query of opts.queryCandidates) {
+    for (const provider of providers) {
+      let candidates: ImageCandidateMeta[];
+      try {
+        candidates = await provider.search(query);
+        attempts.push({
+          provider: provider.id,
+          query,
+          status: 200,
+          candidateCount: candidates.length,
+        });
+        logger(
+          `[Overseer Floor03][${provider.id}] query="${query}" status=200 candidates=${candidates.length}`,
+        );
+      } catch (err: any) {
+        const status = typeof err?.status === "number" ? err.status : undefined;
+        const message = String(err?.message || err || "unknown_error");
+        attempts.push({
+          provider: provider.id,
+          query,
+          status,
+          candidateCount: 0,
+          error: message,
+        });
+        logger(
+          `[Overseer Floor03][${provider.id}] query="${query}" status=${status ?? "ERROR"} error="${message}"`,
+        );
+        continue;
+      }
+
+      const safeCandidates = candidates.filter((candidate) => {
+        const safety = assertSafeVisualCandidate(candidate);
+        if (!safety.safe) {
+          logRejection(`${provider.id}:${candidate.url}:${safety.reason || "UNSAFE_METADATA"}`);
+          return false;
+        }
+        return true;
+      });
+      if (safeCandidates.length === 0) continue;
+
+      const rankedUrls: string[] = [];
+      const localUsed = new Set<string>([
+        ...opts.usedUrls,
+        ...opts.rejectedUrls,
+      ]);
+      for (let i = 0; i < Math.min(8, safeCandidates.length); i++) {
+        const match = selectRelevantImageCandidate(
+          safeCandidates,
+          opts.sceneRelevanceText,
+          localUsed,
+        );
+        if (!match) break;
+        rankedUrls.push(match);
+        localUsed.add(match);
+      }
+      if (rankedUrls.length === 0) {
+        logRejection(`${provider.id}: query="${query}" had ${safeCandidates.length} safe candidates but none relevant`);
+        continue;
+      }
+
+      const probeResults = await Promise.all(
+        rankedUrls.map(async (url) => ({
+          url,
+          probe: await probeImageReachability(url, { fetchImpl, timeoutMs }),
+        })),
+      );
+      const reachableUrls: string[] = [];
+      for (const { url, probe } of probeResults) {
+        if (probe.ok) {
+          reachableUrls.push(url);
+          logger(
+            `[Overseer Floor03][Reachability] url="${url}" status=${probe.status ?? "OK"} mime=${probe.mime || "unknown"} result=OK`,
+          );
+        } else {
+          opts.rejectedUrls.add(url);
+          logRejection(
+            `${provider.id}:${url}:REACHABILITY:${probe.reason || "unreachable"}${probe.status ? ` (HTTP ${probe.status})` : ""}`,
+          );
+        }
+      }
+      if (reachableUrls.length === 0) continue;
+
+      for (const url of reachableUrls) {
+        const verdict = await opts.verifySafety(url, { topic: opts.sceneRelevanceText });
+        if (verdict.safe) {
+          return {
+            url,
+            provider: provider.id,
+            query,
+            verdict: {
+              safe: verdict.safe,
+              category: verdict.category,
+              reason: verdict.reason,
+            },
+            attempts,
+            rejections,
+          };
+        }
+        opts.rejectedUrls.add(url);
+        logRejection(
+          `${provider.id}:${url}:SAFETY:${verdict.category}:${verdict.reason || "rejected"}`,
+        );
+      }
+    }
+  }
+
+  return { attempts, rejections };
+}

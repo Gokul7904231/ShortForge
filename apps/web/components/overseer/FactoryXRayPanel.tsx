@@ -262,7 +262,7 @@ export const FactoryXRayPanel: React.FC<FactoryXRayPanelProps> = ({
             <div className="text-[#A8B2C1] truncate">
               workers:{" "}
               <strong className="text-white">
-                {telemetry.activeWorkers.length > 0 ? telemetry.activeWorkers.join(", ") : "none"}
+                {(Array.isArray(telemetry.activeWorkers) ? telemetry.activeWorkers : []).join(", ") || "none"}
               </strong>
             </div>
           </div>

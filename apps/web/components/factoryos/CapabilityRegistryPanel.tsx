@@ -173,8 +173,8 @@ export const CapabilityRegistryPanel: React.FC<CapabilityRegistryPanelProps> = (
             <p className="text-xs text-white/70 font-sans">{cap.name}</p>
 
             <div className="flex items-center justify-between text-[10px] font-mono text-white/50 pt-1.5 border-t border-white/[0.04]">
-              <span>Floors: {cap.allowedFloors.join(", ")}</span>
-              <span className="text-amber-300">Roles: {cap.allowedRoles.join(", ")}</span>
+              <span>Floors: {(Array.isArray(cap.allowedFloors) ? cap.allowedFloors : []).join(", ")}</span>
+              <span className="text-amber-300">Roles: {(Array.isArray(cap.allowedRoles) ? cap.allowedRoles : []).join(", ")}</span>
             </div>
           </div>
         ))}
