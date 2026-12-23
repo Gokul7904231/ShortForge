@@ -36,6 +36,7 @@ export interface VideoJob {
   updatedAt?: string;
   remoteState?: string;
   artifactSha256?: string;
+  telemetry?: any;
 }
 
 const inMemoryJobs = new Map<string, VideoJob>();

@@ -1,0 +1,15 @@
+[Unit]
+Description=ShortForge Go Render Worker (InstaBox fleet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/shortforge/worker.env
+# Expects WORKER_ID (instabox-box2..box8, box10..box13), RENDER_WORKER_SECRET, SF_CONTROL_PLANE_URL
+ExecStart=/data/shortforge-go/shortforge-worker-linux-amd64 -mode fleet
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

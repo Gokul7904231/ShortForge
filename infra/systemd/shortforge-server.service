@@ -1,0 +1,15 @@
+[Unit]
+Description=ShortForge Go Control Plane & Render API (box1 loopback)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/shortforge/control-plane.env
+# Expects SF_CONTROL_PLANE_TOKEN (fallback RENDER_WORKER_SECRET) and SHORTFORGE_VERIFY_BIN
+ExecStart=/data/shortforge-go/shortforge-server-linux-amd64 -addr 127.0.0.1:8090 -state-dir /var/lib/shortforge-server -verify-bin /data/shortforge-go/shortforge-verify-linux-amd64
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

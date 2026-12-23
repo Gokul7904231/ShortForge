@@ -52,6 +52,23 @@ func main() {
 	fmt.Printf("shortforge-worker ready mode=%s worker=%s os=%s/%s cpus=%d hw=%s\n",
 		*mode, *workerID, caps.OS, caps.Arch, caps.CPUCores, caps.HWAccel)
 
+	endpoint := heartbeatEndpoint(os.Getenv("SF_CONTROL_PLANE_URL"))
+	token := controlPlaneToken()
+	sendHeartbeat := func() {
+		if endpoint == "" || *workerID == "" {
+			return
+		}
+		jobID, _, draining := lm.Snapshot()
+		if err := postHeartbeat(ctx, endpoint, token, heartbeatPayload{
+			WorkerID:    *workerID,
+			ActiveJobID: jobID,
+			Draining:    draining,
+		}); err != nil {
+			log.Printf("shortforge-worker heartbeat failed: %v", err)
+		}
+	}
+	sendHeartbeat()
+
 	ticker := time.NewTicker(lease.DefaultHeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -62,6 +79,7 @@ func main() {
 			return
 		case <-ticker.C:
 			_, _, _ = lm.Snapshot()
+			sendHeartbeat()
 		}
 	}
 }

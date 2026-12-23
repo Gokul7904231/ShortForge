@@ -2527,28 +2527,107 @@ export class OverseerControlPlane {
           };
         }
 
-        const renderRes = await renderFabric.executeRender(renderIntent, {
-          localRenderIntent: resolvedLocalIntent,
-          treasury: treasuryEnabled
-            ? {
-                service: this.treasuryService!,
-                accountId: process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos",
-                overseerCommandId: String(scope.overseerCommandId || sharedScope.overseerCommandId || ""),
-                budgetEnvelope: {
-                  maxCostUsd: maxRenderReservationUsd,
-                  maxDurationMs: Math.max(60_000, Math.ceil(renderIntent.durationSeconds * 5000)),
-                  maxCapacityUnits: Math.max(
-                    1,
-                    Math.ceil(Math.max(60_000, renderIntent.durationSeconds * 5000) / 1000),
-                  ),
-                  maxRetries: 0,
-                },
-                scopeDigest: renderScopeDigest,
-                priority: "HIGH",
-                attemptKey: String(node.attemptCount),
+        const controlPlaneUrl = (process.env.SF_CONTROL_PLANE_URL || "").trim();
+        let renderRes: Awaited<ReturnType<RenderFabric["executeRender"]>>;
+        if (controlPlaneUrl) {
+          const {
+            buildControlPlaneManifest,
+            executeControlPlaneRender,
+            controlPlaneJobToRenderResult,
+          } = await import("../fabric/ControlPlaneRenderBridge");
+          const manifest = buildControlPlaneManifest({
+            jobId: targetJobId,
+            missionId: missionId || undefined,
+            renderIntent,
+            localRenderIntent: resolvedLocalIntent,
+            scenes: scope.scenes || sharedScope.scenes || [],
+            timingLedger:
+              scope.timingLedger ||
+              sharedScope.timingLedger ||
+              resolvedLocalIntent?.metadata?.timingLedger,
+            audioPath: scope.voiceUrl,
+            audioSha256: sharedScope.voiceArtifact?.sha256 || scope.voiceArtifact?.sha256,
+            durationSeconds: renderIntent.durationSeconds,
+          });
+          let lastPersistAt = 0;
+          const cpJob = await executeControlPlaneRender(manifest, {
+            onUpdate: async (job) => {
+              const now = Date.now();
+              const terminal = job.status === "completed" || job.status === "failed";
+              if (!terminal && now - lastPersistAt < 1000) return;
+              lastPersistAt = now;
+              try {
+                const { saveJobManifest } = await import("../../../lib/jobs-history");
+                const telemetry = job.telemetry
+                  ? {
+                      floors: job.telemetry.floors,
+                      merkle_cache_hits: job.telemetry.merkle_cache_hits,
+                      dirty_shards: job.telemetry.dirty_shards,
+                      active_workers: job.telemetry.active_workers,
+                      av_drift_ms: job.telemetry.av_drift_ms,
+                      sha256: job.telemetry.sha256,
+                      f07_verdict: job.telemetry.f07_verdict,
+                    }
+                  : undefined;
+                const patch: Record<string, any> = {
+                  status: job.status === "failed" ? "failed" : "processing",
+                  progress: job.progress,
+                  ...(telemetry ? { telemetry } : {}),
+                };
+                if (job.status === "failed") {
+                  patch.error = job.error || "Control plane render failed";
+                }
+                if (job.status === "completed" && job.outputPath) {
+                  patch.videoUrl = `/api/media/video/${targetJobId}`;
+                  patch.downloadUrl = `/api/media/video/${targetJobId}`;
+                  patch.localVideoPath = job.outputPath;
+                  patch.artifactSha256 = job.telemetry?.sha256;
+                  patch.duration = job.durationSeconds;
+                  patch.videoSizeMb = Number(((job.byteLength || 0) / (1024 * 1024)).toFixed(2));
+                  patch.renderDurationSeconds = job.durationSeconds;
+                }
+                await saveJobManifest(targetJobId, patch as any);
+              } catch (e: any) {
+                console.warn(`[Overseer Floor06] Control plane manifest note: ${e?.message}`);
               }
-            : undefined,
-        });
+            },
+          });
+          if (cpJob.status !== "completed") {
+            throw new Error(
+              `[Overseer Floor06] Control plane render failed: ${cpJob.error || cpJob.status}`,
+            );
+          }
+          renderRes = controlPlaneJobToRenderResult({
+            job: cpJob,
+            renderIntent,
+            localRenderIntent: resolvedLocalIntent,
+            executionId,
+            startedAtMs: Date.parse(startedAt) || Date.now(),
+          });
+        } else {
+          renderRes = await renderFabric.executeRender(renderIntent, {
+            localRenderIntent: resolvedLocalIntent,
+            treasury: treasuryEnabled
+              ? {
+                  service: this.treasuryService!,
+                  accountId: process.env.FACTORYOS_TREASURY_ACCOUNT_ID || "factoryos",
+                  overseerCommandId: String(scope.overseerCommandId || sharedScope.overseerCommandId || ""),
+                  budgetEnvelope: {
+                    maxCostUsd: maxRenderReservationUsd,
+                    maxDurationMs: Math.max(60_000, Math.ceil(renderIntent.durationSeconds * 5000)),
+                    maxCapacityUnits: Math.max(
+                      1,
+                      Math.ceil(Math.max(60_000, renderIntent.durationSeconds * 5000) / 1000),
+                    ),
+                    maxRetries: 0,
+                  },
+                  scopeDigest: renderScopeDigest,
+                  priority: "HIGH",
+                  attemptKey: String(node.attemptCount),
+                }
+              : undefined,
+          });
+        }
 
         if (!renderRes.artifact || !renderRes.receipt) {
           throw new Error(

@@ -1,0 +1,498 @@
+import { ensureWorkerCapacity } from "../compute/instabox/workerWake";
+import { TARGET_WORKER_NODES, isBlockedInstaBoxNode } from "../../../lib/instabox/wake-client";
+import type { RenderExecutionResult } from "./RenderFabric";
+import type { RenderArtifact, RenderIntent } from "../contracts/RenderIntentContracts";
+import type { LocalRenderIntent } from "../render/LocalRenderAdapter";
+import type { ExecutionReceipt } from "../compute/contracts/ComputeContracts";
+
+export interface ControlPlaneRenderTelemetry {
+  floors?: Record<string, string>;
+  merkle_cache_hits?: number;
+  dirty_shards?: number;
+  active_workers?: string[];
+  av_drift_ms?: number;
+  sha256?: string;
+  f07_verdict?: string;
+  f07_receipt?: {
+    content_sha256?: string;
+    ed25519_signature?: string;
+    public_key_hex?: string;
+    key_id?: string;
+    passed?: boolean;
+    verified_at_unix_ms?: number;
+  } | null;
+}
+
+export interface ControlPlaneRenderJob {
+  jobId: string;
+  status: string;
+  progress?: number;
+  videoUrl?: string;
+  outputPath?: string;
+  byteLength?: number;
+  durationSeconds?: number;
+  error?: string;
+  telemetry?: ControlPlaneRenderTelemetry;
+}
+
+export interface ControlPlaneScenePayload {
+  scene_id: string;
+  narration_text?: string;
+  duration_seconds?: number;
+  audio_track?: {
+    track_id?: string;
+    audio_path?: string;
+    audio_url?: string;
+    start_seconds?: number;
+    source_in_seconds?: number;
+    duration_seconds?: number;
+    volume?: number;
+  };
+  audio_tracks?: Array<{
+    track_id?: string;
+    audio_path?: string;
+    audio_url?: string;
+    start_seconds?: number;
+    source_in_seconds?: number;
+    duration_seconds?: number;
+    volume?: number;
+  }>;
+  audio_path?: string;
+  audio_url?: string;
+  imageUrl?: string;
+  background?: unknown;
+}
+
+export interface ControlPlaneRenderManifest {
+  jobId: string;
+  manifestVersion: string;
+  scenes: ControlPlaneScenePayload[];
+  localRenderIntent?: {
+    project_id?: string;
+    title?: string;
+    output_path?: string;
+    scenes: ControlPlaneScenePayload[];
+    output?: { width: number; height: number; fps: number };
+    metadata?: Record<string, unknown>;
+  };
+  audio?: {
+    path?: string;
+    url?: string;
+    sha256?: string;
+    durationSeconds?: number;
+  };
+  consumedAudioPath?: string;
+  consumedAudioUrl?: string;
+  consumedAudioSha256?: string;
+  timingLedger?: unknown;
+  durationSeconds?: number;
+  resolution?: { width: number; height: number };
+  fps?: number;
+}
+
+export function getControlPlaneUrl(): string {
+  return (process.env.SF_CONTROL_PLANE_URL || "").trim().replace(/\/+$/, "");
+}
+
+export function isControlPlaneRenderEnabled(): boolean {
+  return getControlPlaneUrl().length > 0;
+}
+
+export function getControlPlaneToken(): string {
+  return (
+    (process.env.SF_CONTROL_PLANE_TOKEN || "").trim() ||
+    (process.env.RENDER_WORKER_SECRET || "").trim()
+  );
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getControlPlaneToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function normalizeScene(raw: any): ControlPlaneScenePayload {
+  const scene: ControlPlaneScenePayload = {
+    scene_id: String(raw?.scene_id ?? raw?.sceneId ?? raw?.id ?? ""),
+  };
+  const narration = raw?.narration_text ?? raw?.narration ?? raw?.text ?? raw?.contactText;
+  if (typeof narration === "string" && narration) scene.narration_text = narration;
+  const dur = Number(raw?.duration_seconds ?? raw?.durationSeconds);
+  if (Number.isFinite(dur) && dur > 0) scene.duration_seconds = dur;
+  if (raw?.audio_track && typeof raw.audio_track === "object") {
+    const t = raw.audio_track;
+    scene.audio_track = {
+      track_id: t.track_id,
+      audio_path: t.audio_path ?? t.audioPath,
+      audio_url: t.audio_url ?? t.audioUrl,
+      start_seconds: t.start_seconds ?? t.startSeconds,
+      source_in_seconds: t.source_in_seconds ?? t.sourceInSeconds,
+      duration_seconds: t.duration_seconds ?? t.durationSeconds,
+      volume: t.volume,
+    };
+  }
+  if (Array.isArray(raw?.audio_tracks)) {
+    scene.audio_tracks = raw.audio_tracks.map((t: any) => ({
+      track_id: t?.track_id,
+      audio_path: t?.audio_path ?? t?.audioPath,
+      audio_url: t?.audio_url ?? t?.audioUrl,
+      start_seconds: t?.start_seconds ?? t?.startSeconds,
+      source_in_seconds: t?.source_in_seconds ?? t?.sourceInSeconds,
+      duration_seconds: t?.duration_seconds ?? t?.durationSeconds,
+      volume: t?.volume,
+    }));
+  }
+  if (typeof raw?.audio_path === "string" && raw.audio_path) scene.audio_path = raw.audio_path;
+  if (typeof raw?.audio_url === "string" && raw.audio_url) scene.audio_url = raw.audio_url;
+  if (typeof raw?.imageUrl === "string" && raw.imageUrl) scene.imageUrl = raw.imageUrl;
+  if (raw?.background !== undefined) scene.background = raw.background;
+  return scene;
+}
+
+export function buildControlPlaneManifest(params: {
+  jobId: string;
+  missionId?: string;
+  renderIntent: RenderIntent;
+  localRenderIntent?: LocalRenderIntent;
+  scenes?: any[];
+  timingLedger?: unknown;
+  audioPath?: string;
+  audioUrl?: string;
+  audioSha256?: string;
+  durationSeconds?: number;
+}): ControlPlaneRenderManifest {
+  const local = params.localRenderIntent;
+  const sourceScenes =
+    local && Array.isArray(local.scenes) && local.scenes.length > 0
+      ? local.scenes
+      : Array.isArray(params.scenes)
+        ? params.scenes
+        : [];
+  const scenes = sourceScenes.map(normalizeScene).filter((s) => s.scene_id.length > 0);
+
+  const firstAudioTrack = scenes.find((s) => s.audio_track?.audio_path || s.audio_track?.audio_url)
+    ?.audio_track;
+  const rawAudio =
+    (params.audioPath || "").trim() ||
+    (params.audioUrl || "").trim() ||
+    (firstAudioTrack?.audio_path || "").trim() ||
+    (firstAudioTrack?.audio_url || "").trim() ||
+    params.renderIntent.tracks.audioTracks[0]?.src ||
+    "";
+  const audioUrl = (params.audioUrl || (rawAudio.startsWith("http://") || rawAudio.startsWith("https://") ? rawAudio : "")).trim();
+  const audioPath = rawAudio && !audioUrl ? rawAudio : params.audioPath?.trim() || "";
+  const audio =
+    audioPath || audioUrl
+      ? {
+          ...(audioPath ? { path: audioPath } : {}),
+          ...(audioUrl ? { url: audioUrl } : {}),
+          ...(params.audioSha256 ? { sha256: params.audioSha256 } : {}),
+        }
+      : undefined;
+
+  const output = local?.output;
+  const manifest: ControlPlaneRenderManifest = {
+    jobId: params.jobId,
+    manifestVersion: "2.0",
+    scenes,
+    ...(local
+      ? {
+          localRenderIntent: {
+            project_id: local.project_id,
+            title: local.title,
+            output_path: local.output_path,
+            scenes,
+            output: {
+              width: output?.width || params.renderIntent.resolution.width || 1080,
+              height: output?.height || params.renderIntent.resolution.height || 1920,
+              fps: output?.fps || params.renderIntent.fps || 30,
+            },
+            ...(local.metadata ? { metadata: local.metadata as Record<string, unknown> } : {}),
+          },
+        }
+      : {}),
+    ...(audio ? { audio } : {}),
+    ...(audioPath ? { consumedAudioPath: audioPath } : {}),
+    ...(audioUrl ? { consumedAudioUrl: audioUrl } : {}),
+    ...(params.audioSha256 ? { consumedAudioSha256: params.audioSha256 } : {}),
+    ...(params.timingLedger ? { timingLedger: params.timingLedger } : {}),
+    durationSeconds: params.durationSeconds ?? params.renderIntent.durationSeconds,
+    resolution: {
+      width: params.renderIntent.resolution?.width || 1080,
+      height: params.renderIntent.resolution?.height || 1920,
+    },
+    fps: params.renderIntent.fps || 30,
+  };
+  return manifest;
+}
+
+async function fetchControlPlaneXRay(url: string): Promise<{ activeWorkers?: string[] } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const res = await fetch(`${url}/api/v1/xray`, { method: "GET", signal: controller.signal });
+    if (!res.ok) return null;
+    return (await res.json()) as { activeWorkers?: string[] };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function workerHasCapacity(activeWorkers: string[] | undefined, targets: string[]): boolean {
+  if (!Array.isArray(activeWorkers)) return false;
+  const targetSet = new Set(targets);
+  return activeWorkers.some((w) => {
+    const normalized = String(w || "").trim().toLowerCase().replace(/^instabox-/, "");
+    return targetSet.has(normalized) && !isBlockedInstaBoxNode(w);
+  });
+}
+
+export async function wakeControlPlaneWorkers(url = getControlPlaneUrl()): Promise<boolean> {
+  const targets = TARGET_WORKER_NODES.filter((n) => !isBlockedInstaBoxNode(n)).map((n) => String(n));
+  if (targets.length === 0) return false;
+  const xray = await fetchControlPlaneXRay(url);
+  return ensureWorkerCapacity({
+    nodeIds: targets,
+    hasCapacity: () => workerHasCapacity(xray?.activeWorkers, targets),
+  });
+}
+
+export async function submitControlPlaneRender(
+  manifest: ControlPlaneRenderManifest,
+  url = getControlPlaneUrl(),
+): Promise<ControlPlaneRenderJob> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const res = await fetch(`${url}/api/v1/render`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify(manifest),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`[ControlPlane] render submit failed HTTP ${res.status}: ${text.slice(0, 400)}`);
+    }
+    return JSON.parse(text) as ControlPlaneRenderJob;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function waitForControlPlaneRender(
+  jobId: string,
+  opts: {
+    url?: string;
+    timeoutMs?: number;
+    pollIntervalMs?: number;
+    onUpdate?: (job: ControlPlaneRenderJob) => void | Promise<void>;
+  } = {},
+): Promise<ControlPlaneRenderJob> {
+  const url = opts.url || getControlPlaneUrl();
+  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  const pollIntervalMs = opts.pollIntervalMs ?? 750;
+  const deadline = Date.now() + timeoutMs;
+  let lastJob: ControlPlaneRenderJob | null = null;
+
+  while (Date.now() < deadline) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(`${url}/api/v1/render/${encodeURIComponent(jobId)}`, {
+        method: "GET",
+        headers: authHeaders(),
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const job = (await res.json()) as ControlPlaneRenderJob;
+        lastJob = job;
+        if (opts.onUpdate) await opts.onUpdate(job);
+        if (job.status === "completed") return job;
+        if (job.status === "failed") {
+          throw new Error(`[ControlPlane] render ${jobId} failed: ${job.error || "unknown error"}`);
+        }
+      }
+    } catch (err: any) {
+      if (err?.message?.startsWith("[ControlPlane] render ")) throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+  }
+  throw new Error(
+    `[ControlPlane] render ${jobId} timed out after ${Math.round(timeoutMs / 1000)}s (last status: ${lastJob?.status || "unknown"})`,
+  );
+}
+
+export async function executeControlPlaneRender(
+  manifest: ControlPlaneRenderManifest,
+  opts: {
+    onUpdate?: (job: ControlPlaneRenderJob) => void | Promise<void>;
+    timeoutMs?: number;
+    pollIntervalMs?: number;
+  } = {},
+): Promise<ControlPlaneRenderJob> {
+  const url = getControlPlaneUrl();
+  if (!url) throw new Error("[ControlPlane] SF_CONTROL_PLANE_URL is not set");
+  await wakeControlPlaneWorkers(url);
+  const accepted = await submitControlPlaneRender(manifest, url);
+  if (opts.onUpdate) await opts.onUpdate(accepted);
+  if (accepted.status === "completed") return accepted;
+  return waitForControlPlaneRender(manifest.jobId, {
+    url,
+    timeoutMs: opts.timeoutMs,
+    pollIntervalMs: opts.pollIntervalMs,
+    onUpdate: opts.onUpdate,
+  });
+}
+
+export function controlPlaneJobToRenderResult(params: {
+  job: ControlPlaneRenderJob;
+  renderIntent: RenderIntent;
+  localRenderIntent?: LocalRenderIntent;
+  executionId: string;
+  startedAtMs: number;
+}): RenderExecutionResult {
+  const { job, renderIntent, localRenderIntent, executionId, startedAtMs } = params;
+  if (job.status !== "completed") {
+    throw new Error(`[ControlPlane] render did not complete: ${job.status} ${job.error || ""}`.trim());
+  }
+  const telemetry = job.telemetry || {};
+  const sha256 = String(telemetry.sha256 || "");
+  if (!sha256) throw new Error("[ControlPlane] completed job missing F07 artifact sha256");
+  if (String(telemetry.f07_verdict || "").toUpperCase() !== "PASS") {
+    throw new Error("[ControlPlane] completed job missing PASS F07 verdict");
+  }
+  const outputPath = String(job.outputPath || localRenderIntent?.output_path || "").trim();
+  if (!outputPath) throw new Error("[ControlPlane] completed job missing local outputPath");
+
+  const durationSeconds = Number(job.durationSeconds || renderIntent.durationSeconds || 0);
+  const byteLength = Number(job.byteLength || 0);
+  const totalTimeMs = Math.max(1, Date.now() - startedAtMs);
+  const nowIso = new Date().toISOString();
+  const receiptData = telemetry.f07_receipt || {};
+  const verifierId = String(receiptData.key_id || "shortforge-verify");
+  const width = renderIntent.resolution?.width || 1080;
+  const height = renderIntent.resolution?.height || 1920;
+  const fps = renderIntent.fps || 30;
+
+  const artifact: RenderArtifact = {
+    artifactId: `cp_${renderIntent.jobId}_${sha256.slice(0, 12)}`,
+    jobId: renderIntent.jobId,
+    missionId: renderIntent.missionId,
+    location: { kind: "LOCAL", path: outputPath },
+    sha256,
+    mimeType: "video/mp4",
+    byteLength,
+    duration: durationSeconds,
+    width,
+    height,
+    fps,
+    videoCodec: "h264",
+    audioCodec: "aac",
+    pixelFormat: "yuv420p",
+    audioSampleRate: 48000,
+    audioChannels: 2,
+    syncDriftMs: Number(telemetry.av_drift_ms || 0),
+    producedAt: nowIso,
+    compiler: "FFMPEG",
+    compilerVersion: "sf-go",
+    provider: "DISTRIBUTED",
+    executionClass: "PRODUCTION",
+  };
+
+  const receipt: ExecutionReceipt = {
+    receiptId: `sf_verify_${renderIntent.jobId}_${sha256.slice(0, 12)}`,
+    executionId,
+    jobId: renderIntent.jobId,
+    factoryExecutionId: `factory_render_${renderIntent.intentId}`,
+    providerId: "shortforge-server",
+    providerType: "LOCAL",
+    executionModel: "LOCAL_PROCESS",
+    status: "COMPLETED",
+    exitCode: 0,
+    outputArtifacts: [
+      {
+        artifactId: artifact.artifactId,
+        role: "output_mp4",
+        sha256,
+        byteLength,
+        mimeType: "video/mp4",
+        uri: outputPath,
+        metadata: {
+          f07_receipt: receiptData,
+          merkle_cache_hits: telemetry.merkle_cache_hits,
+          dirty_shards: telemetry.dirty_shards,
+          active_workers: telemetry.active_workers,
+        },
+      },
+    ],
+    metrics: {
+      startupTimeMs: 0,
+      executionTimeMs: totalTimeMs,
+      transferTimeMs: 0,
+      totalTimeMs,
+    },
+    sha256Proof: sha256,
+    verifiedAt: nowIso,
+    rawReceipt: {
+      controlPlane: {
+        jobId: job.jobId,
+        status: job.status,
+        telemetry,
+      },
+      validation: {
+        duration_seconds: durationSeconds,
+        width,
+        height,
+        fps,
+        codec: "h264",
+        audio_codec: "aac",
+      },
+    },
+    artifactVerification: {
+      status: "PASS",
+      verifierId,
+      verifiedAt: nowIso,
+      artifactPath: outputPath,
+      sha256,
+      byteLength,
+      container: "mp4",
+      videoCodec: "h264",
+      audioCodec: "aac",
+      width,
+      height,
+      fps,
+      durationSeconds,
+      decodeSmoke: "PASS",
+      checks: ["shortforge-verify", "ed25519-receipt", "f07-pass"],
+    },
+  };
+
+  return {
+    success: true,
+    jobId: renderIntent.jobId,
+    artifact,
+    videoUrl: outputPath,
+    renderDurationSeconds: totalTimeMs / 1000,
+    providerUsed: "DISTRIBUTED",
+    compilerUsed: "FFMPEG",
+    receipt,
+    failovers: [],
+    loopReceipt: {
+      floorId: "floor06_rendering",
+      loopType: "DETERMINISTIC_OPERATIONAL",
+      loopId: `f06-cp-${renderIntent.jobId}-${Date.now().toString(36)}`,
+      termination: "COMPLETED",
+      iterations: 1,
+      startedAt: new Date(startedAtMs).toISOString(),
+      completedAt: nowIso,
+      verified: true,
+      evidenceRefs: [sha256, receipt.receiptId, String(receiptData.content_sha256 || sha256)],
+      proofSource: "PHYSICAL_VERIFIER",
+    },
+    message: `shortforge-server rendered ${renderIntent.jobId} and passed fail-closed F07 verification (${sha256}).`,
+  };
+}

@@ -1,0 +1,173 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  buildControlPlaneManifest,
+  controlPlaneJobToRenderResult,
+  executeControlPlaneRender,
+  type ControlPlaneRenderJob,
+} from "../core/fabric/ControlPlaneRenderBridge";
+
+const renderIntent: any = {
+  intentId: "intent_test",
+  jobId: "job-cp-1",
+  missionId: "mission-1",
+  durationSeconds: 2,
+  fps: 30,
+  resolution: { width: 1080, height: 1920 },
+  tracks: { audioTracks: [], visualAssets: [], captions: [] },
+};
+
+function completedJob(overrides: Partial<ControlPlaneRenderJob> = {}): ControlPlaneRenderJob {
+  return {
+    jobId: "job-cp-1",
+    status: "completed",
+    progress: 100,
+    outputPath: "/var/lib/shortforge-server/renders/job-cp-1/out.mp4",
+    byteLength: 123456,
+    durationSeconds: 2,
+    telemetry: {
+      sha256: "a".repeat(64),
+      f07_verdict: "PASS",
+      av_drift_ms: 4,
+      merkle_cache_hits: 1,
+      dirty_shards: 1,
+      active_workers: ["instabox-box2"],
+      f07_receipt: { content_sha256: "a".repeat(64), key_id: "local" },
+    },
+    ...overrides,
+  };
+}
+
+describe("control plane render bridge", () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    vi.unstubAllGlobals();
+  });
+
+  it("builds canonical manifest from localRenderIntent scenes and audio", () => {
+    const manifest = buildControlPlaneManifest({
+      jobId: "job-cp-1",
+      renderIntent,
+      localRenderIntent: {
+        project_id: "proj_1",
+        title: "Test",
+        output_path: "/tmp/out.mp4",
+        output: { width: 1080, height: 1920, fps: 30 },
+        scenes: [
+          {
+            scene_id: "scene_01",
+            duration_seconds: 2,
+            audio_track: { audio_path: "/tmp/voice.wav" },
+          },
+        ],
+      } as any,
+      timingLedger: { totalVideoDurationMs: 2000, segments: {} },
+      audioPath: "/tmp/voice.wav",
+    });
+    expect(manifest.jobId).toBe("job-cp-1");
+    expect(manifest.scenes).toHaveLength(1);
+    expect(manifest.scenes[0].scene_id).toBe("scene_01");
+    expect(manifest.audio?.path).toBe("/tmp/voice.wav");
+    expect(manifest.consumedAudioPath).toBe("/tmp/voice.wav");
+    expect(manifest.localRenderIntent?.scenes[0].scene_id).toBe("scene_01");
+    expect(manifest.timingLedger).toBeDefined();
+    expect(manifest.durationSeconds).toBe(2);
+  });
+
+  it("fails closed when job is not completed or lacks PASS F07 verdict", () => {
+    expect(() =>
+      controlPlaneJobToRenderResult({
+        job: completedJob({ status: "failed", error: "verify failed" }),
+        renderIntent,
+        executionId: "exec-1",
+        startedAtMs: Date.now(),
+      }),
+    ).toThrow(/did not complete/);
+
+    expect(() =>
+      controlPlaneJobToRenderResult({
+        job: completedJob({ telemetry: { ...completedJob().telemetry, f07_verdict: "FAIL" } }),
+        renderIntent,
+        executionId: "exec-1",
+        startedAtMs: Date.now(),
+      }),
+    ).toThrow(/F07 verdict/);
+  });
+
+  it("maps completed verified job to RenderFabric-compatible result", () => {
+    const res = controlPlaneJobToRenderResult({
+      job: completedJob(),
+      renderIntent,
+      executionId: "exec-1",
+      startedAtMs: Date.now() - 50,
+    });
+    expect(res.success).toBe(true);
+    expect(res.artifact?.sha256).toBe("a".repeat(64));
+    expect(res.artifact?.location).toEqual({
+      kind: "LOCAL",
+      path: "/var/lib/shortforge-server/renders/job-cp-1/out.mp4",
+    });
+    expect(res.receipt.artifactVerification?.status).toBe("PASS");
+    expect(res.receipt.sha256Proof).toBe("a".repeat(64));
+    expect(res.loopReceipt.termination).toBe("COMPLETED");
+  });
+
+  it("wakes fleet, sends bearer auth, and polls progress to completion", async () => {
+    process.env.SF_CONTROL_PLANE_URL = "http://127.0.0.1:8090";
+    process.env.SF_CONTROL_PLANE_TOKEN = "test-token";
+
+    const calls: Array<{ url: string; auth: string | null }> = [];
+    let pollCount = 0;
+    const fetchMock = vi.fn(async (input: any, init?: any) => {
+      const url = String(input);
+      calls.push({ url, auth: init?.headers?.Authorization ?? null });
+      if (url.endsWith("/api/v1/xray")) {
+        return new Response(JSON.stringify({ activeWorkers: ["instabox-box2"] }), { status: 200 });
+      }
+      if (url.endsWith("/api/v1/render") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ jobId: "job-cp-1", status: "queued", progress: 0 }),
+          { status: 202 },
+        );
+      }
+      if (url.endsWith("/api/v1/render/job-cp-1")) {
+        pollCount += 1;
+        return new Response(
+          JSON.stringify(
+            pollCount === 1
+              ? { jobId: "job-cp-1", status: "rendering", progress: 40 }
+              : completedJob(),
+          ),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const updates: string[] = [];
+    const manifest = buildControlPlaneManifest({
+      jobId: "job-cp-1",
+      renderIntent,
+      localRenderIntent: {
+        project_id: "proj_1",
+        output_path: "/tmp/out.mp4",
+        scenes: [{ scene_id: "scene_01", duration_seconds: 2, audio_track: { audio_path: "/tmp/v.wav" } }],
+      } as any,
+    });
+    const job = await executeControlPlaneRender(manifest, {
+      pollIntervalMs: 5,
+      onUpdate: (j) => {
+        updates.push(j.status);
+      },
+    });
+    expect(job.status).toBe("completed");
+    expect(updates).toEqual(["queued", "rendering", "completed"]);
+    expect(calls[0].url).toBe("http://127.0.0.1:8090/api/v1/xray");
+    const post = calls.find((c) => c.url.endsWith("/api/v1/render") && c.auth === "Bearer test-token");
+    expect(post).toBeDefined();
+    const poll = calls.find((c) => c.url.endsWith("/api/v1/render/job-cp-1"));
+    expect(poll?.auth).toBe("Bearer test-token");
+  });
+});
