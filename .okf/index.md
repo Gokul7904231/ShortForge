@@ -1,3 +1,10 @@
+# ShortForge OKF Vault Index
+
+> [!abstract] Flagship Future Concepts — Horizon Lab
+> Standout post-v1 product bets live in [`.okf/concepts/INDEX.md`](./concepts/INDEX.md). The flagship concept is [`Ovi — Overseer Drop-In`](./concepts/ovi-overseer-drop-in.md): a voice-first Windows + Android companion that collapses the Overseer into an always-on-top pill while keeping every claim pinned to F07 evidence.
+
+| **Flagship Future Concepts — Horizon Lab** | [`./concepts/INDEX.md`](./concepts/INDEX.md)<br>[`./concepts/ovi-overseer-drop-in.md`](./concepts/ovi-overseer-drop-in.md) | Standout Future Concepts MOC and **Ovi — Overseer Drop-In** (`FUTURE_CONCEPT`, `ship_now: false`, post-v1 flagship). |
+
 | **Overseer Collaboration & Work Fabric** | [`./intelligence/overseer-collaboration-fabric-wave1.md`](./intelligence/overseer-collaboration-fabric-wave1.md)<br>[`./intelligence/overseer-collaboration-fabric-wave2.md`](./intelligence/overseer-collaboration-fabric-wave2.md)<br>[`./intelligence/overseer-collaboration-fabric-wave3.md`](./intelligence/overseer-collaboration-fabric-wave3.md)<br>[`./intelligence/overseer-collaboration-fabric-wave4.md`](./intelligence/overseer-collaboration-fabric-wave4.md)<br>[`./intelligence/overseer-collaboration-fabric-wave5.md`](./intelligence/overseer-collaboration-fabric-wave5.md) | Mission Rooms, durable mission work, workspace-scoped agent workforce, governed agent intercom, and fleet orchestration. |
 | **Ascalon Model** | [`./intelligence/ascalon-model.md`](./intelligence/ascalon-model.md) | Project-owned fine-tuned Llama model plan: decision + generation cognition, training pipeline, inference gateway, evaluation, promotion, and Devourer integration. |
 | **Ascalon Epistemic Runtime** | [`./intelligence/aer.md`](./intelligence/aer.md) | Target epistemic runtime for state-of-knowledge management, uncertainty decomposition, probe planning, evidence orchestration, cognitive routing, and the bounded EpistemicContext handoff into Ascalon. |
