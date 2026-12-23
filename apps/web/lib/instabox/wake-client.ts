@@ -62,6 +62,9 @@ export function isBlockedInstaBoxNode(nodeOrMachine: string): boolean {
   const normalized = String(nodeOrMachine || "").trim().toLowerCase();
   if (!normalized) return false;
   if (BLOCKED_INSTABOX_NODES.has(normalized)) return true;
+  // Lowest-layer hard block: strip the "instabox-" prefix so box9 can never
+  // slip through under an alternate spelling.
+  if (normalized.replace(/^instabox-/, "") === "box9") return true;
   const mapRaw = process.env.INSTABOX_MACHINE_MAP_JSON;
   if (mapRaw) {
     try {
@@ -359,4 +362,134 @@ export async function wakeFleetCascade(
     waking: ["box1"],
     result,
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// Wave 6: Scoped cohort waker, shift-rotation baton & 45s pre-warm cooldown
+// ---------------------------------------------------------------------------
+
+export const CONTROLLER_NODE_ID = "box1";
+export const SHORT_SCENE_SHARDS = 6;
+export const MAX_COHORT_WORKERS = 6;
+export const PREWARM_COOLDOWN_MS = 45_000;
+export const SHIFT_ROTATION_THRESHOLD_MS = (7 * 60 + 15) * 60 * 1000; // 7h 15m
+
+export type FleetNodeStatus = "AWAKE" | "ASLEEP" | "DRAINING" | "SUSPECT";
+
+export interface FleetNodeRecord {
+  nodeId: string;
+  status: FleetNodeStatus;
+  awakeSince?: string;
+  lastAsleepAt?: string;
+  lastHeartbeatAt?: string;
+}
+
+/**
+ * Scoped cohort size: min(ceil(shards / 3), 6).
+ * A single Short renders SHORT_SCENE_SHARDS (6) scene shards -> 2 workers.
+ */
+export function cohortSize(shards: number): number {
+  const n = Number.isFinite(shards) ? Math.max(0, Math.ceil(shards)) : 0;
+  if (n <= 0) return 0;
+  return Math.min(Math.ceil(n / 3), MAX_COHORT_WORKERS);
+}
+
+function restDurationMs(node: FleetNodeRecord, now: number): number {
+  const t = node.lastAsleepAt ? Date.parse(node.lastAsleepAt) : NaN;
+  if (!Number.isFinite(t)) return Number.MAX_SAFE_INTEGER; // never observed awake -> fully rested
+  return Math.max(0, now - t);
+}
+
+function isWakeableWorker(node: FleetNodeRecord): boolean {
+  if (isBlockedInstaBoxNode(node.nodeId)) return false;
+  if (node.nodeId === CONTROLLER_NODE_ID) return false;
+  if (node.nodeId.replace(/^instabox-/, "") === CONTROLLER_NODE_ID) return false;
+  return true;
+}
+
+/** Sleeping workers scored by freshness (longest asleep first). */
+export function scoreSleepingNodes(
+  nodes: readonly FleetNodeRecord[],
+  now: number = Date.now(),
+): FleetNodeRecord[] {
+  return nodes
+    .filter((n) => isWakeableWorker(n) && n.status === "ASLEEP")
+    .slice()
+    .sort((a, b) => {
+      const diff = restDurationMs(b, now) - restDurationMs(a, now);
+      if (diff !== 0) return diff;
+      return a.nodeId.localeCompare(b.nodeId);
+    });
+}
+
+/** Wake only the cohortSize(shards) freshest (longest asleep) sleeping workers. */
+export function selectCohort(
+  nodes: readonly FleetNodeRecord[],
+  shards: number,
+  now: number = Date.now(),
+): string[] {
+  const size = cohortSize(shards);
+  if (size <= 0) return [];
+  return scoreSleepingNodes(nodes, now)
+    .slice(0, size)
+    .map((n) => n.nodeId);
+}
+
+export interface ShiftRotationDecision {
+  rotationDue: boolean;
+  drain: string[];
+  wake: string[];
+  agingNode?: string;
+  replacementNode?: string;
+}
+
+/**
+ * Shift-rotation baton: at 7h 15m continuous uptime (awakeSince), proactively
+ * wake the freshest rested replacement and mark the aging node DRAINING so it
+ * sleeps cleanly before InstaBox's 8-hour cooldown cliff.
+ */
+export function evaluateShiftRotation(
+  nodes: readonly FleetNodeRecord[],
+  now: number = Date.now(),
+): ShiftRotationDecision {
+  const aging = nodes
+    .filter((n) => {
+      if (!isWakeableWorker(n) || n.status !== "AWAKE") return false;
+      const since = n.awakeSince ? Date.parse(n.awakeSince) : NaN;
+      return Number.isFinite(since) && now - since >= SHIFT_ROTATION_THRESHOLD_MS;
+    })
+    .sort((a, b) => Date.parse(a.awakeSince as string) - Date.parse(b.awakeSince as string));
+
+  if (aging.length === 0) {
+    return { rotationDue: false, drain: [], wake: [] };
+  }
+
+  const agingNode = aging[0].nodeId;
+  const replacement = scoreSleepingNodes(nodes, now).find((n) => n.nodeId !== agingNode);
+
+  return {
+    rotationDue: true,
+    drain: [agingNode],
+    wake: replacement ? [replacement.nodeId] : [],
+    agingNode,
+    replacementNode: replacement?.nodeId,
+  };
+}
+
+const prewarmLastByCohort = new Map<string, number>();
+
+/** 45s per-cohort debounce cooldown. Returns true when the cohort may pre-warm now. */
+export function canPrewarm(cohortId: string, now: number = Date.now()): boolean {
+  const key = String(cohortId || "default").trim() || "default";
+  const last = prewarmLastByCohort.get(key);
+  if (last !== undefined && now - last < PREWARM_COOLDOWN_MS) {
+    return false;
+  }
+  prewarmLastByCohort.set(key, now);
+  return true;
+}
+
+export function resetPrewarmCooldowns(): void {
+  prewarmLastByCohort.clear();
 }

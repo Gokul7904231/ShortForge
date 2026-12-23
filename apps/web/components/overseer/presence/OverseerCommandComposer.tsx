@@ -21,6 +21,7 @@ interface OverseerCommandComposerProps {
   voiceState?: VoiceState;
   currentMode: OverseerMode;
   onModeChange?: (mode: OverseerMode) => void;
+  onListeningStateChange?: (isListening: boolean) => void;
   accentColor?: string;
   className?: string;
 }
@@ -43,12 +44,27 @@ export const OverseerCommandComposer: React.FC<OverseerCommandComposerProps> = m
   isLoading = false,
   currentMode,
   onModeChange,
+  onListeningStateChange,
   className = "",
 }) => {
   const [inputText, setInputText] = useState("");
   const [showModeDropdown, setShowModeDropdown] = useState(false);
   const [isVoiceListening, setIsVoiceListening] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleListeningChange = (listening: boolean) => {
+    setIsVoiceListening(listening);
+    onListeningStateChange?.(listening);
+    if (listening) {
+      // Wave 6: mic tap triggers non-blocking speculative pre-warm so the
+      // 30-45s cold boot hides behind dictation + script approval.
+      fetch("/api/instabox/prewarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cohortId: "overseer-voice", shards: 6 }),
+      }).catch(() => {});
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,7 +181,7 @@ export const OverseerCommandComposer: React.FC<OverseerCommandComposerProps> = m
       {/* 3. Real Voice Input Microphone Button with ChatGPT Visualizer */}
       <OverseerVoice
         onDictateTranscript={handleDictateTranscript}
-        onListeningStateChange={setIsVoiceListening}
+        onListeningStateChange={handleListeningChange}
       />
 
       {/* 4. Submit Arrow Button */}

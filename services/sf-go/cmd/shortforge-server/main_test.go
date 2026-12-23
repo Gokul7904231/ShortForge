@@ -123,6 +123,7 @@ func TestRenderFailClosedWhenVerifierFails(t *testing.T) {
 	}
 	srv := newTestServer(t, "test-token", verify)
 	mux := newMux(srv)
+	startFakeWorker(t, mux, "test-token", "instabox-box2")
 
 	manifest := RenderManifest{
 		JobID: "fail-closed-job",
@@ -175,6 +176,7 @@ func TestRenderCompletesWithRealVerifyAndMerkleCache(t *testing.T) {
 		Token:     "test-token",
 	})
 	mux := newMux(srv)
+	startFakeWorker(t, mux, "test-token", "instabox-box2")
 
 	manifest := RenderManifest{
 		JobID: "e2e-job-1",

@@ -69,6 +69,24 @@ func main() {
 	}
 	sendHeartbeat()
 
+	// Wave 6: claim dirty shards from box1, render with FFmpeg, upload bytes +
+	// SHA-256 back, and self-drain after 5m idle with 0 queued shards.
+	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("SF_CONTROL_PLANE_URL")), "/")
+	if baseURL != "" {
+		go func() {
+			if err := runWorkerLoop(ctx, workerLoopConfig{
+				BaseURL:  baseURL,
+				Token:    token,
+				WorkerID: *workerID,
+				WorkDir:  os.TempDir(),
+			}); err != nil {
+				log.Printf("shortforge-worker shard loop exited: %v", err)
+			}
+			lm.BeginDrain()
+			stop()
+		}()
+	}
+
 	ticker := time.NewTicker(lease.DefaultHeartbeatInterval)
 	defer ticker.Stop()
 	for {

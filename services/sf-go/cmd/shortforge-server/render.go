@@ -300,36 +300,69 @@ func (s *server) runRender(jobID string, m *RenderManifest) {
 		return
 	}
 
-	shardPaths := make([]string, 0, len(plan))
+	// box1 is controller-only: dirty scene shards are dispatched to
+	// shortforge-worker nodes (claim + upload). box1 never runs FFmpeg shard
+	// encoding; it only performs lossless sharding.Concat + shortforge-verify.
+	shardPaths := make([]string, len(plan))
 	merkleHits := 0
 	dirtyShards := 0
+	type pendingShard struct {
+		task *shardTask
+		key  string
+		idx  int
+	}
+	var pending []pendingShard
+
 	for i := range plan {
 		p := &plan[i]
 		key := merkleKey(p)
 		if cached, ok := s.cache.GetSceneHash(key); ok {
 			if st, err := os.Stat(cached); err == nil && st.Size() > 0 {
-				shardPaths = append(shardPaths, cached)
+				shardPaths[i] = cached
 				merkleHits++
 				s.updateJob(jobID, func(j *jobState) {
 					j.MerkleHits = merkleHits
 					j.DirtyShards = dirtyShards
-					j.Progress = 10 + int(60*float64(i+1)/float64(len(plan)))
+					j.Progress = 10 + int(20*float64(i+1)/float64(len(plan)))
 				})
 				continue
 			}
 		}
 		shardPath := filepath.Join(renderDir, fmt.Sprintf("scene_%02d_%s.mp4", i, key[:12]))
-		if err := encodeVideoShard(ctx, shardPath, p.Frames); err != nil {
-			fail("render", err)
-			return
-		}
-		s.cache.SetSceneHash(key, shardPath)
-		shardPaths = append(shardPaths, shardPath)
+		task := s.enqueueShard(jobID, i, p.Frames, shardPath)
+		pending = append(pending, pendingShard{task: task, key: key, idx: i})
 		dirtyShards++
 		s.updateJob(jobID, func(j *jobState) {
 			j.MerkleHits = merkleHits
 			j.DirtyShards = dirtyShards
-			j.Progress = 10 + int(60*float64(i+1)/float64(len(plan)))
+			j.Progress = 10 + int(20*float64(i+1)/float64(len(plan)))
+		})
+	}
+
+	waitTimeout := s.shardWaitTimeout
+	for _, ps := range pending {
+		select {
+		case err := <-ps.task.done:
+			if err != nil {
+				fail("render", fmt.Errorf("RENDER_SHARD_FAILED: %w", err))
+				return
+			}
+		case <-time.After(waitTimeout):
+			s.failShard(ps.task.Assignment.ShardID, "SHARD_TIMEOUT")
+			fail("render", fmt.Errorf("RENDER_SHARD_TIMEOUT: shard=%s", ps.task.Assignment.ShardID))
+			return
+		case <-ctx.Done():
+			fail("render", ctx.Err())
+			return
+		}
+		if st, err := os.Stat(ps.task.outPath); err != nil || st.Size() == 0 {
+			fail("render", fmt.Errorf("RENDER_SHARD_MISSING: %s", ps.task.Assignment.ShardID))
+			return
+		}
+		s.cache.SetSceneHash(ps.key, ps.task.outPath)
+		shardPaths[ps.idx] = ps.task.outPath
+		s.updateJob(jobID, func(j *jobState) {
+			j.Progress = 30 + int(40*float64(ps.idx+1)/float64(len(plan)))
 		})
 	}
 
@@ -617,24 +650,6 @@ func sha256FileHex(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func encodeVideoShard(ctx context.Context, outPath string, frames int) error {
-	dur := float64(frames) / float64(defaultRenderFPS)
-	cmd := exec.CommandContext(ctx, "ffmpeg",
-		"-y", "-hide_banner", "-loglevel", "error",
-		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=%d:duration=%.4f", defaultRenderWidth, defaultRenderHeight, defaultRenderFPS, dur),
-		"-an",
-		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-		"-g", "30", "-keyint_min", "30", "-sc_threshold", "0",
-		"-r", strconv.Itoa(defaultRenderFPS), "-vsync", "cfr",
-		"-frames:v", strconv.Itoa(frames),
-		outPath,
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("RENDER_SHARD_ENCODE_FAILED: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
 }
 
 func muxAudio(ctx context.Context, videoPath string, plans []scenePlan, totalDuration float64, outPath string) error {

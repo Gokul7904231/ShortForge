@@ -1,0 +1,219 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/shortforge/sf-go/internal/shardenc"
+)
+
+// IdleSelfDrain is the idle window after which a worker with 0 queued shards
+// self-drains cleanly.
+const IdleSelfDrain = 5 * time.Minute
+
+const defaultShardPollInterval = 1 * time.Second
+
+// ShardAssignment mirrors shortforge-server's claim payload.
+type ShardAssignment struct {
+	ShardID         string  `json:"shardId"`
+	JobID           string  `json:"jobId"`
+	SceneIndex      int     `json:"sceneIndex"`
+	Frames          int     `json:"frames"`
+	Width           int     `json:"width"`
+	Height          int     `json:"height"`
+	FPS             int     `json:"fps"`
+	DurationSeconds float64 `json:"durationSeconds"`
+}
+
+func shardClaimEndpoint(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return ""
+	}
+	return base + "/api/v1/shards/claim"
+}
+
+func shardUploadEndpoint(baseURL, shardID string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return ""
+	}
+	return base + "/api/v1/shards/" + url.PathEscape(shardID) + "/upload"
+}
+
+// claimShard asks the controller for one dirty shard. Returns (nil, false, nil)
+// when the queue is empty.
+func claimShard(ctx context.Context, baseURL, token, workerID string) (*ShardAssignment, bool, error) {
+	raw, err := json.Marshal(map[string]string{"workerId": workerID})
+	if err != nil {
+		return nil, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, shardClaimEndpoint(baseURL), bytes.NewReader(raw))
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, false, fmt.Errorf("shard claim rejected: HTTP %d", resp.StatusCode)
+	}
+	var body struct {
+		Claimed bool             `json:"claimed"`
+		Shard   *ShardAssignment `json:"shard"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
+		return nil, false, err
+	}
+	if !body.Claimed || body.Shard == nil {
+		return nil, false, nil
+	}
+	return body.Shard, true, nil
+}
+
+// uploadShard streams rendered shard bytes + SHA-256 back to box1.
+func uploadShard(ctx context.Context, baseURL, token, workerID, shardID string, data []byte, sha string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, shardUploadEndpoint(baseURL, shardID), bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "video/mp4")
+	req.Header.Set("X-Worker-Id", workerID)
+	req.Header.Set("X-Shard-SHA256", sha)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: 120 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("shard upload rejected: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// renderShard encodes one dirty scene shard with FFmpeg on the worker node.
+func renderShard(ctx context.Context, a *ShardAssignment, dir string) (string, error) {
+	if a == nil {
+		return "", fmt.Errorf("nil shard assignment")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, a.ShardID+".mp4")
+	if err := shardenc.EncodeShard(ctx, out, a.Frames, a.Width, a.Height, a.FPS); err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// shouldSelfDrainAt reports whether an idle worker with 0 queued shards should
+// self-drain after idle.
+func shouldSelfDrainAt(lastWork, now time.Time, idle time.Duration) bool {
+	if idle <= 0 {
+		idle = IdleSelfDrain
+	}
+	return now.Sub(lastWork) >= idle
+}
+
+func shouldSelfDrain(lastWork, now time.Time) bool {
+	return shouldSelfDrainAt(lastWork, now, IdleSelfDrain)
+}
+
+type workerLoopConfig struct {
+	BaseURL      string
+	Token        string
+	WorkerID     string
+	WorkDir      string
+	PollInterval time.Duration
+	IdleTimeout  time.Duration
+	OnShard      func(a *ShardAssignment, sha string)
+}
+
+// runWorkerLoop claims dirty shards, renders them with FFmpeg, uploads the
+// bytes + SHA-256 back to box1, and self-drains after IdleTimeout with 0 work.
+func runWorkerLoop(ctx context.Context, cfg workerLoopConfig) error {
+	poll := cfg.PollInterval
+	if poll <= 0 {
+		poll = defaultShardPollInterval
+	}
+	idle := cfg.IdleTimeout
+	if idle <= 0 {
+		idle = IdleSelfDrain
+	}
+	workDir := cfg.WorkDir
+	if workDir == "" {
+		workDir = os.TempDir()
+	}
+	lastWork := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+		}
+
+		a, claimed, err := claimShard(ctx, cfg.BaseURL, cfg.Token, cfg.WorkerID)
+		if err != nil {
+			log.Printf("shortforge-worker shard claim failed: %v", err)
+		}
+		if claimed && a != nil {
+			out, err := renderShard(ctx, a, workDir)
+			if err != nil {
+				return fmt.Errorf("shard %s render failed: %w", a.ShardID, err)
+			}
+			data, err := os.ReadFile(out)
+			if err != nil {
+				return fmt.Errorf("shard %s read failed: %w", a.ShardID, err)
+			}
+			sha := sha256Hex(data)
+			if err := uploadShard(ctx, cfg.BaseURL, cfg.Token, cfg.WorkerID, a.ShardID, data, sha); err != nil {
+				return fmt.Errorf("shard %s upload failed: %w", a.ShardID, err)
+			}
+			_ = os.Remove(out)
+			lastWork = time.Now()
+			if cfg.OnShard != nil {
+				cfg.OnShard(a, sha)
+			}
+			continue
+		}
+
+		if shouldSelfDrainAt(lastWork, time.Now(), idle) {
+			log.Printf("shortforge-worker self-drain: 0 queued shards for %s", idle)
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(poll):
+		}
+	}
+}

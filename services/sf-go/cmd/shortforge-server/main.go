@@ -88,34 +88,40 @@ type workerState struct {
 }
 
 type serverConfig struct {
-	Edition   edition.Edition
-	Store     store.Store
-	Hub       *sse.Hub
-	StateDir  string
-	VerifyBin string
-	Token     string
-	VerifyFn  verifyFunc
-	Now       func() time.Time
+	Edition          edition.Edition
+	Store            store.Store
+	Hub              *sse.Hub
+	StateDir         string
+	VerifyBin        string
+	Token            string
+	VerifyFn         verifyFunc
+	Now              func() time.Time
+	ShardWaitTimeout time.Duration
 }
 
 type server struct {
-	ed          edition.Edition
-	st          store.Store
-	hub         *sse.Hub
-	cache       *cache.MemoryCache
-	stateDir    string
-	verifyBin   string
-	token       string
-	verifyFn    verifyFunc
-	now         func() time.Time
-	mu          sync.Mutex
-	jobs        map[string]*jobState
-	order       []string
-	workers     map[string]workerState
-	merkleHits  int
-	dirtyShards int
-	lastReceipt *Receipt
-	lastDriftMs float64
+	ed               edition.Edition
+	st               store.Store
+	hub              *sse.Hub
+	cache            *cache.MemoryCache
+	stateDir         string
+	verifyBin        string
+	token            string
+	verifyFn         verifyFunc
+	now              func() time.Time
+	shardWaitTimeout time.Duration
+	mu               sync.Mutex
+	jobs             map[string]*jobState
+	order            []string
+	workers          map[string]workerState
+	merkleHits       int
+	dirtyShards      int
+	lastReceipt      *Receipt
+	lastDriftMs      float64
+	shardMu          sync.Mutex
+	shardQueue       []*shardTask
+	shardByID        map[string]*shardTask
+	shardSeq         int
 }
 
 func newServer(cfg serverConfig) *server {
@@ -146,18 +152,24 @@ func newServer(cfg serverConfig) *server {
 	if verifyBin == "" {
 		verifyBin = "shortforge-verify"
 	}
+	shardWait := cfg.ShardWaitTimeout
+	if shardWait <= 0 {
+		shardWait = 120 * time.Second
+	}
 	return &server{
-		ed:        cfg.Edition,
-		st:        st,
-		hub:       hub,
-		cache:     cache.NewMemoryCache(),
-		stateDir:  cfg.StateDir,
-		verifyBin: verifyBin,
-		token:     cfg.Token,
-		verifyFn:  verifyFn,
-		now:       now,
-		jobs:      make(map[string]*jobState),
-		workers:   make(map[string]workerState),
+		ed:               cfg.Edition,
+		st:               st,
+		hub:              hub,
+		cache:            cache.NewMemoryCache(),
+		stateDir:         cfg.StateDir,
+		verifyBin:        verifyBin,
+		token:            cfg.Token,
+		verifyFn:         verifyFn,
+		now:              now,
+		shardWaitTimeout: shardWait,
+		jobs:             make(map[string]*jobState),
+		workers:          make(map[string]workerState),
+		shardByID:        make(map[string]*shardTask),
 	}
 }
 
@@ -171,6 +183,7 @@ func newMux(s *server) *http.ServeMux {
 	mux.HandleFunc("/api/v1/events/sse", s.handleEventsSSE)
 	mux.HandleFunc("/api/v1/render", s.handleRenderSubmit)
 	mux.HandleFunc("/api/v1/render/", s.handleRenderJob)
+	mux.HandleFunc("/api/v1/shards/", s.handleShards)
 	mux.HandleFunc("/api/v1/workers/heartbeat", s.handleHeartbeat)
 	return mux
 }

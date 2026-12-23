@@ -16,6 +16,7 @@ export interface FactoryXRayTelemetry {
   f07Verdict: "PENDING" | "PASS" | "FAIL";
   videoUrl: string | null;
   online: boolean;
+  wakeState: "IDLE" | "WAKING" | "WARM";
 }
 
 const FLOORS = ["F00", "F01", "F02", "F03", "F04", "F05", "F06", "F07"] as const;
@@ -84,6 +85,7 @@ export const FactoryXRayPanel: React.FC<FactoryXRayPanelProps> = ({
     f07Verdict: "PENDING",
     videoUrl: null,
     online: false,
+    wakeState: "IDLE",
   });
 
   useEffect(() => {
@@ -111,6 +113,17 @@ export const FactoryXRayPanel: React.FC<FactoryXRayPanelProps> = ({
         : [];
       const workers = rawWorkers.filter((w) => !/box9/i.test(w));
 
+      // Real worker wake state derived only from live telemetry (never fabricated).
+      const rawWakeState = String(payload.wake_state || payload.wakeState || "").toUpperCase();
+      const wakeState: "IDLE" | "WAKING" | "WARM" =
+        rawWakeState === "WAKING" || rawWakeState === "WARM"
+          ? (rawWakeState as "WAKING" | "WARM")
+          : workers.length > 0
+          ? "WARM"
+          : status === "queued" || status === "rendering" || status === "running"
+          ? "WAKING"
+          : "IDLE";
+
       setTelemetry({
         floors: jobTele.floors || deriveFloorsFromJobStatus(status),
         merkleCacheHits: typeof jobTele.merkle_cache_hits === "number" ? jobTele.merkle_cache_hits : null,
@@ -121,6 +134,7 @@ export const FactoryXRayPanel: React.FC<FactoryXRayPanelProps> = ({
         f07Verdict: isPass ? "PASS" : isFail ? "FAIL" : "PENDING",
         videoUrl: isPass && typeof job?.videoUrl === "string" && job.videoUrl ? job.videoUrl : null,
         online: true,
+        wakeState,
       });
 
       if (onStatusChange) {
@@ -205,6 +219,19 @@ export const FactoryXRayPanel: React.FC<FactoryXRayPanelProps> = ({
             style={{ fontFamily: "'JetBrains Mono', ui-monospace, monospace" }}
           >
             {telemetry.online ? "LIVE" : "OFFLINE"}
+          </span>
+          <span
+            className={`px-1.5 py-0.5 rounded text-[10px] border tabular-nums ${
+              telemetry.wakeState === "WARM"
+                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                : telemetry.wakeState === "WAKING"
+                ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                : "bg-white/[0.05] text-[#A8B2C1] border-white/10"
+            }`}
+            style={{ fontFamily: "'JetBrains Mono', ui-monospace, monospace" }}
+            title="Real InstaBox worker wake state from live telemetry"
+          >
+            {telemetry.wakeState}
           </span>
         </div>
         {expanded ? (

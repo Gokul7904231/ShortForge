@@ -242,6 +242,12 @@ export default function QuickGenerateOverlay() {
     if (isOpen) {
       loadEngines();
       fetchQuota();
+      // Wave 6: voice-masked speculative pre-warm (non-blocking, 202).
+      fetch("/api/instabox/prewarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cohortId: "quick-generate", shards: 6 }),
+      }).catch(() => {});
     }
   }, [isOpen]);
 
