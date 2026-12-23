@@ -54,8 +54,11 @@ import { buildGuessLogoRounds, BRAND_MATTE_FALLBACK_URL } from "./guess-logo-hel
 import { fetchOpenverse } from "@/lib/visual-assets/openverse-auth";
 import { verifyVisualImageSafety } from "../verification/VisualSafetyGate";
 import {
+  assertFloor03PhysicalMediaProduced,
   buildFloor03QueryCandidates,
+  materializeFloor03Image,
   resolveFloor03PhotographicImage,
+  setFloor03PhysicalMediaProduced,
 } from "./floor03-image-resolver";
 
 import type { IDecisionRepository, ITaskDAGRepository } from "../database/DatabaseContracts";
@@ -1398,6 +1401,12 @@ export class OverseerControlPlane {
 
         const resolvedScenes: any[] = [];
         const visualSafetyReceipts: Array<{ url: string; safe: boolean; category: string; reason?: string }> = [];
+        const physicalMediaFailures: string[] = [];
+        const nodePathF03 = await import("node:path");
+        const floor03AssetDir = nodePathF03.join(
+          process.env.FLOOR03_ASSET_DIR || nodePathF03.join(process.cwd(), "data", "renders", "floor03-assets"),
+          String(runId || missionId || node.taskId || "run").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "run",
+        );
         const engineHintF03 = String(
           scope.engineId || scope.contentEngine || scope.formatFamily || scope.contentType || "",
         ).toLowerCase();
@@ -1478,9 +1487,26 @@ export class OverseerControlPlane {
             });
           }
           if (!chosenUrl) {
-            throw new Error(
-              `[Overseer Floor03] No reachable safe https:// photographic image resolved for scene '${req.scene_id}' (queries=${JSON.stringify(queryCandidates)}).`,
+            const failure = `[Overseer Floor03] No reachable safe https:// photographic image resolved for scene '${req.scene_id}' (queries=${JSON.stringify(queryCandidates)}).`;
+            physicalMediaFailures.push(failure);
+            console.warn(failure);
+            continue;
+          }
+          let materialized: Awaited<ReturnType<typeof materializeFloor03Image>> | undefined;
+          try {
+            materialized = await materializeFloor03Image({
+              url: chosenUrl,
+              sceneId: String(req.scene_id || `scene_${rIdx}`),
+              outputDir: floor03AssetDir,
+              timeoutMs: 20000,
+            });
+            console.log(
+              `[Overseer Floor03][Materialized] scene=${req.scene_id} format=${materialized.format} bytes=${materialized.bytes} sha256=${materialized.sha256.slice(0, 16)}`,
             );
+          } catch (err: any) {
+            const failure = `[Overseer Floor03] Physical media materialization failed for scene '${req.scene_id}': ${err?.message || err}`;
+            physicalMediaFailures.push(failure);
+            console.warn(failure);
           }
           resolvedScenes.push({
             sceneId: req.scene_id,
@@ -1489,9 +1515,23 @@ export class OverseerControlPlane {
             imagePrompt: req.prompt_text,
             assetId: req.asset_id,
             imageUrl: chosenUrl,
+            ...(materialized
+              ? {
+                  imagePath: materialized.localPath,
+                  imageMime: materialized.mime,
+                  imageBytes: materialized.bytes,
+                  imageSha256: materialized.sha256,
+                }
+              : {}),
           });
         }
 
+        setFloor03PhysicalMediaProduced(
+          canonicalF03,
+          visualRequirements.length,
+          resolvedScenes,
+          physicalMediaFailures,
+        );
         scope.f03Handoff = canonicalF03; sharedScope.f03Handoff = canonicalF03;
         scope.f03ExecutionReport = f03.executionReport; sharedScope.f03ExecutionReport = f03.executionReport;
         scope.assetPlanIR = canonicalF03.asset_plan_ir; sharedScope.assetPlanIR = canonicalF03.asset_plan_ir;
@@ -1499,18 +1539,13 @@ export class OverseerControlPlane {
         sharedScope.scenes = scope.scenes;
         scope.visualSafetyReceipts = visualSafetyReceipts;
         sharedScope.visualSafetyReceipts = visualSafetyReceipts;
-        const assetPayload = { floor03Handoff: canonicalF03, assetPlanIR: canonicalF03.asset_plan_ir, assetManifest: canonicalF03.manifest, scenes: scope.scenes };
+        const assetPayload = { floor03Handoff: canonicalF03, assetPlanIR: canonicalF03.asset_plan_ir, assetManifest: canonicalF03.manifest, scenes: scope.scenes, physicalMedia: canonicalF03.physical_media || [] };
         scope.assetPayload = assetPayload; sharedScope.assetPayload = assetPayload;
         if (missionId && this.missionManager) await this.missionManager.updateProgress(missionId, 1);
         const endTime = performance.now();
         const completedAt = new Date().toISOString();
         const executionTimeMs = Math.max(1, Math.round(endTime - startTime));
-        const physicalMediaProduced = Boolean((canonicalF03 as any)?.physicalMediaProduced);
-        if (!physicalMediaProduced) {
-          throw new Error(
-            `F03_PLAN_ONLY_REJECTED: floor03_asset_realization returned physicalMediaProduced=false; refusing to advance F03 -> F05/F06.`
-          );
-        }
+        const physicalMediaProduced = assertFloor03PhysicalMediaProduced(canonicalF03);
         await this.eventBus.publish("TASK_COMPLETED", {
           taskId: node.taskId, taskNodeId: node.taskId, capabilityId: "FLOOR_ASSET_REALIZATION", executionId,
           floorId: "floor03_asset_realization", workerId: "worker_assets_01", missionId,

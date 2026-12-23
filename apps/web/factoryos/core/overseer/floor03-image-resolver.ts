@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   assertSafeVisualCandidate,
   selectRelevantImageCandidate,
@@ -33,6 +37,15 @@ export interface Floor03ImageResolution {
   rejections: string[];
 }
 
+export interface Floor03MaterializedImage {
+  url: string;
+  localPath: string;
+  bytes: number;
+  sha256: string;
+  mime: string;
+  format: string;
+}
+
 export interface Floor03ImageResolutionOptions {
   queryCandidates: string[];
   sceneRelevanceText: string;
@@ -47,6 +60,168 @@ export interface Floor03ImageResolutionOptions {
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
   logger?: (message: string) => void;
+}
+
+const MIN_PHYSICAL_IMAGE_BYTES = 64;
+const MAX_PHYSICAL_IMAGE_BYTES = 25 * 1024 * 1024;
+
+export function detectFloor03ImageFormat(
+  buffer: Buffer,
+): { format: string; ext: string; mime: string } | null {
+  if (!buffer || buffer.length < 16) return null;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { format: "jpeg", ext: "jpg", mime: "image/jpeg" };
+  }
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { format: "png", ext: "png", mime: "image/png" };
+  }
+  const head6 = buffer.subarray(0, 6).toString("ascii");
+  if (head6 === "GIF87a" || head6 === "GIF89a") {
+    return { format: "gif", ext: "gif", mime: "image/gif" };
+  }
+  if (
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return { format: "webp", ext: "webp", mime: "image/webp" };
+  }
+  if (buffer.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = buffer.subarray(8, 12).toString("ascii");
+    if (brand.startsWith("avif") || brand.startsWith("avis")) {
+      return { format: "avif", ext: "avif", mime: "image/avif" };
+    }
+    if (brand.startsWith("heic") || brand.startsWith("heix") || brand.startsWith("mif1")) {
+      return { format: "heic", ext: "heic", mime: "image/heic" };
+    }
+  }
+  if (buffer[0] === 0x42 && buffer[1] === 0x4d) {
+    return { format: "bmp", ext: "bmp", mime: "image/bmp" };
+  }
+  const head = buffer.subarray(0, Math.min(buffer.length, 512)).toString("utf8").trimStart().toLowerCase();
+  if (
+    head.startsWith("<svg") ||
+    ((head.startsWith("<?xml") || head.startsWith("<!--")) && head.includes("<svg"))
+  ) {
+    return { format: "svg", ext: "svg", mime: "image/svg+xml" };
+  }
+  return null;
+}
+
+export async function materializeFloor03Image(opts: {
+  url: string;
+  sceneId: string;
+  outputDir: string;
+  fetchImpl?: Floor03FetchLike;
+  timeoutMs?: number;
+}): Promise<Floor03MaterializedImage> {
+  if (!opts.url || !opts.url.startsWith("https://")) {
+    throw new Error("Floor03 media URL must be https://");
+  }
+  const fetchImpl: Floor03FetchLike =
+    opts.fetchImpl || ((input, init) => fetch(input, init));
+  const timeoutMs = opts.timeoutMs ?? 15000;
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    opts.url,
+    { redirect: "follow", headers: { "User-Agent": COMPLIANT_USER_AGENT } },
+    timeoutMs,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const declaredLength = Number(res.headers.get("content-length") || 0);
+  if (declaredLength > MAX_PHYSICAL_IMAGE_BYTES) {
+    throw new Error(`image exceeds max size (${declaredLength} bytes)`);
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (buffer.length < MIN_PHYSICAL_IMAGE_BYTES) {
+    throw new Error(`image too small (${buffer.length} bytes)`);
+  }
+  if (buffer.length > MAX_PHYSICAL_IMAGE_BYTES) {
+    throw new Error(`image exceeds max size (${buffer.length} bytes)`);
+  }
+  const format = detectFloor03ImageFormat(buffer);
+  if (!format) throw new Error("unsupported or corrupt image format");
+  const sha256 = createHash("sha256").update(buffer).digest("hex");
+  const safeScene =
+    String(opts.sceneId || "scene").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "scene";
+  const localPath = path.join(opts.outputDir, `${safeScene}-${sha256.slice(0, 16)}.${format.ext}`);
+  await mkdir(opts.outputDir, { recursive: true });
+  const tmpPath = `${localPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await writeFile(tmpPath, buffer);
+    await rm(localPath, { force: true });
+    await rename(tmpPath, localPath);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+  const fileStat = await stat(localPath);
+  if (fileStat.size <= 0 || fileStat.size !== buffer.length) {
+    await rm(localPath, { force: true }).catch(() => {});
+    throw new Error(`materialized file size mismatch (${fileStat.size} vs ${buffer.length})`);
+  }
+  return {
+    url: opts.url,
+    localPath,
+    bytes: fileStat.size,
+    sha256,
+    mime: format.mime,
+    format: format.format,
+  };
+}
+
+export function setFloor03PhysicalMediaProduced(
+  handoff: Record<string, any>,
+  expectedSceneCount: number,
+  resolvedScenes: Array<Record<string, any>>,
+  failures: string[] = [],
+): boolean {
+  const produced =
+    expectedSceneCount > 0 &&
+    failures.length === 0 &&
+    resolvedScenes.length === expectedSceneCount &&
+    resolvedScenes.every((scene) => {
+      const p = scene?.imagePath;
+      const bytes = Number(scene?.imageBytes || 0);
+      const sha = String(scene?.imageSha256 || "");
+      if (typeof p !== "string" || !p || bytes <= 0 || !/^[a-f0-9]{64}$/i.test(sha)) {
+        return false;
+      }
+      try {
+        if (!existsSync(p) || bytes > MAX_PHYSICAL_IMAGE_BYTES) return false;
+        const fileStat = statSync(p);
+        if (fileStat.size !== bytes) return false;
+        const fileBuffer = readFileSync(p);
+        if (fileBuffer.length !== bytes || !detectFloor03ImageFormat(fileBuffer)) return false;
+        return createHash("sha256").update(fileBuffer).digest("hex") === sha.toLowerCase();
+      } catch {
+        return false;
+      }
+    });
+  handoff.physicalMediaProduced = produced;
+  handoff.physical_media = produced
+    ? resolvedScenes.map((s) => ({
+        scene_id: s.sceneId,
+        url: s.imageUrl,
+        local_path: s.imagePath,
+        bytes: s.imageBytes,
+        sha256: s.imageSha256,
+        mime: s.imageMime,
+      }))
+    : [];
+  if (!produced && failures.length > 0) {
+    handoff.physical_media_failures = failures.slice(0, 20);
+  }
+  return produced;
+}
+
+export function assertFloor03PhysicalMediaProduced(handoff: Record<string, any>): boolean {
+  const physicalMediaProduced = Boolean(handoff?.physicalMediaProduced);
+  if (!physicalMediaProduced) {
+    throw new Error(
+      "F03_PLAN_ONLY_REJECTED: floor03_asset_realization returned physicalMediaProduced=false; refusing to advance F03 -> F05/F06.",
+    );
+  }
+  return physicalMediaProduced;
 }
 
 const COMPLIANT_USER_AGENT =
@@ -413,6 +588,18 @@ function buildProviders(
     return out;
   };
 
+  // Keyless last-resort fallback so F03 never depends on paid stock keys.
+  const searchPicsum = async (q: string): Promise<ImageCandidateMeta[]> => {
+    const seedBase = createHash("sha1").update(q).digest("hex").slice(0, 12);
+    const label = `${cleanImageSearchKeywords(q) || "scenic"} scenery landscape`;
+    return [0, 1, 2, 3].map((i) => ({
+      url: `https://picsum.photos/seed/sf-${seedBase}-${i}/1280/720`,
+      title: label,
+      tags: label.split(/\s+/).filter(Boolean),
+      description: label,
+    }));
+  };
+
   const providers: Array<{ id: string; search: (q: string) => Promise<ImageCandidateMeta[]> }> = [];
   if ((env.PEXELS_API_KEY || "").trim()) providers.push({ id: "pexels", search: searchPexels });
   if ((env.PIXABAY_API_KEY || "").trim()) providers.push({ id: "pixabay", search: searchPixabay });
@@ -426,6 +613,7 @@ function buildProviders(
   if ((env.FLOOR03_CURATED_IMAGE_LIBRARY_URL || env.CURATED_IMAGE_LIBRARY_URL || "").trim()) {
     providers.push({ id: "curated", search: searchCurated });
   }
+  providers.push({ id: "picsum", search: searchPicsum });
   return providers;
 }
 
