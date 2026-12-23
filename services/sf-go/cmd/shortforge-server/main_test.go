@@ -231,6 +231,44 @@ func TestRenderCompletesWithRealVerifyAndMerkleCache(t *testing.T) {
 	if len(snap.Jobs) != 2 {
 		t.Fatalf("expected 2 jobs in xray, got %d", len(snap.Jobs))
 	}
+
+	st2, err := store.OpenLocalFileStore(filepath.Join(dir, "jobs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := newServer(serverConfig{
+		Edition:   edition.OpenSourceLocal,
+		Store:     st2,
+		Hub:       sse.NewHub(),
+		StateDir:  dir,
+		VerifyBin: bin,
+		Token:     "test-token",
+	})
+	restartedMux := newMux(restarted)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/render/"+manifest.JobID, nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rr := httptest.NewRecorder()
+	restartedMux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected persisted job 200 after restart, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var rehydrated RenderJobView
+	if err := json.Unmarshal(rr.Body.Bytes(), &rehydrated); err != nil {
+		t.Fatal(err)
+	}
+	if rehydrated.Status != "completed" || rehydrated.Telemetry.SHA256 != view.Telemetry.SHA256 || rehydrated.Telemetry.F07Verdict != "PASS" {
+		t.Fatalf("expected rehydrated completed job with sha %s, got %+v", view.Telemetry.SHA256, rehydrated)
+	}
+	vidReq = httptest.NewRequest(http.MethodGet, "/api/v1/render/"+manifest.JobID+"/video", nil)
+	vidRR = httptest.NewRecorder()
+	restartedMux.ServeHTTP(vidRR, vidReq)
+	if vidRR.Code != http.StatusOK || vidRR.Body.Len() == 0 {
+		t.Fatalf("expected video bytes after restart, got status=%d bytes=%d", vidRR.Code, vidRR.Body.Len())
+	}
+	restartedSnap := fetchXRay(t, restartedMux)
+	if !restartedSnap.F07Verified || len(restartedSnap.Jobs) != 2 {
+		t.Fatalf("expected rehydrated xray job/verification state, got verified=%v jobs=%d", restartedSnap.F07Verified, len(restartedSnap.Jobs))
+	}
 }
 
 func TestWorkerHeartbeatExcludesBox9AndShowsActiveWorker(t *testing.T) {

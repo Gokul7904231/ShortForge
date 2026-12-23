@@ -156,7 +156,7 @@ func newServer(cfg serverConfig) *server {
 	if shardWait <= 0 {
 		shardWait = 120 * time.Second
 	}
-	return &server{
+	srv := &server{
 		ed:               cfg.Edition,
 		st:               st,
 		hub:              hub,
@@ -171,6 +171,65 @@ func newServer(cfg serverConfig) *server {
 		workers:          make(map[string]workerState),
 		shardByID:        make(map[string]*shardTask),
 	}
+	srv.rehydrateCompletedJobs()
+	return srv
+}
+
+// rehydrateCompletedJobs restores committed, receipt-verified jobs after a
+// restart so GET /api/v1/render/{id} and /video remain retrievable.
+func (s *server) rehydrateCompletedJobs() {
+	if s.st == nil || s.stateDir == "" {
+		return
+	}
+	records, err := s.st.ListJobs()
+	if err != nil {
+		return
+	}
+	for _, rec := range records {
+		if rec.Status != "COMPLETED" || strings.TrimSpace(rec.ArtifactSHA) == "" {
+			continue
+		}
+		outPath := filepath.Join(s.stateDir, "renders", safeJobID(rec.JobID), "out.mp4")
+		st, err := os.Stat(outPath)
+		if err != nil || st.Size() == 0 {
+			continue
+		}
+		raw, err := os.ReadFile(outPath + ".receipt.json")
+		if err != nil {
+			continue
+		}
+		var receipt Receipt
+		if err := json.Unmarshal(raw, &receipt); err != nil || !receipt.Passed || receipt.ContentSHA256 != rec.ArtifactSHA {
+			continue
+		}
+		absOut, err := filepath.Abs(outPath)
+		if err != nil {
+			absOut = outPath
+		}
+		floors := make(map[string]string, len(floorIDs))
+		for _, f := range floorIDs {
+			floors[f] = "PASS"
+		}
+		receiptCopy := receipt
+		s.jobs[rec.JobID] = &jobState{
+			JobID:         rec.JobID,
+			Status:        "completed",
+			Progress:      100,
+			OutputPath:    absOut,
+			VideoURL:      "/api/v1/render/" + rec.JobID + "/video",
+			ByteLength:    st.Size(),
+			FencingEpoch:  rec.FencingEpoch,
+			Floors:        floors,
+			SHA256:        rec.ArtifactSHA,
+			F07Verdict:    "PASS",
+			Receipt:       &receiptCopy,
+			ActiveWorkers: []string{},
+		}
+		s.order = append(s.order, rec.JobID)
+	}
+	s.mu.Lock()
+	s.recomputeAggregatesLocked()
+	s.mu.Unlock()
 }
 
 func newMux(s *server) *http.ServeMux {

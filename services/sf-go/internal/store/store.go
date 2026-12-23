@@ -5,12 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 )
 
 var (
-	ErrNotFound           = errors.New("STORE_JOB_NOT_FOUND")
-	ErrStaleFencingEpoch  = errors.New("STORE_STALE_FENCING_EPOCH")
+	ErrNotFound          = errors.New("STORE_JOB_NOT_FOUND")
+	ErrStaleFencingEpoch = errors.New("STORE_STALE_FENCING_EPOCH")
 )
 
 type JobRecord struct {
@@ -27,6 +28,7 @@ type Store interface {
 	GetJob(jobID string) (JobRecord, error)
 	AdvanceEpoch(jobID string) (uint64, error)
 	CommitResult(jobID string, expectedEpoch uint64, sha256 string) error
+	ListJobs() ([]JobRecord, error)
 }
 
 // LocalFileStore provides a CGO_ENABLED=0 durable atomic-rename store for Local OSS & restart chaos tests.
@@ -66,6 +68,17 @@ func (s *LocalFileStore) CreateJob(jobID string, epoch uint64) error {
 	defer s.mu.Unlock()
 	s.jobs[jobID] = JobRecord{JobID: jobID, Status: "QUEUED", FencingEpoch: epoch}
 	return s.persistLocked()
+}
+
+func (s *LocalFileStore) ListJobs() ([]JobRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]JobRecord, 0, len(s.jobs))
+	for _, r := range s.jobs {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].JobID < out[j].JobID })
+	return out, nil
 }
 
 func (s *LocalFileStore) GetJob(jobID string) (JobRecord, error) {
