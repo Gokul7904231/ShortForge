@@ -1,3 +1,6 @@
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
 import { ensureWorkerCapacity } from "../compute/instabox/workerWake";
 import { TARGET_WORKER_NODES, isBlockedInstaBoxNode } from "../../../lib/instabox/wake-client";
 import type { RenderExecutionResult } from "./RenderFabric";
@@ -346,6 +349,84 @@ export async function executeControlPlaneRender(
     pollIntervalMs: opts.pollIntervalMs,
     onUpdate: opts.onUpdate,
   });
+}
+
+export interface MaterializedRenderVideo {
+  localPath: string;
+  byteLength: number;
+  sha256: string;
+}
+
+/**
+ * Streams a completed Go control-plane MP4 atomically into apps/web's approved
+ * local storage boundary (data/renders/<jobId>/out.mp4) and verifies non-zero
+ * size plus exact SHA-256 digest before handing off to F07 ArtifactResolver.
+ */
+export async function materializeControlPlaneRenderVideo(params: {
+  jobId: string;
+  expectedSha256: string;
+  url?: string;
+  baseDir?: string;
+  timeoutMs?: number;
+}): Promise<MaterializedRenderVideo> {
+  const { jobId, expectedSha256 } = params;
+  const safeJobId = String(jobId || "").trim();
+  if (!safeJobId || safeJobId.includes("..") || safeJobId.includes("/") || safeJobId.includes("\\")) {
+    throw new Error(`[ControlPlane] invalid jobId for local materialization: ${jobId}`);
+  }
+  const normalizedExpected = String(expectedSha256 || "").trim().toLowerCase();
+  if (!normalizedExpected) {
+    throw new Error(`[ControlPlane] missing expected sha256 for job ${safeJobId}`);
+  }
+
+  const url = params.url || getControlPlaneUrl();
+  if (!url) throw new Error("[ControlPlane] SF_CONTROL_PLANE_URL is not set");
+
+  const rendersRoot = path.resolve(params.baseDir || path.join(process.cwd(), "data", "renders"));
+  const jobDir = path.join(rendersRoot, safeJobId);
+  const finalPath = path.join(jobDir, "out.mp4");
+  const tmpPath = path.join(jobDir, `.out.mp4.${process.pid}.${Date.now()}.tmp`);
+  fs.mkdirSync(jobDir, { recursive: true });
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 120_000);
+  try {
+    const res = await fetch(`${url}/api/v1/render/${encodeURIComponent(safeJobId)}/video`, {
+      method: "GET",
+      headers: authHeaders(),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`[ControlPlane] video fetch failed HTTP ${res.status} for job ${safeJobId}`);
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength === 0) {
+      throw new Error(`[ControlPlane] downloaded video has 0 bytes for job ${safeJobId}`);
+    }
+
+    const actualSha256 = crypto.createHash("sha256").update(buf).digest("hex");
+    if (actualSha256 !== normalizedExpected) {
+      throw new Error(
+        `[ControlPlane] downloaded video sha256 mismatch for job ${safeJobId}: expected ${normalizedExpected}, got ${actualSha256}`,
+      );
+    }
+
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, finalPath);
+    return {
+      localPath: finalPath,
+      byteLength: buf.byteLength,
+      sha256: actualSha256,
+    };
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function controlPlaneJobToRenderResult(params: {

@@ -2568,6 +2568,7 @@ export class OverseerControlPlane {
           const {
             buildControlPlaneManifest,
             executeControlPlaneRender,
+            materializeControlPlaneRenderVideo,
             controlPlaneJobToRenderResult,
           } = await import("../fabric/ControlPlaneRenderBridge");
           const manifest = buildControlPlaneManifest({
@@ -2632,8 +2633,18 @@ export class OverseerControlPlane {
               `[Overseer Floor06] Control plane render failed: ${cpJob.error || cpJob.status}`,
             );
           }
+          const materialized = await materializeControlPlaneRenderVideo({
+            jobId: targetJobId,
+            expectedSha256: String(cpJob.telemetry?.sha256 || ""),
+            url: controlPlaneUrl,
+          });
+          const approvedCpJob = {
+            ...cpJob,
+            outputPath: materialized.localPath,
+            byteLength: materialized.byteLength,
+          };
           renderRes = controlPlaneJobToRenderResult({
-            job: cpJob,
+            job: approvedCpJob,
             renderIntent,
             localRenderIntent: resolvedLocalIntent,
             executionId,

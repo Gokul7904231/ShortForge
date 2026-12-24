@@ -1,10 +1,15 @@
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildControlPlaneManifest,
   controlPlaneJobToRenderResult,
   executeControlPlaneRender,
+  materializeControlPlaneRenderVideo,
   type ControlPlaneRenderJob,
 } from "../core/fabric/ControlPlaneRenderBridge";
+import { ArtifactResolver } from "../core/rendering/ArtifactResolver";
 
 const renderIntent: any = {
   intentId: "intent_test",
@@ -169,5 +174,79 @@ describe("control plane render bridge", () => {
     expect(post).toBeDefined();
     const poll = calls.find((c) => c.url.endsWith("/api/v1/render/job-cp-1"));
     expect(poll?.auth).toBe("Bearer test-token");
+  });
+
+  it("materializes completed Go MP4 into approved storage and passes ArtifactResolver", async () => {
+    process.env.SF_CONTROL_PLANE_TOKEN = "test-token";
+    const payload = Buffer.from("fake-valid-mp4-bytes-for-sha-check");
+    const expectedSha = crypto.createHash("sha256").update(payload).digest("hex");
+    const approvedBase = path.join(process.cwd(), "data", "renders");
+    const jobId = `job-mat-${Date.now()}`;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: any) => {
+        expect(url).toBe(`http://127.0.0.1:8090/api/v1/render/${jobId}/video`);
+        expect(init?.headers?.Authorization).toBe("Bearer test-token");
+        return new Response(payload, { status: 200 });
+      }),
+    );
+
+    try {
+      const mat = await materializeControlPlaneRenderVideo({
+        jobId,
+        expectedSha256: expectedSha,
+        url: "http://127.0.0.1:8090",
+        baseDir: approvedBase,
+      });
+      expect(mat.byteLength).toBe(payload.byteLength);
+      expect(mat.sha256).toBe(expectedSha);
+
+      const resolved = await new ArtifactResolver().resolve({
+        jobId,
+        sha256: expectedSha,
+        location: { kind: "LOCAL", path: mat.localPath },
+      } as any);
+      expect(resolved.verifiedSha256).toBe(expectedSha);
+      expect(resolved.byteLength).toBe(payload.byteLength);
+    } finally {
+      fs.rmSync(path.join(approvedBase, jobId), { recursive: true, force: true });
+    }
+  });
+
+  it("rejects traversal and unapproved paths in ArtifactResolver", async () => {
+    const resolver = new ArtifactResolver();
+    await expect(
+      resolver.resolve({
+        jobId: "job-bad-1",
+        location: { kind: "LOCAL", path: "../escape.mp4" },
+      } as any),
+    ).rejects.toThrow(/traversal/i);
+
+    await expect(
+      resolver.resolve({
+        jobId: "job-bad-2",
+        location: { kind: "LOCAL", path: "/var/lib/shortforge-server/renders/job-1/out.mp4" },
+      } as any),
+    ).rejects.toThrow(/does not exist|escapes approved storage boundaries/i);
+  });
+
+  it("fails closed on sha256 mismatch", async () => {
+    const jobId = `job-fail-${Date.now()}`;
+    const approvedBase = path.join(process.cwd(), "data", "renders");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(Buffer.from("corrupt"), { status: 200 })),
+    );
+    await expect(
+      materializeControlPlaneRenderVideo({
+        jobId,
+        expectedSha256: "0".repeat(64),
+        url: "http://127.0.0.1:8090",
+        baseDir: approvedBase,
+      }),
+    ).rejects.toThrow(/sha256 mismatch/i);
+    expect(fs.existsSync(path.join(approvedBase, jobId, "out.mp4"))).toBe(false);
+    fs.rmSync(path.join(approvedBase, jobId), { recursive: true, force: true });
   });
 });
