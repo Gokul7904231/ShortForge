@@ -2616,7 +2616,6 @@ export class OverseerControlPlane {
                 if (job.status === "completed" && job.outputPath) {
                   patch.videoUrl = `/api/media/video/${targetJobId}`;
                   patch.downloadUrl = `/api/media/video/${targetJobId}`;
-                  patch.localVideoPath = job.outputPath;
                   patch.artifactSha256 = job.telemetry?.sha256;
                   patch.duration = job.durationSeconds;
                   patch.videoSizeMb = Number(((job.byteLength || 0) / (1024 * 1024)).toFixed(2));
@@ -2638,6 +2637,18 @@ export class OverseerControlPlane {
             expectedSha256: String(cpJob.telemetry?.sha256 || ""),
             url: controlPlaneUrl,
           });
+          try {
+            const { saveJobManifest } = await import("../../../lib/jobs-history");
+            await saveJobManifest(targetJobId, {
+              localVideoPath: materialized.localPath,
+              videoUrl: `/api/media/video/${targetJobId}`,
+              downloadUrl: `/api/media/video/${targetJobId}`,
+              artifactSha256: materialized.sha256,
+              videoSizeMb: Number((materialized.byteLength / (1024 * 1024)).toFixed(2)),
+            } as any);
+          } catch (e: any) {
+            console.warn(`[Overseer Floor06] Materialized manifest update note: ${e?.message}`);
+          }
           const approvedCpJob = {
             ...cpJob,
             outputPath: materialized.localPath,

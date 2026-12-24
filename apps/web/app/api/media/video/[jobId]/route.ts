@@ -13,6 +13,15 @@ async function getVideoPath(jobId: string): Promise<string | null> {
   const tempPath = path.join(TempManager.getTempDir(jobId), "final_video.mp4");
   if (fs.existsSync(tempPath)) return tempPath;
 
+  // 1b. Check materialized Go control-plane renders (approved F07 boundary)
+  const materializedPaths = [
+    path.join(/*turbopackIgnore: true*/ root, "data", "renders", jobId, "out.mp4"),
+    path.join(/*turbopackIgnore: true*/ root, "apps", "web", "data", "renders", jobId, "out.mp4"),
+  ];
+  for (const mp of materializedPaths) {
+    if (fs.existsSync(mp)) return mp;
+  }
+
   // 2. Check local engine directories
   const baseDir1 = path.join(/*turbopackIgnore: true*/ root, "generated", "local-ai", "output", jobId);
   const baseDir2 = path.join(/*turbopackIgnore: true*/ root, "local-ai", "output", jobId);
