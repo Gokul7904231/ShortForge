@@ -702,10 +702,14 @@ export default function QuickGenerateOverlay() {
           json.code || json.error || "Video generation request failed.",
           json.details || json.error
         );
-        setError(`${mapped.title}: ${mapped.why}`);
+        const displayError =
+          json.error && mapped.title === "Something needs your attention"
+            ? String(json.error)
+            : `${mapped.title}: ${mapped.why}`;
+        setError(displayError);
         setStep("REVIEW");
-        setJobStatus({ status: "failed", error: mapped.title });
-        throw new Error(mapped.title);
+        setJobStatus({ status: "failed", error: displayError });
+        throw new Error(displayError);
       }
 
       const activeJobId = json.jobId || json.id || json.videoId;
