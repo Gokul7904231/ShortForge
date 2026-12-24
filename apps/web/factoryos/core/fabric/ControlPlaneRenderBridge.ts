@@ -174,11 +174,16 @@ export function buildControlPlaneManifest(params: {
 
   const firstAudioTrack = scenes.find((s) => s.audio_track?.audio_path || s.audio_track?.audio_url)
     ?.audio_track;
+  // Never promote a single scene's short narration clip into the global master audioPath
+  // when multiple scenes exist (Go render.go seeks into globalPath by cumulative cursor).
+  const sceneFallbackAudio =
+    scenes.length <= 1
+      ? (firstAudioTrack?.audio_path || "").trim() || (firstAudioTrack?.audio_url || "").trim()
+      : "";
   const rawAudio =
     (params.audioPath || "").trim() ||
     (params.audioUrl || "").trim() ||
-    (firstAudioTrack?.audio_path || "").trim() ||
-    (firstAudioTrack?.audio_url || "").trim() ||
+    sceneFallbackAudio ||
     params.renderIntent.tracks.audioTracks[0]?.src ||
     "";
   const audioUrl = (params.audioUrl || (rawAudio.startsWith("http://") || rawAudio.startsWith("https://") ? rawAudio : "")).trim();
@@ -351,6 +356,9 @@ export async function executeControlPlaneRender(
   });
 }
 
+// shortcut: in-RAM buffer capped at 250MB (matches ArtifactResolver.MAX_DOWNLOAD_BYTES); stream to disk if renders grow past it
+const MAX_MATERIALIZE_BYTES = 250 * 1024 * 1024;
+
 export interface MaterializedRenderVideo {
   localPath: string;
   byteLength: number;
@@ -371,7 +379,7 @@ export async function materializeControlPlaneRenderVideo(params: {
 }): Promise<MaterializedRenderVideo> {
   const { jobId, expectedSha256 } = params;
   const safeJobId = String(jobId || "").trim();
-  if (!safeJobId || safeJobId.includes("..") || safeJobId.includes("/") || safeJobId.includes("\\")) {
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(safeJobId)) {
     throw new Error(`[ControlPlane] invalid jobId for local materialization: ${jobId}`);
   }
   const normalizedExpected = String(expectedSha256 || "").trim().toLowerCase();
@@ -400,7 +408,15 @@ export async function materializeControlPlaneRenderVideo(params: {
       throw new Error(`[ControlPlane] video fetch failed HTTP ${res.status} for job ${safeJobId}`);
     }
 
+    const declared = Number(res.headers.get("content-length") || 0);
+    if (declared > MAX_MATERIALIZE_BYTES) {
+      throw new Error(`[ControlPlane] video exceeds materialization cap for job ${safeJobId}`);
+    }
+
     const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > MAX_MATERIALIZE_BYTES) {
+      throw new Error(`[ControlPlane] video exceeds materialization cap for job ${safeJobId}`);
+    }
     if (buf.byteLength === 0) {
       throw new Error(`[ControlPlane] downloaded video has 0 bytes for job ${safeJobId}`);
     }
