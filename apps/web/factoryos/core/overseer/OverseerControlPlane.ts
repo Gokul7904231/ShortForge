@@ -2637,6 +2637,28 @@ export class OverseerControlPlane {
             expectedSha256: String(cpJob.telemetry?.sha256 || ""),
             url: controlPlaneUrl,
           });
+          let verifiedCasUri: string | undefined;
+          if (process.env.B2_BUCKET_NAME && process.env.B2_APPLICATION_KEY_ID && process.env.B2_APPLICATION_KEY) {
+            try {
+              const { S3CasDriver } = await import("../compute/cas/S3CasDriver");
+              const casDriver = new S3CasDriver();
+              const casKey = casDriver.keyFor(materialized.sha256, "mp4");
+              const uploadedUri = await casDriver.putFile(
+                materialized.localPath,
+                materialized.sha256,
+                "mp4",
+                "video/mp4",
+              );
+              const exists = await casDriver.headObject(casKey);
+              if (exists) {
+                verifiedCasUri = uploadedUri;
+              } else {
+                console.warn(`[Overseer Floor06] B2 HEAD check returned false for ${casKey}; not persisting CAS URI`);
+              }
+            } catch (b2Err: any) {
+              console.warn(`[Overseer Floor06] B2 CAS upload skipped/failed for ${targetJobId}: ${b2Err?.message}`);
+            }
+          }
           try {
             const { saveJobManifest } = await import("../../../lib/jobs-history");
             await saveJobManifest(targetJobId, {
@@ -2645,6 +2667,7 @@ export class OverseerControlPlane {
               downloadUrl: `/api/media/video/${targetJobId}`,
               artifactSha256: materialized.sha256,
               videoSizeMb: Number((materialized.byteLength / (1024 * 1024)).toFixed(2)),
+              ...(verifiedCasUri ? { casUri: verifiedCasUri, storageUrl: verifiedCasUri } : {}),
             } as any);
           } catch (e: any) {
             console.warn(`[Overseer Floor06] Materialized manifest update note: ${e?.message}`);

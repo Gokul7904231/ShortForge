@@ -156,33 +156,39 @@ export async function GET(
         );
         const presigned = driver.getPresignedUrl("GET", key, 300);
         if (process.env.VERCEL === "1") {
-          return NextResponse.redirect(presigned, {
-            status: 307,
-            headers: { "Cache-Control": "private, no-store" },
-          });
+          const exists = await driver.headObject(key);
+          if (!exists) {
+            console.warn(`[MediaVideo] B2 key missing on HEAD for ${jobId}: ${key}; skipping redirect`);
+          } else {
+            return NextResponse.redirect(presigned, {
+              status: 307,
+              headers: { "Cache-Control": "private, no-store" },
+            });
+          }
+        } else {
+          const rangeHeader = _req.headers.get("range");
+          const upstream = await fetch(
+            presigned,
+            rangeHeader ? { headers: { Range: rangeHeader } } : undefined,
+          );
+          if ((upstream.ok || upstream.status === 206) && upstream.body) {
+            const headers: Record<string, string> = {
+              "Content-Type": "video/mp4",
+              "Content-Disposition": "inline",
+              "Accept-Ranges": "bytes",
+              "Cache-Control": rangeHeader ? "no-cache" : "public, max-age=0, must-revalidate",
+            };
+            const len = upstream.headers.get("content-length");
+            if (len) headers["Content-Length"] = len;
+            const contentRange = upstream.headers.get("content-range");
+            if (contentRange) headers["Content-Range"] = contentRange;
+            return new NextResponse(upstream.body as any, {
+              status: upstream.status === 206 ? 206 : 200,
+              headers,
+            });
+          }
+          console.warn(`[MediaVideo] B2/S3 upstream failed for ${jobId}: status=${upstream.status}`);
         }
-        const rangeHeader = _req.headers.get("range");
-        const upstream = await fetch(
-          presigned,
-          rangeHeader ? { headers: { Range: rangeHeader } } : undefined,
-        );
-        if ((upstream.ok || upstream.status === 206) && upstream.body) {
-          const headers: Record<string, string> = {
-            "Content-Type": "video/mp4",
-            "Content-Disposition": "inline",
-            "Accept-Ranges": "bytes",
-            "Cache-Control": rangeHeader ? "no-cache" : "public, max-age=0, must-revalidate",
-          };
-          const len = upstream.headers.get("content-length");
-          if (len) headers["Content-Length"] = len;
-          const contentRange = upstream.headers.get("content-range");
-          if (contentRange) headers["Content-Range"] = contentRange;
-          return new NextResponse(upstream.body as any, {
-            status: upstream.status === 206 ? 206 : 200,
-            headers,
-          });
-        }
-        console.warn(`[MediaVideo] B2/S3 upstream failed for ${jobId}: status=${upstream.status}`);
       } else {
         console.warn(`[MediaVideo] No casUri for ${jobId}: manifestFound=${!!manifest}`);
       }
