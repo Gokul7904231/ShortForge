@@ -16,7 +16,7 @@ func EncodeTestShard(ctx context.Context, outPath string, durationSec int, freqH
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1080x1920:rate=30:duration=%d", durationSec),
 		"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=%d:sample_rate=48000:duration=%d", freqHz, durationSec),
-		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M", "-pix_fmt", "yuv420p",
 		"-g", "30", "-keyint_min", "30", "-sc_threshold", "0",
 		"-r", "30", "-vsync", "cfr",
 		"-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k",

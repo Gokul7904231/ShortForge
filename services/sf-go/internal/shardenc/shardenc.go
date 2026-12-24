@@ -37,7 +37,7 @@ func EncodeShard(ctx context.Context, outPath string, frames, width, height, fps
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=%d:duration=%.4f", width, height, fps, dur),
 		"-an",
-		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M", "-pix_fmt", "yuv420p",
 		"-g", "30", "-keyint_min", "30", "-sc_threshold", "0",
 		"-r", strconv.Itoa(fps), "-vsync", "cfr",
 		"-frames:v", strconv.Itoa(frames),
