@@ -502,11 +502,13 @@ func (s *server) buildScenePlans(ctx context.Context, jobID string, m *RenderMan
 			}
 		}
 		if !usedSceneAudio {
-			if globalPath == "" {
-				return nil, 0, fmt.Errorf("RENDER_AUDIO_SOURCE_MISSING: scene=%s", id)
+			if globalPath != "" {
+				audioPath = globalPath
+				audioOffset = cursor
+			} else {
+				audioPath = ""
+				audioOffset = 0
 			}
-			audioPath = globalPath
-			audioOffset = cursor
 		}
 		frames := int(math.Round(dur * float64(defaultRenderFPS)))
 		if frames < 1 {
@@ -692,7 +694,14 @@ func muxAudio(ctx context.Context, videoPath string, plans []scenePlan, totalDur
 	}
 	audioCache := make(map[string]float64, len(plans))
 	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", videoPath}
+	inputIdx := make([]int, len(plans))
+	nextInput := 1
+	narratedCount := 0
 	for i, p := range plans {
+		if strings.TrimSpace(p.AudioPath) == "" {
+			inputIdx[i] = -1
+			continue
+		}
 		dur, ok := audioCache[p.AudioPath]
 		if !ok {
 			probedDur, hasAudio, _, err := probeMediaInfo(ctx, p.AudioPath)
@@ -702,20 +711,37 @@ func muxAudio(ctx context.Context, videoPath string, plans []scenePlan, totalDur
 			dur = probedDur
 			audioCache[p.AudioPath] = dur
 		}
+		// If a non-scene fallback offset exceeds a short clip's duration (e.g. a COUNTDOWN
+		// beat falling back to scene[0]'s short narration WAV), treat that beat as non-narrated
+		// silence rather than seeking past EOF. Explicit scene audio still fails closed.
 		if p.AudioOffset > 0 && p.AudioOffset >= dur {
+			if narratedCount > 0 {
+				inputIdx[i] = -1
+				continue
+			}
 			return fmt.Errorf("RENDER_AUDIO_MUX_INVALID_INPUT[narration scene=%d]: offset %.4fs >= duration %.4fs for %s", i, p.AudioOffset, dur, p.AudioPath)
 		}
 		if p.AudioOffset > 0 {
 			args = append(args, "-ss", fmt.Sprintf("%.4f", p.AudioOffset))
 		}
 		args = append(args, "-i", p.AudioPath)
+		inputIdx[i] = nextInput
+		nextInput++
+		narratedCount++
+	}
+	if narratedCount == 0 {
+		return fmt.Errorf("RENDER_AUDIO_SOURCE_MISSING: job has zero narrated scenes")
 	}
 	var fc strings.Builder
 	for i, p := range plans {
 		if i > 0 {
 			fc.WriteString(";")
 		}
-		fmt.Fprintf(&fc, "[%d:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:%.4f,asetpts=PTS-STARTPTS[a%d]", i+1, p.Duration, i)
+		if inputIdx[i] < 0 {
+			fmt.Fprintf(&fc, "anullsrc=r=48000:cl=stereo:d=%.4f,atrim=0:%.4f,asetpts=PTS-STARTPTS[a%d]", p.Duration, p.Duration, i)
+		} else {
+			fmt.Fprintf(&fc, "[%d:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:%.4f,asetpts=PTS-STARTPTS[a%d]", inputIdx[i], p.Duration, i)
+		}
 	}
 	if len(plans) == 1 {
 		fc.WriteString(";[a0]anull[aout]")
