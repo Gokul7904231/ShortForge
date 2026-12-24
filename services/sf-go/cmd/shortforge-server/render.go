@@ -652,9 +652,59 @@ func sha256FileHex(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func probeMediaInfo(ctx context.Context, path string) (durationSec float64, hasAudio bool, hasVideo bool, err error) {
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		return 0, false, false, fmt.Errorf("missing file %s: %w", path, statErr)
+	}
+	if info.Size() == 0 {
+		return 0, false, false, fmt.Errorf("empty file (0 bytes): %s", path)
+	}
+	cmd := exec.CommandContext(ctx, "ffprobe",
+		"-v", "error",
+		"-show_entries", "format=duration:stream=codec_type",
+		"-of", "csv=p=0",
+		path,
+	)
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		return 0, false, false, fmt.Errorf("ffprobe failed for %s: %w: %s", path, runErr, strings.TrimSpace(string(out)))
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		tok := strings.TrimSpace(line)
+		switch tok {
+		case "audio":
+			hasAudio = true
+		case "video":
+			hasVideo = true
+		default:
+			if v, parseErr := strconv.ParseFloat(tok, 64); parseErr == nil && v > durationSec {
+				durationSec = v
+			}
+		}
+	}
+	return durationSec, hasAudio, hasVideo, nil
+}
+
 func muxAudio(ctx context.Context, videoPath string, plans []scenePlan, totalDuration float64, outPath string) error {
+	if _, _, hasVideo, err := probeMediaInfo(ctx, videoPath); err != nil || !hasVideo {
+		return fmt.Errorf("RENDER_AUDIO_MUX_INVALID_INPUT[video]: %s (hasVideo=%v, err=%v)", videoPath, hasVideo, err)
+	}
+	audioCache := make(map[string]float64, len(plans))
 	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", videoPath}
-	for _, p := range plans {
+	for i, p := range plans {
+		dur, ok := audioCache[p.AudioPath]
+		if !ok {
+			probedDur, hasAudio, _, err := probeMediaInfo(ctx, p.AudioPath)
+			if err != nil || !hasAudio {
+				return fmt.Errorf("RENDER_AUDIO_MUX_INVALID_INPUT[narration scene=%d]: %s (hasAudio=%v, err=%v)", i, p.AudioPath, hasAudio, err)
+			}
+			dur = probedDur
+			audioCache[p.AudioPath] = dur
+		}
+		if p.AudioOffset > 0 && p.AudioOffset >= dur {
+			return fmt.Errorf("RENDER_AUDIO_MUX_INVALID_INPUT[narration scene=%d]: offset %.4fs >= duration %.4fs for %s", i, p.AudioOffset, dur, p.AudioPath)
+		}
 		if p.AudioOffset > 0 {
 			args = append(args, "-ss", fmt.Sprintf("%.4f", p.AudioOffset))
 		}
