@@ -139,6 +139,8 @@ func downloadVisual(ctx context.Context, rawURL, baseURL, token, dir, shardID st
 	if err != nil {
 		return "", fmt.Errorf("%s: invalid visualUrl %q: %w", shardenc.ErrVisualSourceMissing, u, err)
 	}
+	// Wikimedia Commons returns HTTP 403 to Go's default User-Agent.
+	req.Header.Set("User-Agent", "ShortForge-Worker/1.0 (+https://shortforge.gokul.software)")
 	if isController && token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
