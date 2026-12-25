@@ -231,6 +231,19 @@ describe("control plane render bridge", () => {
     ).rejects.toThrow(/does not exist|escapes approved storage boundaries/i);
   });
 
+  it("rejects non-canonical job ids before any fetch", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    await expect(
+      materializeControlPlaneRenderVideo({
+        jobId: "../escape",
+        expectedSha256: "0".repeat(64),
+        url: "http://127.0.0.1:8090",
+      }),
+    ).rejects.toThrow(/invalid jobId/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("fails closed on sha256 mismatch", async () => {
     const jobId = `job-fail-${Date.now()}`;
     const approvedBase = path.join(process.cwd(), "data", "renders");
@@ -248,5 +261,42 @@ describe("control plane render bridge", () => {
     ).rejects.toThrow(/sha256 mismatch/i);
     expect(fs.existsSync(path.join(approvedBase, jobId, "out.mp4"))).toBe(false);
     fs.rmSync(path.join(approvedBase, jobId), { recursive: true, force: true });
+  });
+
+  it("inherits verified F03 visuals onto intro, countdown, and outro scenes and stays empty when none exist", () => {
+    const baseIntent: any = {
+      resolution: { width: 1080, height: 1920 },
+      fps: 30,
+      durationSeconds: 15,
+      tracks: { audioTracks: [] },
+    };
+
+    const manifest = buildControlPlaneManifest({
+      jobId: "job-inherit-1",
+      renderIntent: baseIntent,
+      scenes: [
+        { scene_id: "facts_intro", duration_seconds: 2 },
+        { scene_id: "fact_1", duration_seconds: 5, imageUrl: "https://img.example/a.jpg" },
+        { scene_id: "COUNTDOWN", duration_seconds: 2 },
+        { scene_id: "fact_2", duration_seconds: 4, imageUrl: "https://img.example/b.jpg" },
+        { scene_id: "facts_outro", duration_seconds: 2 },
+      ],
+    });
+    expect(manifest.scenes[0].imageUrl).toBe("https://img.example/a.jpg");
+    expect(manifest.scenes[1].imageUrl).toBe("https://img.example/a.jpg");
+    expect(manifest.scenes[2].imageUrl).toBe("https://img.example/a.jpg");
+    expect(manifest.scenes[3].imageUrl).toBe("https://img.example/b.jpg");
+    expect(manifest.scenes[4].imageUrl).toBe("https://img.example/b.jpg");
+
+    const imageless = buildControlPlaneManifest({
+      jobId: "job-inherit-empty",
+      renderIntent: baseIntent,
+      scenes: [
+        { scene_id: "facts_intro", duration_seconds: 2 },
+        { scene_id: "facts_outro", duration_seconds: 2 },
+      ],
+    });
+    expect(imageless.scenes[0].imageUrl).toBeUndefined();
+    expect(imageless.scenes[1].imageUrl).toBeUndefined();
   });
 });

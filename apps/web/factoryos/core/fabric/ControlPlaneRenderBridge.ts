@@ -170,7 +170,42 @@ export function buildControlPlaneManifest(params: {
       : Array.isArray(params.scenes)
         ? params.scenes
         : [];
-  const scenes = sourceScenes.map(normalizeScene).filter((s) => s.scene_id.length > 0);
+  const normalizedScenes = sourceScenes.map(normalizeScene).filter((s) => s.scene_id.length > 0);
+
+  // Inherit verified F03 job visuals onto structural beats (intro/outro/countdown)
+  // that lack their own image. If the job has zero verified visuals, leave empty
+  // so Go render.go fails closed with RENDER_VISUAL_SOURCE_MISSING.
+  const extractVisual = (s: ControlPlaneScenePayload): string | undefined => {
+    if (typeof s.imageUrl === "string" && s.imageUrl.trim()) return s.imageUrl.trim();
+    const bg = s.background as Record<string, unknown> | string | undefined;
+    if (typeof bg === "string" && bg.trim()) return bg.trim();
+    if (bg && typeof bg === "object") {
+      for (const k of ["imageUrl", "image_url", "url", "path"] as const) {
+        const v = bg[k];
+        if (typeof v === "string" && v.trim()) return v.trim();
+      }
+    }
+    return undefined;
+  };
+  const verifiedVisuals = normalizedScenes.map(extractVisual);
+  const firstVisual = verifiedVisuals.find((v): v is string => Boolean(v));
+  const lastVisual = [...verifiedVisuals].reverse().find((v): v is string => Boolean(v));
+  let prevVisual: string | undefined;
+  const scenes = normalizedScenes.map((s, idx) => {
+    const own = verifiedVisuals[idx];
+    if (own) {
+      prevVisual = own;
+      return s;
+    }
+    if (!firstVisual) return s;
+    const id = s.scene_id.toLowerCase();
+    const isOutro = /(^|_)(outro|cta|ending)$/.test(id) || idx === normalizedScenes.length - 1;
+    const isIntro = idx === 0 || /(^|_)(intro|hook|opening)$/.test(id);
+    const inherited = isOutro ? lastVisual : isIntro ? firstVisual : prevVisual || firstVisual;
+    if (!inherited) return s;
+    prevVisual = inherited;
+    return { ...s, imageUrl: inherited };
+  });
 
   const firstAudioTrack = scenes.find((s) => s.audio_track?.audio_path || s.audio_track?.audio_url)
     ?.audio_track;
