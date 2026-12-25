@@ -324,4 +324,42 @@ describe("control plane render bridge", () => {
     expect(manifest.scenes[1].imageUrl).toBe("https://upload.wikimedia.org/example-fact1.jpg");
     expect(manifest.scenes[2].imageUrl).toBe("https://upload.wikimedia.org/example-fact1.jpg");
   });
+
+  it("renders quiz A-D option tiles from shots[0].props and omits narration-generated captionsAssUrl", () => {
+    const baseIntent: any = {
+      resolution: { width: 1080, height: 1920 },
+      fps: 30,
+      durationSeconds: 10,
+      tracks: { audioTracks: [] },
+    };
+    const manifest = buildControlPlaneManifest({
+      jobId: "job-quiz-options-test",
+      renderIntent: baseIntent,
+      scenes: [
+        {
+          scene_id: "quiz_q1_reveal",
+          narration_text: "Which river flows directly through Paris?",
+          duration_seconds: 5,
+          imageUrl: "https://upload.wikimedia.org/paris.jpg",
+          shots: [
+            {
+              id: "shot_0",
+              recipe_id: "ANSWER_REVEAL",
+              props: {
+                question: "Which river flows through Paris?",
+                options: ["Seine", "Rhine", "Loire", "Thames"],
+                correctIndex: 0,
+                explanation: "The Seine flows through central Paris.",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(manifest.scenes[0].captionsAssUrl).toBeUndefined();
+    expect(manifest.scenes[0].overlayUrl).toBeTruthy();
+    expect(fs.existsSync(manifest.scenes[0].overlayUrl!)).toBe(true);
+    expect(fs.statSync(manifest.scenes[0].overlayUrl!).size).toBeGreaterThan(1024);
+    fs.rmSync(path.dirname(manifest.scenes[0].overlayUrl!), { recursive: true, force: true });
+  });
 });

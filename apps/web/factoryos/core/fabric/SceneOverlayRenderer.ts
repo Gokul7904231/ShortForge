@@ -9,6 +9,8 @@ export interface SceneOverlayInput {
   stepLabel?: string;
   options?: string[];
   correctIndex?: number;
+  isReveal?: boolean;
+  explanation?: string;
   width?: number;
   height?: number;
 }
@@ -63,20 +65,29 @@ export function renderSceneOverlayPng(input: SceneOverlayInput): Buffer {
     optionsSvg = input.options
       .slice(0, 4)
       .map((opt, idx) => {
-        const y = 760 + idx * 124;
-        const isCorrect = input.correctIndex === idx;
-        const fill = isCorrect ? "rgba(16,185,129,0.88)" : "rgba(15,23,42,0.82)";
-        const stroke = isCorrect ? "#34d399" : "rgba(56,189,248,0.45)";
+        const y = 620 + idx * 124;
+        const isCorrect = input.isReveal && input.correctIndex === idx;
+        const isDimmed = input.isReveal && typeof input.correctIndex === "number" && input.correctIndex !== idx;
+        const opacity = isDimmed ? ' opacity="0.35"' : "";
+        const fill = isCorrect ? "rgba(34,197,94,0.88)" : "rgba(15,23,42,0.86)";
+        const stroke = isCorrect ? "#22C55E" : "rgba(56,189,248,0.5)";
         const letter = ["A", "B", "C", "D"][idx] || String(idx + 1);
         return `
-          <rect x="64" y="${y}" width="888" height="100" rx="22" fill="${fill}" stroke="${stroke}" stroke-width="3"/>
-          <circle cx="122" cy="${y + 50}" r="26" fill="rgba(56,189,248,0.22)"/>
-          <text x="122" y="${y + 60}" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="800" fill="#f8fafc">${letter}</text>
-          <text x="172" y="${y + 60}" font-family="sans-serif" font-size="32" font-weight="700" fill="#f8fafc">${escapeXml(opt.slice(0, 34))}</text>
+          <g${opacity}>
+            <rect x="64" y="${y}" width="888" height="100" rx="22" fill="${fill}" stroke="${stroke}" stroke-width="3"/>
+            <circle cx="122" cy="${y + 50}" r="26" fill="${isCorrect ? "rgba(255,255,255,0.24)" : "rgba(56,189,248,0.22)"}"/>
+            <text x="122" y="${y + 60}" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="800" fill="#f8fafc">${letter}</text>
+            <text x="172" y="${y + 60}" font-family="sans-serif" font-size="32" font-weight="700" fill="#f8fafc">${escapeXml(opt.slice(0, 34))}</text>
+          </g>
         `;
       })
       .join("");
   }
+  const explanationSvg =
+    input.isReveal && input.explanation
+      ? `<rect x="64" y="1148" width="888" height="120" rx="22" fill="rgba(8,13,26,0.84)" stroke="rgba(56,189,248,0.38)" stroke-width="2"/>
+         <text x="96" y="1216" font-family="sans-serif" font-size="28" font-weight="600" fill="#e2e8f0">${escapeXml(input.explanation.slice(0, 56))}</text>`
+      : "";
 
   const svg = `
     <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
@@ -91,8 +102,9 @@ export function renderSceneOverlayPng(input: SceneOverlayInput): Buffer {
       <rect x="64" y="262" width="888" height="270" rx="28" fill="rgba(8,13,26,0.82)" stroke="rgba(56,189,248,0.42)" stroke-width="2.5"/>
       <text x="96" y="346" font-family="sans-serif" font-size="52" font-weight="800" fill="#ffffff">${headlineTspans}</text>
       ${optionsSvg}
-      <rect x="742" y="1518" width="210" height="48" rx="24" fill="rgba(6,10,20,0.72)" stroke="rgba(148,163,184,0.35)" stroke-width="1.5"/>
-      <text x="847" y="1550" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="800" letter-spacing="1.5" fill="#94a3b8">SHORTFORGE</text>
+      ${explanationSvg}
+      <rect x="810" y="1792" width="210" height="48" rx="24" fill="rgba(6,10,20,0.72)" stroke="rgba(148,163,184,0.35)" stroke-width="1.5"/>
+      <text x="915" y="1824" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="800" letter-spacing="1.5" fill="#94a3b8">SHORTFORGE</text>
     </svg>
   `;
 

@@ -7,7 +7,6 @@ import type { RenderExecutionResult } from "./RenderFabric";
 import type { RenderArtifact, RenderIntent } from "../contracts/RenderIntentContracts";
 import type { LocalRenderIntent } from "../render/LocalRenderAdapter";
 import type { ExecutionReceipt } from "../compute/contracts/ComputeContracts";
-import { buildAssCaptions } from "./AssCaptionBuilder";
 import { writeSceneOverlayPng } from "./SceneOverlayRenderer";
 
 export interface ControlPlaneRenderTelemetry {
@@ -68,6 +67,11 @@ export interface ControlPlaneScenePayload {
   overlayUrl?: string;
   captionsAssUrl?: string;
   background?: unknown;
+  shots?: Array<{
+    id?: string;
+    recipe_id?: string;
+    props?: Record<string, unknown>;
+  }>;
 }
 
 export interface ControlPlaneRenderManifest {
@@ -162,6 +166,7 @@ function normalizeScene(raw: any): ControlPlaneScenePayload {
     scene.captionsAssUrl = raw.captionsAssUrl.trim();
   }
   if (raw?.background !== undefined) scene.background = raw.background;
+  if (Array.isArray(raw?.shots)) scene.shots = raw.shots;
   return scene;
 }
 
@@ -221,41 +226,51 @@ export function buildControlPlaneManifest(params: {
       }
     }
 
-    // Generate crisp 1080x1920 RGBA UI card PNG and validated .ass karaoke captions
-    // for the 4-layer Go compositor when not already supplied.
+    // Generate crisp 1080x1920 RGBA UI card PNG for the 4-layer Go compositor.
+    // Narration NEVER auto-generates burned .ass subtitles (captionsAssUrl stays omitted).
     const safeId = String(params.jobId || "job").replace(/[^a-zA-Z0-9._-]+/g, "_");
     const layerDir = path.join(process.cwd(), "data", "renders", "layers", safeId);
-    if (!updated.overlayUrl && updated.narration_text) {
+    const firstShot = Array.isArray(updated.shots) ? updated.shots[0] : undefined;
+    const shotProps = (firstShot?.props && typeof firstShot.props === "object" ? firstShot.props : {}) as Record<string, unknown>;
+    const recipeId = String(firstShot?.recipe_id || updated.scene_id || "");
+    const isReveal = /reveal|explanation/i.test(recipeId) || /reveal|explanation/i.test(updated.scene_id);
+    const rawOptions = Array.isArray(shotProps.options)
+      ? shotProps.options
+      : Array.isArray(shotProps.choices)
+        ? shotProps.choices
+        : [];
+    const options = rawOptions.map((o) => (typeof o === "string" ? o : String((o as any)?.text ?? (o as any)?.label ?? ""))).filter(Boolean).slice(0, 4);
+    let correctIndex: number | undefined;
+    const rawIdx = shotProps.correctIndex ?? shotProps.correct_index ?? shotProps.correctOptionIndex;
+    if (typeof rawIdx === "number" && Number.isFinite(rawIdx)) {
+      correctIndex = rawIdx;
+    } else if (typeof shotProps.correctAnswer === "string" && options.length > 0) {
+      const ca = shotProps.correctAnswer.trim().toLowerCase();
+      const letterIdx = ["a", "b", "c", "d"].indexOf(ca);
+      correctIndex = letterIdx >= 0 ? letterIdx : options.findIndex((o) => o.trim().toLowerCase() === ca);
+      if (correctIndex < 0) correctIndex = undefined;
+    }
+    const headline = String(shotProps.question || shotProps.headline || shotProps.title || updated.narration_text || "").trim();
+    const explanation = typeof shotProps.explanation === "string" ? shotProps.explanation.trim() : undefined;
+
+    if (!updated.overlayUrl && (headline || options.length > 0)) {
       try {
-        const badge = /quiz/i.test(updated.scene_id)
-          ? "QUIZ"
-          : /history/i.test(updated.scene_id)
-            ? "HISTORY"
-            : "SCIENCE FACTS";
+        const isQuiz = options.length > 0 || /quiz/i.test(updated.scene_id) || /quiz/i.test(recipeId);
+        const badge = isQuiz ? "QUIZ" : /history/i.test(updated.scene_id) ? "HISTORY" : "SCIENCE FACTS";
         const overlayPath = path.join(layerDir, `scene_${String(idx).padStart(2, "0")}_overlay.png`);
         writeSceneOverlayPng(overlayPath, {
           sceneId: updated.scene_id,
-          headline: updated.narration_text.slice(0, 72),
+          headline: headline.slice(0, 96),
           badge,
           stepLabel: `${idx + 1} / ${normalizedScenes.length}`,
+          options: options.length > 0 ? options : undefined,
+          correctIndex: isReveal ? correctIndex : undefined,
+          isReveal,
+          explanation: isReveal ? explanation : undefined,
         });
         updated = { ...updated, overlayUrl: overlayPath };
       } catch {
         // Leave unset so caller/test sees failure explicitly rather than faking an overlay.
-      }
-    }
-    if (!updated.captionsAssUrl && updated.narration_text && updated.duration_seconds) {
-      try {
-        const assContent = buildAssCaptions({
-          narrationText: updated.narration_text,
-          durationSeconds: updated.duration_seconds,
-        });
-        const assPath = path.join(layerDir, `scene_${String(idx).padStart(2, "0")}_captions.ass`);
-        fs.mkdirSync(layerDir, { recursive: true });
-        fs.writeFileSync(assPath, assContent, "utf8");
-        updated = { ...updated, captionsAssUrl: assPath };
-      } catch {
-        // Leave unset when narration produces zero tokens.
       }
     }
     return updated;
