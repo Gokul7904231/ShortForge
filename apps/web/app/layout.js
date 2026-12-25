@@ -1,5 +1,6 @@
 import "./globals.css";
 import { AuthProvider } from "@/lib/auth/providers";
+import { Analytics } from "@vercel/analytics/next";
 import Script from "next/script";
 
 export const metadata = {
@@ -48,6 +49,7 @@ export default function RootLayout({ children }) {
         <AuthProvider>
           {children}
         </AuthProvider>
+        <Analytics />
       </body>
     </html>
   );
