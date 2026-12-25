@@ -89,8 +89,9 @@ export async function renderLockedTemplateFrames(
   const templateUrl = pathToFileURL(templatePath).toString();
   const brandLogoUri = loadBrandLogoDataUri();
 
-  // Dynamic import so builds without playwright-core at typecheck time stay clean.
-  const pwMod = await import("playwright-core" as string);
+  // Runtime-only dynamic import so Webpack never bundles optional playwright-core.
+  const runtimeImport = new Function("m", "return import(m)") as (m: string) => Promise<any>;
+  const pwMod = await runtimeImport("playwright-core");
   const chromium = pwMod.chromium || pwMod.default?.chromium;
   if (!chromium) {
     throw new Error("RENDER_TEMPLATE_FRAME_MISSING: playwright-core chromium unavailable");
