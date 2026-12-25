@@ -642,6 +642,57 @@ function buildProviders(
   return providers;
 }
 
+const NON_PHOTO_NOISE_RE =
+  /\b(conventional signs|map|chart|diagram|timeline|newspaper|clipping|scan|page|book|manuscript|coin|medal|logo|banner|screenshot|exhibit|ceremony|conference|selfie|watermark)\b/i;
+
+export function isNonPhotoMetadataNoise(candidate: ImageCandidateMeta): boolean {
+  const hay = `${candidate.url || ""} ${candidate.title || ""} ${candidate.description || ""} ${(candidate.tags || []).join(" ")}`;
+  return NON_PHOTO_NOISE_RE.test(hay);
+}
+
+/**
+ * Zero-API document-scan pixel rejector: rejects tiny/extreme-aspect images and
+ * bright low-saturation parchment/paper scans (>45% paper pixels).
+ */
+export async function rejectDocumentScanPixels(buffer: Buffer): Promise<{ ok: boolean; reason?: string }> {
+  try {
+    const sharpMod = (await import("sharp")).default;
+    const img = sharpMod(buffer);
+    const meta = await img.metadata();
+    const w = meta.width || 0;
+    const h = meta.height || 0;
+    if (w < 720 || h < 720) {
+      return { ok: false, reason: `LOW_RES:${w}x${h}` };
+    }
+    const aspect = w / h;
+    if (aspect > 2.6 || aspect < 0.35) {
+      return { ok: false, reason: `EXTREME_ASPECT:${aspect.toFixed(2)}` };
+    }
+    const { data, info } = await img
+      .resize(64, 64, { fit: "cover" })
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let paperPixels = 0;
+    const total = info.width * info.height;
+    for (let i = 0; i < data.length; i += 3) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum > 205 && sat < 35) paperPixels++;
+    }
+    if (total > 0 && paperPixels / total > 0.45) {
+      return { ok: false, reason: `DOCUMENT_SCAN_PAPER:${Math.round((paperPixels / total) * 100)}%` };
+    }
+    return { ok: true };
+  } catch {
+    // Non-decodable buffers are rejected downstream by detectFloor03ImageFormat.
+    return { ok: true };
+  }
+}
+
 export async function resolveFloor03PhotographicImage(
   opts: Floor03ImageResolutionOptions,
 ): Promise<Floor03ImageResolution> {
@@ -690,6 +741,10 @@ export async function resolveFloor03PhotographicImage(
       }
 
       const safeCandidates = candidates.filter((candidate) => {
+        if (isNonPhotoMetadataNoise(candidate)) {
+          logRejection(`${provider.id}:${candidate.url}:NON_PHOTO_METADATA`);
+          return false;
+        }
         const safety = assertSafeVisualCandidate(candidate);
         if (!safety.safe) {
           logRejection(`${provider.id}:${candidate.url}:${safety.reason || "UNSAFE_METADATA"}`);

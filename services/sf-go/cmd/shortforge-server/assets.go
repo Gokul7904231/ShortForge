@@ -85,6 +85,57 @@ func (s *server) resolveSceneVisual(jobID string, scene RenderScene, sceneIdx in
 	return fmt.Sprintf("/api/v1/jobs/%s/assets/%s", sj, name), nil
 }
 
+// resolveOptionalAsset stages an optional overlay PNG or captions .ass file if present.
+// Empty raw returns ("", nil). Non-empty unreadable files fail closed.
+func (s *server) resolveOptionalAsset(jobID, raw string, sceneIdx int, kind, defaultExt string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return raw, nil
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", fmt.Errorf("RENDER_%s_MISSING: invalid path %q", strings.ToUpper(kind), raw)
+	}
+	if st, statErr := os.Stat(abs); statErr != nil || st.IsDir() || st.Size() == 0 {
+		return "", fmt.Errorf("RENDER_%s_MISSING: unreadable file %q", strings.ToUpper(kind), raw)
+	}
+	ext := strings.ToLower(filepath.Ext(abs))
+	if ext == "" || len(ext) > 6 {
+		ext = defaultExt
+	}
+	sj := safeJobID(jobID)
+	assetsDir := filepath.Join(s.stateDir, "renders", sj, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		return "", fmt.Errorf("RENDER_%s_STAGE_FAILED: %w", strings.ToUpper(kind), err)
+	}
+	name := fmt.Sprintf("scene_%02d_%s%s", sceneIdx, kind, ext)
+	dst := filepath.Join(assetsDir, name)
+	if _, err := os.Stat(dst); err != nil {
+		if err := os.Link(abs, dst); err != nil {
+			in, err := os.Open(abs)
+			if err != nil {
+				return "", fmt.Errorf("RENDER_%s_MISSING: %w", strings.ToUpper(kind), err)
+			}
+			defer in.Close()
+			out, err := os.Create(dst)
+			if err != nil {
+				return "", fmt.Errorf("RENDER_%s_STAGE_FAILED: %w", strings.ToUpper(kind), err)
+			}
+			_, copyErr := io.Copy(out, in)
+			closeErr := out.Close()
+			if copyErr != nil || closeErr != nil {
+				_ = os.Remove(dst)
+				return "", fmt.Errorf("RENDER_%s_STAGE_FAILED: copy error", strings.ToUpper(kind))
+			}
+		}
+	}
+	return fmt.Sprintf("/api/v1/jobs/%s/assets/%s", sj, name), nil
+}
+
 // handleJobAsset serves GET /api/v1/jobs/{jobId}/assets/{name} to authenticated workers.
 func (s *server) handleJobAsset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

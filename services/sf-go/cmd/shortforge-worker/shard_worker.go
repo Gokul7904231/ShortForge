@@ -36,6 +36,8 @@ type ShardAssignment struct {
 	FPS             int     `json:"fps"`
 	DurationSeconds float64 `json:"durationSeconds"`
 	VisualURL       string  `json:"visualUrl,omitempty"`
+	OverlayURL      string  `json:"overlayUrl,omitempty"`
+	CaptionsAssURL  string  `json:"captionsAssUrl,omitempty"`
 }
 
 func shardClaimEndpoint(baseURL string) string {
@@ -187,8 +189,35 @@ func renderShard(ctx context.Context, a *ShardAssignment, baseURL, token, dir st
 		return "", err
 	}
 	defer os.Remove(imgPath)
+
+	var overlayPath string
+	if strings.TrimSpace(a.OverlayURL) != "" {
+		overlayPath, err = downloadVisual(ctx, a.OverlayURL, baseURL, token, dir, a.ShardID+".overlay")
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", shardenc.ErrOverlayMissing, err)
+		}
+		defer os.Remove(overlayPath)
+	}
+
+	var assPath string
+	if strings.TrimSpace(a.CaptionsAssURL) != "" {
+		assPath, err = downloadVisual(ctx, a.CaptionsAssURL, baseURL, token, dir, a.ShardID+".captions")
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", shardenc.ErrCaptionsInvalid, err)
+		}
+		defer os.Remove(assPath)
+	}
+
 	out := filepath.Join(dir, a.ShardID+".mp4")
-	if err := shardenc.EncodeImageShard(ctx, imgPath, out, a.Frames, a.Width, a.Height, a.FPS); err != nil {
+	if err := shardenc.EncodeImageShardWithLayers(ctx, shardenc.LayerOptions{
+		ImagePath:       imgPath,
+		OverlayPath:     overlayPath,
+		CaptionsAssPath: assPath,
+		Frames:          a.Frames,
+		Width:           a.Width,
+		Height:          a.Height,
+		FPS:             a.FPS,
+	}, out); err != nil {
 		return "", err
 	}
 	return out, nil

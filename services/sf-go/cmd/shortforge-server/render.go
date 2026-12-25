@@ -93,6 +93,8 @@ type RenderScene struct {
 	AudioPath       string             `json:"audio_path,omitempty"`
 	AudioURL        string             `json:"audio_url,omitempty"`
 	ImageURL        string             `json:"imageUrl,omitempty"`
+	OverlayURL      string             `json:"overlayUrl,omitempty"`
+	CaptionsAssURL  string             `json:"captionsAssUrl,omitempty"`
 	Background      json.RawMessage    `json:"background,omitempty"`
 	Shots           json.RawMessage    `json:"shots,omitempty"`
 }
@@ -333,8 +335,18 @@ func (s *server) runRender(jobID string, m *RenderManifest) {
 			fail("render", err)
 			return
 		}
+		overlayURL, err := s.resolveOptionalAsset(jobID, p.Scene.OverlayURL, i, "overlay", ".png")
+		if err != nil {
+			fail("render", err)
+			return
+		}
+		captionsURL, err := s.resolveOptionalAsset(jobID, p.Scene.CaptionsAssURL, i, "captions", ".ass")
+		if err != nil {
+			fail("render", err)
+			return
+		}
 		shardPath := filepath.Join(renderDir, fmt.Sprintf("scene_%02d_%s.mp4", i, key[:12]))
-		task := s.enqueueShard(jobID, i, p.Frames, shardPath, visualURL)
+		task := s.enqueueShard(jobID, i, p.Frames, shardPath, visualURL, overlayURL, captionsURL)
 		pending = append(pending, pendingShard{task: task, key: key, idx: i})
 		dirtyShards++
 		s.updateJob(jobID, func(j *jobState) {
@@ -639,7 +651,9 @@ func merkleKey(p *scenePlan) string {
 		hex.EncodeToString(visualSum[:]),
 		"sf-go-render@1.0.0",
 		hex.EncodeToString(layoutSum[:]),
-		"real-visual-v1",
+		"real-visual-4layer-v2",
+		p.Scene.OverlayURL,
+		p.Scene.CaptionsAssURL,
 		"x264_fast_v1",
 	}, "|")
 	sum := sha256.Sum256([]byte(payload))

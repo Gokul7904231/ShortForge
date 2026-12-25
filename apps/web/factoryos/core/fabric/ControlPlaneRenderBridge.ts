@@ -7,6 +7,8 @@ import type { RenderExecutionResult } from "./RenderFabric";
 import type { RenderArtifact, RenderIntent } from "../contracts/RenderIntentContracts";
 import type { LocalRenderIntent } from "../render/LocalRenderAdapter";
 import type { ExecutionReceipt } from "../compute/contracts/ComputeContracts";
+import { buildAssCaptions } from "./AssCaptionBuilder";
+import { writeSceneOverlayPng } from "./SceneOverlayRenderer";
 
 export interface ControlPlaneRenderTelemetry {
   floors?: Record<string, string>;
@@ -63,6 +65,8 @@ export interface ControlPlaneScenePayload {
   audio_path?: string;
   audio_url?: string;
   imageUrl?: string;
+  overlayUrl?: string;
+  captionsAssUrl?: string;
   background?: unknown;
 }
 
@@ -151,6 +155,12 @@ function normalizeScene(raw: any): ControlPlaneScenePayload {
   } else if (raw?.background && typeof raw.background === "object" && typeof raw.background.value === "string" && raw.background.value.trim()) {
     scene.imageUrl = raw.background.value.trim();
   }
+  if (typeof raw?.overlayUrl === "string" && raw.overlayUrl.trim()) {
+    scene.overlayUrl = raw.overlayUrl.trim();
+  }
+  if (typeof raw?.captionsAssUrl === "string" && raw.captionsAssUrl.trim()) {
+    scene.captionsAssUrl = raw.captionsAssUrl.trim();
+  }
   if (raw?.background !== undefined) scene.background = raw.background;
   return scene;
 }
@@ -197,18 +207,58 @@ export function buildControlPlaneManifest(params: {
   let prevVisual: string | undefined;
   const scenes = normalizedScenes.map((s, idx) => {
     const own = verifiedVisuals[idx];
+    let updated: ControlPlaneScenePayload = s;
     if (own) {
       prevVisual = own;
-      return s;
+    } else if (firstVisual) {
+      const id = s.scene_id.toLowerCase();
+      const isOutro = /(^|_)(outro|cta|ending)$/.test(id) || idx === normalizedScenes.length - 1;
+      const isIntro = idx === 0 || /(^|_)(intro|hook|opening)$/.test(id);
+      const inherited = isOutro ? lastVisual : isIntro ? firstVisual : prevVisual || firstVisual;
+      if (inherited) {
+        prevVisual = inherited;
+        updated = { ...updated, imageUrl: inherited };
+      }
     }
-    if (!firstVisual) return s;
-    const id = s.scene_id.toLowerCase();
-    const isOutro = /(^|_)(outro|cta|ending)$/.test(id) || idx === normalizedScenes.length - 1;
-    const isIntro = idx === 0 || /(^|_)(intro|hook|opening)$/.test(id);
-    const inherited = isOutro ? lastVisual : isIntro ? firstVisual : prevVisual || firstVisual;
-    if (!inherited) return s;
-    prevVisual = inherited;
-    return { ...s, imageUrl: inherited };
+
+    // Generate crisp 1080x1920 RGBA UI card PNG and validated .ass karaoke captions
+    // for the 4-layer Go compositor when not already supplied.
+    const safeId = String(params.jobId || "job").replace(/[^a-zA-Z0-9._-]+/g, "_");
+    const layerDir = path.join(process.cwd(), "data", "renders", "layers", safeId);
+    if (!updated.overlayUrl && updated.narration_text) {
+      try {
+        const badge = /quiz/i.test(updated.scene_id)
+          ? "QUIZ"
+          : /history/i.test(updated.scene_id)
+            ? "HISTORY"
+            : "SCIENCE FACTS";
+        const overlayPath = path.join(layerDir, `scene_${String(idx).padStart(2, "0")}_overlay.png`);
+        writeSceneOverlayPng(overlayPath, {
+          sceneId: updated.scene_id,
+          headline: updated.narration_text.slice(0, 72),
+          badge,
+          stepLabel: `${idx + 1} / ${normalizedScenes.length}`,
+        });
+        updated = { ...updated, overlayUrl: overlayPath };
+      } catch {
+        // Leave unset so caller/test sees failure explicitly rather than faking an overlay.
+      }
+    }
+    if (!updated.captionsAssUrl && updated.narration_text && updated.duration_seconds) {
+      try {
+        const assContent = buildAssCaptions({
+          narrationText: updated.narration_text,
+          durationSeconds: updated.duration_seconds,
+        });
+        const assPath = path.join(layerDir, `scene_${String(idx).padStart(2, "0")}_captions.ass`);
+        fs.mkdirSync(layerDir, { recursive: true });
+        fs.writeFileSync(assPath, assContent, "utf8");
+        updated = { ...updated, captionsAssUrl: assPath };
+      } catch {
+        // Leave unset when narration produces zero tokens.
+      }
+    }
+    return updated;
   });
 
   const firstAudioTrack = scenes.find((s) => s.audio_track?.audio_path || s.audio_track?.audio_url)

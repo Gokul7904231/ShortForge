@@ -29,6 +29,8 @@ type ShardAssignment struct {
 	FPS             int     `json:"fps"`
 	DurationSeconds float64 `json:"durationSeconds"`
 	VisualURL       string  `json:"visualUrl,omitempty"`
+	OverlayURL      string  `json:"overlayUrl,omitempty"`
+	CaptionsAssURL  string  `json:"captionsAssUrl,omitempty"`
 }
 
 type shardTask struct {
@@ -48,7 +50,7 @@ func isBox9Worker(workerID string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(workerID)), "box9")
 }
 
-func (s *server) enqueueShard(jobID string, sceneIndex, frames int, outPath, visualURL string) *shardTask {
+func (s *server) enqueueShard(jobID string, sceneIndex, frames int, outPath, visualURL, overlayURL, captionsAssURL string) *shardTask {
 	s.shardMu.Lock()
 	defer s.shardMu.Unlock()
 	s.shardSeq++
@@ -63,6 +65,8 @@ func (s *server) enqueueShard(jobID string, sceneIndex, frames int, outPath, vis
 		FPS:             defaultRenderFPS,
 		DurationSeconds: float64(frames) / float64(defaultRenderFPS),
 		VisualURL:       visualURL,
+		OverlayURL:      overlayURL,
+		CaptionsAssURL:  captionsAssURL,
 	}
 	t := &shardTask{Assignment: a, outPath: outPath, done: make(chan error, 1)}
 	s.shardQueue = append(s.shardQueue, t)
