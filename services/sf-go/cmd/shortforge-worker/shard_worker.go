@@ -35,6 +35,7 @@ type ShardAssignment struct {
 	Height          int     `json:"height"`
 	FPS             int     `json:"fps"`
 	DurationSeconds float64 `json:"durationSeconds"`
+	VisualURL       string  `json:"visualUrl,omitempty"`
 }
 
 func shardClaimEndpoint(baseURL string) string {
@@ -120,16 +121,72 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// downloadVisual fetches a scene's real visual asset to a temp file in dir.
+func downloadVisual(ctx context.Context, rawURL, baseURL, token, dir, shardID string) (string, error) {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return "", fmt.Errorf("%s: shard %s has empty visualUrl", shardenc.ErrVisualSourceMissing, shardID)
+	}
+	target := u
+	isController := false
+	if strings.HasPrefix(u, "/") {
+		target = strings.TrimRight(strings.TrimSpace(baseURL), "/") + u
+		isController = true
+	} else if base := strings.TrimRight(strings.TrimSpace(baseURL), "/"); base != "" && strings.HasPrefix(u, base+"/") {
+		isController = true
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return "", fmt.Errorf("%s: invalid visualUrl %q: %w", shardenc.ErrVisualSourceMissing, u, err)
+	}
+	if isController && token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("%s: download failed for %q: %w", shardenc.ErrVisualSourceMissing, u, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("%s: HTTP %d fetching %q", shardenc.ErrVisualSourceMissing, resp.StatusCode, u)
+	}
+	ext := filepath.Ext(u)
+	if ext == "" || len(ext) > 6 {
+		ext = ".png"
+	}
+	if idx := strings.IndexByte(ext, '?'); idx >= 0 {
+		ext = ext[:idx]
+	}
+	imgPath := filepath.Join(dir, shardID+".visual"+ext)
+	f, err := os.Create(imgPath)
+	if err != nil {
+		return "", err
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 50<<20))
+	closeErr := f.Close()
+	if copyErr != nil || closeErr != nil || n == 0 {
+		_ = os.Remove(imgPath)
+		return "", fmt.Errorf("%s: empty or failed write for %q", shardenc.ErrVisualSourceMissing, u)
+	}
+	return imgPath, nil
+}
+
 // renderShard encodes one dirty scene shard with FFmpeg on the worker node.
-func renderShard(ctx context.Context, a *ShardAssignment, dir string) (string, error) {
+func renderShard(ctx context.Context, a *ShardAssignment, baseURL, token, dir string) (string, error) {
 	if a == nil {
 		return "", fmt.Errorf("nil shard assignment")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
+	imgPath, err := downloadVisual(ctx, a.VisualURL, baseURL, token, dir, a.ShardID)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(imgPath)
 	out := filepath.Join(dir, a.ShardID+".mp4")
-	if err := shardenc.EncodeShard(ctx, out, a.Frames, a.Width, a.Height, a.FPS); err != nil {
+	if err := shardenc.EncodeImageShard(ctx, imgPath, out, a.Frames, a.Width, a.Height, a.FPS); err != nil {
 		return "", err
 	}
 	return out, nil
@@ -186,7 +243,7 @@ func runWorkerLoop(ctx context.Context, cfg workerLoopConfig) error {
 			log.Printf("shortforge-worker shard claim failed: %v", err)
 		}
 		if claimed && a != nil {
-			out, err := renderShard(ctx, a, workDir)
+			out, err := renderShard(ctx, a, cfg.BaseURL, cfg.Token, workDir)
 			if err != nil {
 				return fmt.Errorf("shard %s render failed: %w", a.ShardID, err)
 			}

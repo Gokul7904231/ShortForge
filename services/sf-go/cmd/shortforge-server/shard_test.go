@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,8 +70,14 @@ func startFakeWorker(t *testing.T, mux http.Handler, token, workerID string) {
 				time.Sleep(10 * time.Millisecond)
 				continue
 			}
+			imgPath := filepath.Join(workDir, claim.Shard.ShardID+".png")
+			if outImg, err := exec.CommandContext(ctx, "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "gradients=s=160x120:c0=0x0f172a:c1=0x38bdf8", "-frames:v", "1", imgPath).CombinedOutput(); err != nil {
+				t.Logf("fake worker png failed: %v: %s", err, string(outImg))
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
 			out := filepath.Join(workDir, claim.Shard.ShardID+".mp4")
-			if err := shardenc.EncodeShard(ctx, out, claim.Shard.Frames, claim.Shard.Width, claim.Shard.Height, claim.Shard.FPS); err != nil {
+			if err := shardenc.EncodeImageShard(ctx, imgPath, out, claim.Shard.Frames, claim.Shard.Width, claim.Shard.Height, claim.Shard.FPS); err != nil {
 				t.Logf("fake worker encode failed: %v", err)
 				time.Sleep(10 * time.Millisecond)
 				continue
@@ -122,7 +129,7 @@ func TestShardClaimUploadAndBox9Rejection(t *testing.T) {
 	// Submit a render and drive the claim + upload endpoints as box2.
 	manifest := RenderManifest{
 		JobID:  "shard-claim-job",
-		Scenes: []RenderScene{{SceneID: "s1", DurationSeconds: 1.0}},
+		Scenes: []RenderScene{{SceneID: "s1", DurationSeconds: 1.0, ImageURL: "https://example.invalid/s1.png"}},
 		Audio:  &RenderAudio{Path: audio},
 	}
 	submitRender(t, mux, "test-token", manifest)
@@ -157,8 +164,12 @@ func TestShardClaimUploadAndBox9Rejection(t *testing.T) {
 		t.Fatalf("unexpected assignment %+v", assignment)
 	}
 
+	imgPath := filepath.Join(t.TempDir(), assignment.ShardID+".png")
+	if outImg, err := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "gradients=s=160x120:c0=0x0f172a:c1=0x38bdf8", "-frames:v", "1", imgPath).CombinedOutput(); err != nil {
+		t.Fatalf("generate png: %v: %s", err, string(outImg))
+	}
 	out := filepath.Join(t.TempDir(), assignment.ShardID+".mp4")
-	if err := shardenc.EncodeShard(context.Background(), out, assignment.Frames, assignment.Width, assignment.Height, assignment.FPS); err != nil {
+	if err := shardenc.EncodeImageShard(context.Background(), imgPath, out, assignment.Frames, assignment.Width, assignment.Height, assignment.FPS); err != nil {
 		t.Fatalf("encode shard: %v", err)
 	}
 	data, err := os.ReadFile(out)
@@ -196,7 +207,7 @@ func TestShardUploadShaMismatchFailsClosed(t *testing.T) {
 
 	manifest := RenderManifest{
 		JobID:  "shard-sha-job",
-		Scenes: []RenderScene{{SceneID: "s1", DurationSeconds: 1.0}},
+		Scenes: []RenderScene{{SceneID: "s1", DurationSeconds: 1.0, ImageURL: "https://example.invalid/s1.png"}},
 		Audio:  &RenderAudio{Path: audio},
 	}
 	submitRender(t, mux, "test-token", manifest)
@@ -249,7 +260,7 @@ func TestServerDoesNotEncodeShardsLocally(t *testing.T) {
 
 	manifest := RenderManifest{
 		JobID:  "no-local-encode-job",
-		Scenes: []RenderScene{{SceneID: "s1", DurationSeconds: 1.0}},
+		Scenes: []RenderScene{{SceneID: "s1", DurationSeconds: 1.0, ImageURL: "https://example.invalid/s1.png"}},
 		Audio:  &RenderAudio{Path: audio},
 	}
 	submitRender(t, mux, "test-token", manifest)

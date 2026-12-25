@@ -243,6 +243,7 @@ func newMux(s *server) *http.ServeMux {
 	mux.HandleFunc("/api/v1/render", s.handleRenderSubmit)
 	mux.HandleFunc("/api/v1/render/", s.handleRenderJob)
 	mux.HandleFunc("/api/v1/shards/", s.handleShards)
+	mux.HandleFunc("/api/v1/jobs/", s.handleJobAsset)
 	mux.HandleFunc("/api/v1/workers/heartbeat", s.handleHeartbeat)
 	return mux
 }
@@ -372,6 +373,11 @@ func (s *server) handleRenderJob(w http.ResponseWriter, r *http.Request) {
 	}
 	jobID := parts[0]
 
+	if !s.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+		return
+	}
+
 	if len(parts) == 2 && parts[1] == "video" {
 		s.mu.Lock()
 		j := s.jobs[jobID]
@@ -390,10 +396,6 @@ func (s *server) handleRenderJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) != 1 {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "RENDER_JOB_NOT_FOUND"})
-		return
-	}
-	if !s.authorized(r) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
 		return
 	}
 	s.mu.Lock()

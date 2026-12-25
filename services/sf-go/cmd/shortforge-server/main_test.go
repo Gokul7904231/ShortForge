@@ -112,6 +112,13 @@ func TestRenderEndpointsRequireBearerToken(t *testing.T) {
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown job with bearer token, got %d", rr.Code)
 	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/render/auth-job/video", nil)
+	rr = httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on GET video without bearer token, got %d", rr.Code)
+	}
 }
 
 func TestRenderFailClosedWhenVerifierFails(t *testing.T) {
@@ -128,7 +135,7 @@ func TestRenderFailClosedWhenVerifierFails(t *testing.T) {
 	manifest := RenderManifest{
 		JobID: "fail-closed-job",
 		Scenes: []RenderScene{
-			{SceneID: "s1", DurationSeconds: 1.0},
+			{SceneID: "s1", DurationSeconds: 1.0, ImageURL: "https://example.invalid/s1.png"},
 		},
 		Audio: &RenderAudio{Path: audio},
 	}
@@ -181,8 +188,8 @@ func TestRenderCompletesWithRealVerifyAndMerkleCache(t *testing.T) {
 	manifest := RenderManifest{
 		JobID: "e2e-job-1",
 		Scenes: []RenderScene{
-			{SceneID: "s1", DurationSeconds: 1.0},
-			{SceneID: "s2", DurationSeconds: 1.0},
+			{SceneID: "s1", DurationSeconds: 1.0, ImageURL: "https://example.invalid/s1.png"},
+			{SceneID: "s2", DurationSeconds: 1.0, ImageURL: "https://example.invalid/s2.png"},
 		},
 		Audio: &RenderAudio{Path: audio},
 	}
@@ -208,6 +215,7 @@ func TestRenderCompletesWithRealVerifyAndMerkleCache(t *testing.T) {
 		t.Fatalf("expected committed store record, got %+v", rec)
 	}
 	vidReq := httptest.NewRequest(http.MethodGet, "/api/v1/render/"+manifest.JobID+"/video", nil)
+	vidReq.Header.Set("Authorization", "Bearer test-token")
 	vidRR := httptest.NewRecorder()
 	mux.ServeHTTP(vidRR, vidReq)
 	if vidRR.Code != http.StatusOK || vidRR.Body.Len() == 0 {
@@ -260,6 +268,7 @@ func TestRenderCompletesWithRealVerifyAndMerkleCache(t *testing.T) {
 		t.Fatalf("expected rehydrated completed job with sha %s, got %+v", view.Telemetry.SHA256, rehydrated)
 	}
 	vidReq = httptest.NewRequest(http.MethodGet, "/api/v1/render/"+manifest.JobID+"/video", nil)
+	vidReq.Header.Set("Authorization", "Bearer test-token")
 	vidRR = httptest.NewRecorder()
 	restartedMux.ServeHTTP(vidRR, vidReq)
 	if vidRR.Code != http.StatusOK || vidRR.Body.Len() == 0 {

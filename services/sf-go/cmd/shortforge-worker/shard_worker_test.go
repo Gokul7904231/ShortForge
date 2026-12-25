@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -101,8 +104,41 @@ func TestRenderShardWithFFmpeg(t *testing.T) {
 		t.Skip("ffmpeg not available in PATH")
 	}
 	dir := t.TempDir()
-	a := &ShardAssignment{ShardID: "shard-render-1", Frames: 5, Width: 160, Height: 120, FPS: 10}
-	out, err := renderShard(context.Background(), a, dir)
+
+	// Missing visualUrl must fail closed with RENDER_VISUAL_SOURCE_MISSING.
+	if _, err := renderShard(context.Background(), &ShardAssignment{ShardID: "missing-visual", Frames: 5, Width: 160, Height: 120, FPS: 10}, "", "", dir); err == nil || !strings.Contains(err.Error(), "RENDER_VISUAL_SOURCE_MISSING") {
+		t.Fatalf("expected RENDER_VISUAL_SOURCE_MISSING, got %v", err)
+	}
+
+	// Generate a real PNG fixture via FFmpeg.
+	pngPath := filepath.Join(dir, "frame.png")
+	if out, err := exec.Command("ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x1e293b:s=160x120", "-frames:v", "1", pngPath).CombinedOutput(); err != nil {
+		t.Fatalf("generate fixture png: %v: %s", err, string(out))
+	}
+	pngBytes, err := os.ReadFile(pngPath)
+	if err != nil {
+		t.Fatalf("read fixture png: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer srv.Close()
+
+	a := &ShardAssignment{
+		ShardID:   "shard-render-1",
+		Frames:    5,
+		Width:     160,
+		Height:    120,
+		FPS:       10,
+		VisualURL: "/api/v1/jobs/job-1/assets/scene_00.png",
+	}
+	out, err := renderShard(context.Background(), a, srv.URL, "test-secret", dir)
 	if err != nil {
 		t.Fatalf("renderShard: %v", err)
 	}
@@ -110,8 +146,9 @@ func TestRenderShardWithFFmpeg(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ffprobe: %v", err)
 	}
-	if string(info) == "" {
-		t.Fatal("expected ffprobe output for rendered shard")
+	got := strings.TrimSpace(string(info))
+	if !strings.Contains(got, "h264") || !strings.Contains(got, "160") || !strings.Contains(got, "120") {
+		t.Fatalf("unexpected ffprobe output: %q", got)
 	}
 }
 

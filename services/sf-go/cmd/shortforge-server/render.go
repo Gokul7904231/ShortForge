@@ -328,8 +328,13 @@ func (s *server) runRender(jobID string, m *RenderManifest) {
 				continue
 			}
 		}
+		visualURL, err := s.resolveSceneVisual(jobID, p.Scene, i)
+		if err != nil {
+			fail("render", err)
+			return
+		}
 		shardPath := filepath.Join(renderDir, fmt.Sprintf("scene_%02d_%s.mp4", i, key[:12]))
-		task := s.enqueueShard(jobID, i, p.Frames, shardPath)
+		task := s.enqueueShard(jobID, i, p.Frames, shardPath, visualURL)
 		pending = append(pending, pendingShard{task: task, key: key, idx: i})
 		dirtyShards++
 		s.updateJob(jobID, func(j *jobState) {
@@ -634,7 +639,7 @@ func merkleKey(p *scenePlan) string {
 		hex.EncodeToString(visualSum[:]),
 		"sf-go-render@1.0.0",
 		hex.EncodeToString(layoutSum[:]),
-		"testsrc2-v1",
+		"real-visual-v1",
 		"x264_fast_v1",
 	}, "|")
 	sum := sha256.Sum256([]byte(payload))
