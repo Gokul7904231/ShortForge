@@ -4,8 +4,21 @@ import { Analytics } from "@vercel/analytics/next";
 import Script from "next/script";
 
 export const metadata = {
-  title: "ShortForge — Forge viral Shorts",
-  description: "Enterprise Automated Content Generation & Quality Orchestration Engine",
+  metadataBase: new URL("https://shortforge.gokul.software"),
+  title: "ShortForge — Autonomous AI Video Factory",
+  description: "Generate broadcast-grade vertical Shorts in seconds with distributed rendering and physical quality verification.",
+  openGraph: {
+    title: "ShortForge — Autonomous AI Video Factory",
+    description: "Generate broadcast-grade vertical Shorts in seconds with distributed rendering and physical quality verification.",
+    url: "https://shortforge.gokul.software",
+    siteName: "ShortForge",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "ShortForge — Autonomous AI Video Factory",
+    description: "Generate broadcast-grade vertical Shorts in seconds with distributed rendering and physical quality verification.",
+  },
   icons: {
     icon: [
       {
