@@ -265,11 +265,32 @@ export function cleanImageSearchKeywords(raw: string): string {
   return words.slice(0, 4).join(" ");
 }
 
+const ABSTRACT_FALLBACK_STOP_WORDS = new Set([
+  "history",
+  "origin",
+  "evolution",
+  "story",
+  "facts",
+  "science",
+  "mystery",
+  "secret",
+  "amazing",
+  "displaying",
+  "fast",
+  "modern",
+  "showing",
+]);
+
+const MAX_VISION_CHECKS_PER_QUERY = 4;
+
 export function buildSubjectFallbacks(promptText: string, topic: string): string[] {
   const combined = `${topic} ${promptText}`.toLowerCase();
-  const topicWords = cleanImageSearchKeywords(topic).split(/\s+/).filter(Boolean);
-  const promptWords = cleanImageSearchKeywords(promptText).split(/\s+/).filter(Boolean);
-  const words = [...topicWords, ...promptWords];
+  const topicWords = cleanImageSearchKeywords(topic)
+    .split(/\s+/)
+    .filter((w) => w && !ABSTRACT_FALLBACK_STOP_WORDS.has(w));
+  const promptWords = cleanImageSearchKeywords(promptText)
+    .split(/\s+/)
+    .filter((w) => w && !ABSTRACT_FALLBACK_STOP_WORDS.has(w));
   const out: string[] = [];
 
   if (/\bblack\s*holes?\b/i.test(combined)) out.push("black hole");
@@ -279,8 +300,12 @@ export function buildSubjectFallbacks(promptText: string, topic: string): string
   if (/\bdark\s*matter\b/i.test(combined)) out.push("dark matter");
   if (/\bevent\s*horizon\b/i.test(combined)) out.push("event horizon");
 
-  if (words.length >= 2) out.push(`${words[0]} ${words[1]}`);
-  if (words.length >= 1) out.push(words[0]);
+  // Prefer concrete 1–2 word noun phrases from the scene prompt first,
+  // avoiding abstract single-word topic fallbacks like "history".
+  if (promptWords.length >= 2) out.push(`${promptWords[0]} ${promptWords[1]}`);
+  if (promptWords.length >= 1) out.push(promptWords[0]);
+  if (topicWords.length >= 2) out.push(`${topicWords[0]} ${topicWords[1]}`);
+  if (topicWords.length >= 1) out.push(topicWords[0]);
 
   if (SPACE_SIGNAL_RE.test(combined)) {
     out.push("galaxy", "nebula", "space", "cosmos");
@@ -613,7 +638,7 @@ function buildProviders(
   if ((env.FLOOR03_CURATED_IMAGE_LIBRARY_URL || env.CURATED_IMAGE_LIBRARY_URL || "").trim()) {
     providers.push({ id: "curated", search: searchCurated });
   }
-  providers.push({ id: "picsum", search: searchPicsum });
+  // Never feed random picsum.photos images into subject-matched Vision Safety checks.
   return providers;
 }
 
@@ -716,8 +741,16 @@ export async function resolveFloor03PhotographicImage(
       }
       if (reachableUrls.length === 0) continue;
 
+      let visionChecks = 0;
       for (const url of reachableUrls) {
-        const verdict = await opts.verifySafety(url, { topic: opts.sceneRelevanceText });
+        if (visionChecks >= MAX_VISION_CHECKS_PER_QUERY) break;
+        visionChecks++;
+        let verdict = await opts.verifySafety(url, { topic: opts.sceneRelevanceText });
+        if (!verdict.safe && /429/.test(String(verdict.reason || ""))) {
+          const delayMs = 350 + Math.floor(Math.random() * 300);
+          await new Promise((r) => setTimeout(r, delayMs));
+          verdict = await opts.verifySafety(url, { topic: opts.sceneRelevanceText });
+        }
         if (verdict.safe) {
           return {
             url,

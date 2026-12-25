@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertFloor03PhysicalMediaProduced,
+  buildSubjectFallbacks,
   materializeFloor03Image,
   resolveFloor03PhotographicImage,
   setFloor03PhysicalMediaProduced,
@@ -161,6 +162,7 @@ describe("Floor 03 physical media realization", () => {
       logger: () => {},
     });
     expect(resolved.url).toBeUndefined();
+    expect(resolved.attempts.some((a) => a.provider === "picsum")).toBe(false);
 
     const handoff: Record<string, any> = {};
     expect(
@@ -217,5 +219,24 @@ describe("Floor 03 physical media realization", () => {
         timeoutMs: 100,
       }),
     ).rejects.toThrow(/too small|corrupt|format/i);
+  });
+
+  it("filters abstract stop-words and anchors fallbacks to concrete scene nouns", () => {
+    const fallbacks = buildSubjectFallbacks(
+      "retro computer terminal glowing green",
+      "history of the internet",
+    );
+    expect(fallbacks).not.toContain("history");
+    expect(fallbacks.some((q) => q.includes("retro") || q.includes("computer"))).toBe(true);
+
+    const phoneFallbacks = buildSubjectFallbacks(
+      "modern smartphone displaying fast",
+      "history of the internet",
+    );
+    expect(phoneFallbacks).not.toContain("history");
+    expect(phoneFallbacks).not.toContain("modern");
+    expect(phoneFallbacks).not.toContain("displaying");
+    expect(phoneFallbacks).not.toContain("fast");
+    expect(phoneFallbacks).toContain("smartphone");
   });
 });
