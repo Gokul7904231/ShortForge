@@ -124,27 +124,23 @@ func EncodeImageShardWithLayers(ctx context.Context, opts LayerOptions, outPath 
 		fontsDir = DefaultFontsDir
 	}
 
-	// Layer 1: Fast animated crop pan/drift (10% headroom, 5-10x faster than zoompan).
-	panW := (width * 11) / 10
-	panH := (height * 11) / 10
-	if panW%2 != 0 {
-		panW++
-	}
-	if panH%2 != 0 {
-		panH++
-	}
+	// Layer 1: Static centered cover (no left/right sin/cos pan).
 	bgChain := fmt.Sprintf(
-		"[0:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d:x='(iw-%d)*(0.5+0.45*sin(t*0.35))':y='(ih-%d)*(0.5+0.45*cos(t*0.25))',setsar=1",
-		panW, panH, width, height, width, height,
+		"[0:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1",
+		width, height, width, height,
 	)
 
-	// Layer 2: Mandatory dark top/bottom contrast scrim so white typography always reads cleanly.
-	topScrimH := (height * 28) / 100
-	botScrimY := (height * 62) / 100
-	botScrimH := height - botScrimY
-	scrim := fmt.Sprintf(",drawbox=x=0:y=0:w=%d:h=%d:color=0x060a14@0.48:t=fill,drawbox=x=0:y=%d:w=%d:h=%d:color=0x060a14@0.56:t=fill",
-		width, topScrimH, botScrimY, width, botScrimH,
-	)
+	// Layer 2: Only apply dark top/bottom scrim when compositing raw background + overlay;
+	// skip when encoding a pre-composited locked HTML template frame so frosted glass stays exact.
+	scrim := ""
+	if overlayPath != "" || assPath != "" {
+		topScrimH := (height * 28) / 100
+		botScrimY := (height * 62) / 100
+		botScrimH := height - botScrimY
+		scrim = fmt.Sprintf(",drawbox=x=0:y=0:w=%d:h=%d:color=0x060a14@0.48:t=fill,drawbox=x=0:y=%d:w=%d:h=%d:color=0x060a14@0.56:t=fill",
+			width, topScrimH, botScrimY, width, botScrimH,
+		)
+	}
 
 	args := []string{
 		"-y", "-hide_banner", "-loglevel", "error",
@@ -177,9 +173,9 @@ func EncodeImageShardWithLayers(ctx context.Context, opts LayerOptions, outPath 
 		"-filter_complex", strings.Join(filterParts, ";"),
 		"-map", "[vout]",
 		"-an",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M", "-pix_fmt", "yuv420p",
+		"-c:v", "libx264", "-tune", "stillimage", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M", "-pix_fmt", "yuv420p",
 		"-g", "30", "-keyint_min", "30", "-sc_threshold", "0",
-		"-r", strconv.Itoa(fps), "-vsync", "cfr",
+		"-r", strconv.Itoa(fps), "-vsync", "cfr", "-movflags", "+faststart",
 		"-frames:v", strconv.Itoa(frames),
 		outPath,
 	)

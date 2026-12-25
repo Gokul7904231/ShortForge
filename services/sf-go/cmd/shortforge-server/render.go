@@ -651,7 +651,7 @@ func merkleKey(p *scenePlan) string {
 		hex.EncodeToString(visualSum[:]),
 		"sf-go-render@1.0.0",
 		hex.EncodeToString(layoutSum[:]),
-		"real-visual-4layer-v2",
+		"locked-html-static-v4",
 		p.Scene.OverlayURL,
 		p.Scene.CaptionsAssURL,
 		"x264_fast_v1",
