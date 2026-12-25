@@ -299,4 +299,29 @@ describe("control plane render bridge", () => {
     expect(imageless.scenes[0].imageUrl).toBeUndefined();
     expect(imageless.scenes[1].imageUrl).toBeUndefined();
   });
+
+  it("extracts runtime F05 background { kind: 'image', value } into imageUrl and inherits onto facts_intro", () => {
+    const baseIntent: any = {
+      resolution: { width: 1080, height: 1920 },
+      fps: 30,
+      durationSeconds: 15,
+      tracks: { audioTracks: [] },
+    };
+    const manifest = buildControlPlaneManifest({
+      jobId: "job-bg-value-1",
+      renderIntent: baseIntent,
+      scenes: [
+        { scene_id: "facts_intro", duration_seconds: 2 },
+        {
+          scene_id: "fact_1",
+          duration_seconds: 5,
+          background: { kind: "image", value: "https://upload.wikimedia.org/example-fact1.jpg" },
+        },
+        { scene_id: "facts_outro", duration_seconds: 2 },
+      ],
+    });
+    expect(manifest.scenes[0].imageUrl).toBe("https://upload.wikimedia.org/example-fact1.jpg");
+    expect(manifest.scenes[1].imageUrl).toBe("https://upload.wikimedia.org/example-fact1.jpg");
+    expect(manifest.scenes[2].imageUrl).toBe("https://upload.wikimedia.org/example-fact1.jpg");
+  });
 });

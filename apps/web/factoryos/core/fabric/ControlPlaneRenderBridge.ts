@@ -146,7 +146,11 @@ function normalizeScene(raw: any): ControlPlaneScenePayload {
   }
   if (typeof raw?.audio_path === "string" && raw.audio_path) scene.audio_path = raw.audio_path;
   if (typeof raw?.audio_url === "string" && raw.audio_url) scene.audio_url = raw.audio_url;
-  if (typeof raw?.imageUrl === "string" && raw.imageUrl) scene.imageUrl = raw.imageUrl;
+  if (typeof raw?.imageUrl === "string" && raw.imageUrl) {
+    scene.imageUrl = raw.imageUrl;
+  } else if (raw?.background && typeof raw.background === "object" && typeof raw.background.value === "string" && raw.background.value.trim()) {
+    scene.imageUrl = raw.background.value.trim();
+  }
   if (raw?.background !== undefined) scene.background = raw.background;
   return scene;
 }
@@ -180,7 +184,7 @@ export function buildControlPlaneManifest(params: {
     const bg = s.background as Record<string, unknown> | string | undefined;
     if (typeof bg === "string" && bg.trim()) return bg.trim();
     if (bg && typeof bg === "object") {
-      for (const k of ["imageUrl", "image_url", "url", "path"] as const) {
+      for (const k of ["imageUrl", "image_url", "url", "path", "value"] as const) {
         const v = bg[k];
         if (typeof v === "string" && v.trim()) return v.trim();
       }
