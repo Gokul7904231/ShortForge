@@ -8,6 +8,7 @@ import type { RenderArtifact, RenderIntent } from "../contracts/RenderIntentCont
 import type { LocalRenderIntent } from "../render/LocalRenderAdapter";
 import type { ExecutionReceipt } from "../compute/contracts/ComputeContracts";
 import { writeSceneOverlayPng } from "./SceneOverlayRenderer";
+import { renderLockedTemplateFrames, type LockedEditorialState, type LockedQuizState, type LockedRenderRequest } from "./LockedTemplateRenderer";
 
 export interface ControlPlaneRenderTelemetry {
   floors?: Record<string, string>;
@@ -370,17 +371,120 @@ export async function wakeControlPlaneWorkers(url = getControlPlaneUrl()): Promi
   });
 }
 
+async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderManifest): Promise<ControlPlaneRenderManifest> {
+  if (process.env.SF_LOCKED_TEMPLATES === "0") return manifest;
+  const chromePath = process.env.CHROMIUM_PATH || "/usr/bin/chromium";
+  if (!fs.existsSync(chromePath)) return manifest;
+  const scenes = manifest.scenes || [];
+  if (scenes.length === 0) return manifest;
+
+  const isQuiz = scenes.some((s) => {
+    const shot = Array.isArray(s.shots) ? s.shots[0] : undefined;
+    const opts = shot?.props?.options;
+    return /quiz/i.test(s.scene_id) || (Array.isArray(opts) && opts.length > 0);
+  });
+  const kind = isQuiz ? "quiz" : "editorial";
+  const safeId = String(manifest.jobId || "job").replace(/[^a-zA-Z0-9._-]+/g, "_");
+  const outDir = path.join(process.cwd(), "data", "renders", "locked_frames", safeId);
+
+  const requests: LockedRenderRequest[] = [];
+  const questionIndices: number[] = [];
+  let qCounter = 0;
+  for (const s of scenes) {
+    const r = String(s.shots?.[0]?.recipe_id || s.scene_id || "").toUpperCase();
+    if (/QUESTION/.test(r) || (Array.isArray(s.shots?.[0]?.props?.options) && !/COUNTDOWN|REVEAL|EXPLANATION/.test(r))) {
+      qCounter++;
+    }
+    questionIndices.push(Math.max(1, qCounter));
+  }
+  const totalQ = Math.max(1, qCounter);
+
+  scenes.forEach((s, idx) => {
+    const shot = Array.isArray(s.shots) ? s.shots[0] : undefined;
+    const p = (shot?.props && typeof shot.props === "object" ? shot.props : {}) as Record<string, unknown>;
+    const id = String(shot?.recipe_id || s.scene_id || "").toUpperCase();
+    const outPath = path.join(outDir, `scene_${String(idx).padStart(2, "0")}.png`);
+
+    if (kind === "quiz") {
+      let mode: LockedQuizState["mode"] = "QUESTION";
+      if (/INTRO/.test(id) && idx === 0) mode = "INTRO";
+      else if (/OUTRO/.test(id) || (idx === scenes.length - 1 && !Array.isArray(p.options))) mode = "OUTRO";
+      else if (/COUNTDOWN/.test(id)) mode = "COUNTDOWN";
+      else if (/REVEAL/.test(id)) mode = "ANSWER_REVEAL";
+      else if (/EXPLANATION/.test(id)) mode = "EXPLANATION";
+
+      const rawOpts = Array.isArray(p.options) ? p.options : [];
+      const options = rawOpts.map((o) => (typeof o === "string" ? o : String((o as any)?.text ?? ""))).filter(Boolean).slice(0, 4);
+      const rawIdx = p.correctIndex ?? p.correct_index ?? p.correctOptionIndex;
+      const correctIndex = typeof rawIdx === "number" ? rawIdx : undefined;
+
+      requests.push({
+        outputPath: outPath,
+        state: {
+          mode,
+          backgroundUrl: s.imageUrl,
+          category: typeof p.category === "string" ? p.category : "QUIZ",
+          title: typeof p.title === "string" ? p.title : (mode === "OUTRO" ? "QUIZ COMPLETED" : manifest.localRenderIntent?.title || "QUIZ"),
+          subtitle: typeof p.subtitle === "string" ? p.subtitle : (mode === "OUTRO" ? `How many did you get right out of ${totalQ}?` : `Can you score ${totalQ} out of ${totalQ}?`),
+          cta: typeof p.cta === "string" ? p.cta : "Comment your score & Subscribe!",
+          questionIndex: questionIndices[idx],
+          totalQuestions: totalQ,
+          question: String(p.question || p.headline || s.narration_text || ""),
+          options,
+          correctIndex,
+          countdownValue: typeof p.countdownValue === "number" ? p.countdownValue : 3,
+          explanation: typeof p.explanation === "string" ? p.explanation : undefined,
+        },
+      });
+    } else {
+      const stateType: LockedEditorialState["stateType"] = /INTRO/.test(id) && idx === 0 ? "INTRO" : /OUTRO/.test(id) ? "OUTRO" : "BEAT";
+      requests.push({
+        outputPath: outPath,
+        state: {
+          mode: /history/i.test(s.scene_id) ? "history" : "facts",
+          stateType,
+          backgroundUrl: s.imageUrl,
+          category: typeof p.category === "string" ? p.category : undefined,
+          title: typeof p.title === "string" ? p.title : String(p.headline || s.narration_text || ""),
+          subtitle: typeof p.subtitle === "string" ? p.subtitle : "",
+          beatIndex: idx + 1,
+          totalBeats: scenes.length,
+          headline: String(p.headline || p.title || s.narration_text || ""),
+          body: String(p.body || s.narration_text || ""),
+          source: typeof p.source === "string" ? p.source : undefined,
+        },
+      });
+    }
+  });
+
+  const framePaths = await renderLockedTemplateFrames(kind, requests);
+  const updatedScenes = scenes.map((s, idx) => ({
+    ...s,
+    imageUrl: framePaths[idx],
+    overlayUrl: undefined,
+    captionsAssUrl: undefined,
+  }));
+  return {
+    ...manifest,
+    scenes: updatedScenes,
+    ...(manifest.localRenderIntent
+      ? { localRenderIntent: { ...manifest.localRenderIntent, scenes: updatedScenes } }
+      : {}),
+  };
+}
+
 export async function submitControlPlaneRender(
   manifest: ControlPlaneRenderManifest,
   url = getControlPlaneUrl(),
 ): Promise<ControlPlaneRenderJob> {
+  const effectiveManifest = await materializeLockedTemplateManifest(manifest);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   try {
     const res = await fetch(`${url}/api/v1/render`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders() },
-      body: JSON.stringify(manifest),
+      body: JSON.stringify(effectiveManifest),
       signal: controller.signal,
     });
     const text = await res.text();
