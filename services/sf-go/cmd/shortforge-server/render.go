@@ -692,7 +692,7 @@ func probeMediaInfo(ctx context.Context, path string) (durationSec float64, hasA
 		return 0, false, false, fmt.Errorf("ffprobe failed for %s: %w: %s", path, runErr, strings.TrimSpace(string(out)))
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		tok := strings.TrimSpace(line)
+		tok := strings.Trim(strings.TrimSpace(line), ",")
 		switch tok {
 		case "audio":
 			hasAudio = true

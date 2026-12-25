@@ -172,9 +172,10 @@ func EncodeImageShardWithLayers(ctx context.Context, opts LayerOptions, outPath 
 		curLabel = nextLabel
 	}
 
+	filterParts = append(filterParts, fmt.Sprintf("[%s]format=yuv420p[vout]", curLabel))
 	args = append(args,
 		"-filter_complex", strings.Join(filterParts, ";"),
-		"-map", "["+curLabel+"]",
+		"-map", "[vout]",
 		"-an",
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "4M", "-bufsize", "8M", "-pix_fmt", "yuv420p",
 		"-g", "30", "-keyint_min", "30", "-sc_threshold", "0",
