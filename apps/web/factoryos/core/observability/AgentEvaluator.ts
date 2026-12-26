@@ -104,6 +104,30 @@ function percentile95(values: number[]): number | null {
   return Math.round(sorted[idx]);
 }
 
+export function computeHealthStatus(input: {
+  totalRuns: number;
+  successRatePct: number | null;
+  evalPassRatePct: number | null;
+  retryRate: number;
+}): AgentScorecard["status"] {
+  if (input.totalRuns <= 0) return "NO_DATA";
+  const { successRatePct, evalPassRatePct, retryRate } = input;
+  const below = (value: number | null, threshold: number): boolean =>
+    value !== null && value < threshold;
+
+  if (below(successRatePct, 80) || below(evalPassRatePct, 80)) {
+    return "FAILING";
+  }
+  if (
+    below(successRatePct, 95) ||
+    below(evalPassRatePct, 95) ||
+    retryRate > 0.2
+  ) {
+    return "DEGRADED";
+  }
+  return "HEALTHY";
+}
+
 export function computeScorecard(
   agentId: string,
   window: AgentObservabilityWindow,
@@ -134,17 +158,13 @@ export function computeScorecard(
       ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
       : null;
 
-  let status: AgentScorecard["status"] = "NO_DATA";
-  if (totalRuns > 0) {
-    const retryRate = retries / totalRuns;
-    if ((evalPassRatePct ?? successRatePct ?? 0) >= 95 && retryRate <= 0.2) {
-      status = "HEALTHY";
-    } else if ((evalPassRatePct ?? successRatePct ?? 0) >= 75) {
-      status = "DEGRADED";
-    } else {
-      status = "FAILING";
-    }
-  }
+  const retryRate = totalRuns > 0 ? retries / totalRuns : 0;
+  const status = computeHealthStatus({
+    totalRuns,
+    successRatePct,
+    evalPassRatePct,
+    retryRate,
+  });
 
   return {
     agentId,

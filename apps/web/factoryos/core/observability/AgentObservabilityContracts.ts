@@ -9,22 +9,9 @@ export type AgentObservabilityWindow = "24h" | "7d";
 
 export type AgentRunStatus = "RUNNING" | "SUCCEEDED" | "FAILED";
 
-export const KNOWN_AGENT_IDS = [
-  "floor00-analyst",
-  "floor01-strategy",
-  "floor02-scripting",
-  "script-agent",
-  "quiz-corrector-agent",
-  "floor03-image-resolver",
-  "floor04-tts",
-  "floor05-timeline",
-  "floor06-rendering",
-  "ControlPlaneRenderBridge",
-  "F06-render-dispatch",
-  "F07-verifier",
-] as const;
-
-export type KnownAgentId = (typeof KNOWN_AGENT_IDS)[number];
+export type KnownAgentId =
+  (typeof import("./AgentTelemetryStore").KNOWN_AGENT_IDS)[number];
+export { KNOWN_AGENT_IDS } from "./AgentTelemetryStore";
 
 export interface AgentRunError {
   name: string;

@@ -18,6 +18,19 @@ import { exportEvalToLangfuse, exportRunToLangfuse } from "./LangfuseExporter";
 
 const RING_CAPACITY = 500;
 
+// Canonical tracked agents: keep aligned with emitted agentIds to avoid
+// NO_DATA alias rows duplicating active floors on the observability scorecard.
+export const KNOWN_AGENT_IDS = [
+  "floor01-strategy",
+  "floor02-scripting",
+  "floor03-image-resolver",
+  "floor04-tts",
+  "floor05-timeline",
+  "floor06-rendering",
+  "F06-render-dispatch",
+  "F07-verifier",
+] as const;
+
 export class AgentTelemetryStore {
   private static instance: AgentTelemetryStore | null = null;
   private runs: AgentRunRecord[] = [];

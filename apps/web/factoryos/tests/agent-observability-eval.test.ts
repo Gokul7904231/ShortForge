@@ -4,7 +4,7 @@ import {
   extractTokenUsage,
   withAgentTelemetry,
 } from "../core/observability/AgentRunInstrumentor";
-import { computeScorecard } from "../core/observability/AgentEvaluator";
+import { computeHealthStatus, computeScorecard } from "../core/observability/AgentEvaluator";
 import { TELEMETRY_REDACTED } from "../core/observability/AgentObservabilityRedaction";
 import {
   buildLangfuseTraceUrl,
@@ -103,6 +103,57 @@ describe("agent observability & deterministic Tier A evals", () => {
     expect(sc.totalRuns).toBe(2);
     expect(sc.evalPassRatePct).toBe(50);
     expect(sc.status).toBe("FAILING");
+  });
+
+  it("marks scorecard failing/degraded when either success or eval rate is low", () => {
+    expect(
+      computeHealthStatus({
+        totalRuns: 10,
+        successRatePct: 50,
+        evalPassRatePct: 100,
+        retryRate: 0,
+      }),
+    ).toBe("FAILING");
+    expect(
+      computeHealthStatus({
+        totalRuns: 10,
+        successRatePct: 100,
+        evalPassRatePct: 50,
+        retryRate: 0,
+      }),
+    ).toBe("FAILING");
+    expect(
+      computeHealthStatus({
+        totalRuns: 10,
+        successRatePct: 90,
+        evalPassRatePct: 100,
+        retryRate: 0,
+      }),
+    ).toBe("DEGRADED");
+    expect(
+      computeHealthStatus({
+        totalRuns: 10,
+        successRatePct: 100,
+        evalPassRatePct: 100,
+        retryRate: 0.25,
+      }),
+    ).toBe("DEGRADED");
+    expect(
+      computeHealthStatus({
+        totalRuns: 10,
+        successRatePct: 96,
+        evalPassRatePct: null,
+        retryRate: 0.1,
+      }),
+    ).toBe("HEALTHY");
+    expect(
+      computeHealthStatus({
+        totalRuns: 0,
+        successRatePct: null,
+        evalPassRatePct: null,
+        retryRate: 0,
+      }),
+    ).toBe("NO_DATA");
   });
 
   it("exports redacted runs and Go spans via OTLP and Tier A scores to Langfuse", async () => {
