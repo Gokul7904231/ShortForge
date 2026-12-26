@@ -367,12 +367,19 @@ func (s *server) handleRenderSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	var m RenderManifest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "RENDER_MANIFEST_INVALID: " + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":  "MANIFEST_SCHEMA_REJECTED",
+			"detail": err.Error(),
+		})
 		return
 	}
 	if err := m.Validate(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":  "MANIFEST_SCHEMA_REJECTED",
+			"detail": err.Error(),
+		})
 		return
 	}
 	m.JobID = strings.TrimSpace(m.JobID)

@@ -42,6 +42,7 @@ type Receipt struct {
 }
 
 type RenderManifest struct {
+	SchemaVersion     string             `json:"schemaVersion,omitempty"`
 	JobID             string             `json:"jobId"`
 	ManifestVersion   string             `json:"manifestVersion,omitempty"`
 	Scenes            []RenderScene      `json:"scenes,omitempty"`

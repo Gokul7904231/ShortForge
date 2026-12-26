@@ -256,6 +256,19 @@ describe("Floor 03 physical media realization", () => {
     expect(fallbacks).toContain("deep ocean underwater");
   });
 
+  it("strips non-photographic media-type terms like 'animated diagram'", () => {
+    const queries = buildFloor03QueryCandidates({
+      promptText: "animated diagram two tectonic plates",
+      topic: "earthquakes geology",
+    });
+    expect(queries.length).toBeGreaterThan(0);
+    for (const q of queries) {
+      expect(q).not.toMatch(/\b(animated|diagram|schematic|infographic|chart|vector|illustration|clipart|cartoon|3d render)\b/i);
+      expect(q.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(2);
+    }
+    expect(queries.some((q) => q.includes("tectonic plates"))).toBe(true);
+  });
+
   it("keeps every candidate multi-word and topic-grounded without trailing verbs", () => {
     const candidates = buildFloor03QueryCandidates({
       promptText: "marina trench dives rapidly down water",

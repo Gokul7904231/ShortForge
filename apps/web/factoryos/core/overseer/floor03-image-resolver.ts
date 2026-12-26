@@ -308,9 +308,13 @@ const ABSTRACT_FALLBACK_STOP_WORDS = new Set([
   "mystery", "secret", "amazing", "modern",
 ]);
 
+const NON_PHOTO_MEDIA_RE =
+  /\b(animated\s+diagrams?|diagrams?|schematics?|infographics?|charts?|vectors?|illustrations?|cliparts?|cartoons?|3d\s+renders?)\b/gi;
+
 function extractMeaningfulQueryWords(raw: string): string[] {
   return String(raw || "")
     .toLowerCase()
+    .replace(NON_PHOTO_MEDIA_RE, " ")
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 2 && !/^\d+$/.test(w) && !QUERY_NOISE_WORDS.has(w))

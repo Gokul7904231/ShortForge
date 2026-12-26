@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "okf:authority": "vitest run factoryos/tests/authority-charter-drift.test.ts",
     "test": "vitest run --config vitest.config.ts",
+    "test:golden": "vitest run --config vitest.config.ts factoryos/tests/golden-agent-evals.test.ts",
     "verify:ci": "npm run typecheck && npm test",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "audit": "node scripts/check-cloudflare-free.mjs",
