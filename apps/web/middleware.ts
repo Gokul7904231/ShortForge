@@ -164,8 +164,31 @@ export function middleware(request: NextRequest) {
       !!providedSecret &&
       constantTimeEqualEdge(providedSecret, cronSecret));
 
-  const isAuthenticated = !!sessionCookie || isSecretKeyValid;
-  const sessionRole = resolveSessionRole(sessionCookie, isSecretKeyValid);
+  // Server-to-server observability proxy from Vercel to box1: the route handler
+  // validates the same header. Never accept it on Vercel itself.
+  const isObservabilityRoute =
+    pathname === "/api/admin/observability" || pathname.startsWith("/api/admin/observability/");
+  const proxySecretHeader = (request.headers.get("x-mission-intake-secret") || "").trim();
+  const observabilitySecrets = [
+    process.env.MISSION_INTAKE_SECRET,
+    process.env.INSTABOX_CONTROL_PLANE_ADMIN_SECRET,
+    secretKey,
+  ].filter((v): v is string => Boolean(v && v.trim()));
+  const isObservabilityInternalAuth =
+    !process.env.VERCEL &&
+    isObservabilityRoute &&
+    (observabilitySecrets.some(
+      (secret) => !!proxySecretHeader && constantTimeEqualEdge(proxySecretHeader, secret)
+    ) ||
+      observabilitySecrets.some(
+        (secret) => !!providedSecret && constantTimeEqualEdge(providedSecret, secret)
+      ));
+
+  const isAuthenticated = !!sessionCookie || isSecretKeyValid || isObservabilityInternalAuth;
+  const sessionRole = resolveSessionRole(
+    sessionCookie,
+    isSecretKeyValid || isObservabilityInternalAuth,
+  );
 
   // 4. HARD PRODUCT BOUNDARY: Server-side Gate for Internal FactoryOS Operator Surfaces
   // Enforces that BASIC creators cannot access workflows, DAGs, models, benchmarks, runtime, SRE, or operator controls.

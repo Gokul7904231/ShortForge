@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { verifyAuthAndRole } from "@/lib/auth/auth";
 import type { MissionTraceView } from "@/factoryos/core/observability/AgentObservabilityContracts";
 import { AgentTelemetryStore } from "@/factoryos/core/observability/AgentTelemetryStore";
 import {
@@ -10,28 +9,45 @@ import {
   buildLangfuseTraceUrl,
   isLangfuseConfigured,
 } from "@/factoryos/core/observability/LangfuseExporter";
+import {
+  authorizeObservabilityAdmin,
+  proxyObservabilityToOrchestrator,
+} from "@/factoryos/core/observability/ObservabilityAdminGateway";
 
 export const dynamic = "force-dynamic";
-
-function authErrorStatus(err: unknown): number {
-  const msg = err instanceof Error ? err.message : "";
-  if (msg.includes("Unauthorized") || msg.includes("missing") || msg.includes("token")) return 401;
-  if (msg.includes("Forbidden") || msg.includes("Role") || msg.includes("ADMIN")) return 403;
-  return 500;
-}
 
 export async function GET(
   req: Request,
   context: { params: Promise<{ missionId: string }> },
 ) {
-  try {
-    await verifyAuthAndRole(req, "ADMIN");
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Unauthorized";
-    return NextResponse.json({ error: msg }, { status: authErrorStatus(err) });
+  const auth = await authorizeObservabilityAdmin(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
 
   const { missionId } = await context.params;
+  const url = new URL(req.url);
+  const proxied = await proxyObservabilityToOrchestrator(
+    req,
+    `${url.pathname}${url.search}`,
+    {
+      missionId,
+      generatedAt: new Date().toISOString(),
+      dataSource: "memory",
+      langfuseConfigured: isLangfuseConfigured(),
+      langfuseTraceUrl: null,
+      totalRuns: 0,
+      totalEvals: 0,
+      failedRuns: 0,
+      agents: [],
+      durationMs: null,
+      runs: [],
+      evals: [],
+      timeline: [],
+      goTrace: null,
+    },
+  );
+  if (proxied) return proxied;
   const store = AgentTelemetryStore.getInstance();
   const runs = store.getRunsForMission(missionId);
   const evals = store.getEvalsForMission(missionId);

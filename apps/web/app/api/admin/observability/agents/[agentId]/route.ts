@@ -1,33 +1,42 @@
 import { NextResponse } from "next/server";
-import { verifyAuthAndRole } from "@/lib/auth/auth";
 import type { AgentSnapshot } from "@/factoryos/core/observability/AgentObservabilityContracts";
 import { AgentTelemetryStore } from "@/factoryos/core/observability/AgentTelemetryStore";
 import { computeScorecard } from "@/factoryos/core/observability/AgentEvaluator";
+import {
+  authorizeObservabilityAdmin,
+  proxyObservabilityToOrchestrator,
+} from "@/factoryos/core/observability/ObservabilityAdminGateway";
 
 export const dynamic = "force-dynamic";
-
-function authErrorStatus(err: unknown): number {
-  const msg = err instanceof Error ? err.message : "";
-  if (msg.includes("Unauthorized") || msg.includes("missing") || msg.includes("token")) return 401;
-  if (msg.includes("Forbidden") || msg.includes("Role") || msg.includes("ADMIN")) return 403;
-  return 500;
-}
 
 export async function GET(
   req: Request,
   context: { params: Promise<{ agentId: string }> },
 ) {
-  try {
-    await verifyAuthAndRole(req, "ADMIN");
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Unauthorized";
-    return NextResponse.json({ error: msg }, { status: authErrorStatus(err) });
+  const auth = await authorizeObservabilityAdmin(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
 
   const { agentId } = await context.params;
   const url = new URL(req.url);
   const rawLimit = Number(url.searchParams.get("limit") ?? 25);
   const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, rawLimit), 100) : 25;
+
+  const proxied = await proxyObservabilityToOrchestrator(
+    req,
+    `${url.pathname}${url.search}`,
+    {
+      agentId,
+      window: "24h",
+      generatedAt: new Date().toISOString(),
+      dataSource: "memory",
+      scorecard: computeScorecard(agentId, "24h", [], []),
+      runs: [],
+      evals: [],
+    },
+  );
+  if (proxied) return proxied;
 
   const store = AgentTelemetryStore.getInstance();
   const runs = store.getRunsForAgent(agentId, limit);

@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { verifyAuthAndRole } from "@/lib/auth/auth";
 import {
   KNOWN_AGENT_IDS,
   type AgentObservabilitySummary,
@@ -16,27 +15,51 @@ import {
   isLangfuseConfigured,
   resolveAgentTraceId,
 } from "@/factoryos/core/observability/LangfuseExporter";
+import {
+  authErrorStatus,
+  authorizeObservabilityAdmin,
+  proxyObservabilityToOrchestrator,
+} from "@/factoryos/core/observability/ObservabilityAdminGateway";
 
 export const dynamic = "force-dynamic";
 
-function authErrorStatus(err: unknown): number {
-  const msg = err instanceof Error ? err.message : "";
-  if (msg.includes("Unauthorized") || msg.includes("missing") || msg.includes("token")) return 401;
-  if (msg.includes("Forbidden") || msg.includes("Role") || msg.includes("ADMIN")) return 403;
-  return 500;
-}
-
 export async function GET(req: Request) {
-  try {
-    await verifyAuthAndRole(req, "ADMIN");
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Unauthorized";
-    return NextResponse.json({ error: msg }, { status: authErrorStatus(err) });
+  const auth = await authorizeObservabilityAdmin(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
 
   const url = new URL(req.url);
   const windowParam: AgentObservabilityWindow =
     url.searchParams.get("window") === "7d" ? "7d" : "24h";
+
+  const proxied = await proxyObservabilityToOrchestrator(
+    req,
+    `${url.pathname}${url.search}`,
+    {
+      window: windowParam,
+      generatedAt: new Date().toISOString(),
+      dataSource: "memory",
+      langfuseTraceUrl: null,
+      kpis: {
+        totalRuns: 0,
+        succeededRuns: 0,
+        failedRuns: 0,
+        successRatePct: null,
+        evalCount: 0,
+        evalPassRatePct: null,
+        avgLatencyMs: null,
+        activeAgents: 0,
+        missions: 0,
+      },
+      scorecards: [],
+      recentRuns: [],
+      recentEvals: [],
+      xray: null,
+    },
+  );
+  if (proxied) return proxied;
+
   const windowMs = windowParam === "7d" ? 7 * 86_400_000 : 86_400_000;
   const sinceMs = Date.now() - windowMs;
 
