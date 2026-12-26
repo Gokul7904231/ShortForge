@@ -231,11 +231,38 @@ const COMPLIANT_USER_AGENT =
   "ShortForge/1.0 (https://shortforge.gokul.software; contact: ops@shortforge.gokul.software)";
 
 const QUERY_NOISE_WORDS = new Set([
-  "visual", "close", "closeup", "up", "of", "the", "a", "an", "and", "or", "in", "on", "with",
-  "cinematic", "archival", "footage", "high", "quality", "crisp", "focus", "background",
-  "sudden", "bursts", "dark", "blue", "glowing", "scene", "image", "photo", "4k", "hd",
-  "camera", "photorealistic", "exploration", "sphere", "realistic", "shot", "render", "style",
-  "dramatic", "ultra", "detailed", "footage", "clip", "view", "looking",
+  // Articles, prepositions, conjunctions, pronouns, auxiliaries.
+  "a", "an", "the", "and", "or", "but", "nor", "if", "then", "than", "so",
+  "of", "to", "for", "with", "without", "in", "on", "at", "by", "from",
+  "into", "onto", "over", "under", "down", "up", "out", "off", "about",
+  "across", "through", "between", "within", "around", "inside", "outside",
+  "as", "is", "are", "was", "were", "be", "been", "being", "it", "its",
+  "this", "that", "these", "those", "you", "your", "we", "our", "they",
+  "their", "he", "she", "his", "her", "who", "what", "which", "when",
+  "where", "why", "how", "not", "no", "yes", "can", "will", "just", "very",
+  "more", "most", "some", "any", "all", "each", "every", "other", "another",
+  "such", "only", "also", "while",
+  // Prompt/camera/scene scaffolding that does not help image search.
+  "visual", "close", "closeup", "image", "scene", "shot", "clip", "view",
+  "looking", "background", "foreground", "cinematic", "archival", "footage",
+  "high", "quality", "crisp", "focus", "camera", "photorealistic",
+  "realistic", "exploration", "sphere", "render", "style", "dramatic",
+  "ultra", "detailed", "4k", "hd", "aspect", "ratio", "resolution", "visuals",
+  // Scene-role and action/filler words that produce generic queries.
+  "illustrating", "illustrates", "showing", "shows", "displaying",
+  "displays", "depicting", "depicts", "appearing", "appears", "featuring",
+  "features", "revealing", "reveals", "creates", "creating", "moves",
+  "moving", "dives", "dive", "diving", "rapidly", "quickly", "slowly",
+  "fast", "paced", "montage", "generic", "blurred", "blur",
+  "curiosity", "hook", "intro", "introduction", "outro", "opening",
+  "closing", "call", "action", "cta", "final", "score", "scoreboard",
+  "conclusion", "reveal", "challenge", "quiz", "trivia",
+  // Command/request verbs and abstract visual-card filler.
+  "generate", "generates", "generated", "produce", "produces", "produced",
+  "attention", "grabbing", "framing", "central", "question", "energetic",
+  "zoom", "kinetic", "typography", "highlight", "neon", "imagery",
+  "showcasing", "verified", "massive", "numerical", "comparative",
+  "statistical", "bleed", "payoff", "engagement", "loop", "card",
 ]);
 
 const SPACE_SIGNAL_RE =
@@ -259,88 +286,195 @@ function normalizeTopicToken(token: string): string {
 }
 
 export function cleanImageSearchKeywords(raw: string): string {
-  const words = String(raw || "")
+  return extractMeaningfulQueryWords(raw).slice(0, 4).join(" ");
+}
+
+const MAX_VISION_CHECKS_PER_QUERY = 4;
+const OCEAN_THEME_RE =
+  /\b(ocean|trench|marina|mariana|marine|underwater|sea|abyss|submarine|reef|coral)\b/i;
+const OCEAN_MISNOMER_RE = /\b(trench|abyss|underwater)\b/i;
+const PARIS_LANDMARK_RE = /\b(paris|eiffel|landmark|monument)\b/i;
+const HERO_SCENE_PROMPT_RE =
+  /\b(curiosity hook|opening hook|intro|introduction|outro|call to action|cta|final score|score reveal|closing|conclusion|payoff)\b/i;
+const HERO_SCENE_ROLE_RE =
+  /\b(hook|intro|introduction|outro|cta|closing|conclusion|payoff)\b/i;
+const TOPIC_COMMAND_NOISE_WORDS = new Set([
+  "generate", "generates", "generated", "produce", "produces", "produced",
+  "create", "creates", "created", "make", "makes", "build", "builds",
+  "video", "videos", "short", "shorts", "factory", "job", "jobs",
+]);
+const ABSTRACT_FALLBACK_STOP_WORDS = new Set([
+  "history", "origin", "origins", "evolution", "story", "stories", "facts",
+  "mystery", "secret", "amazing", "modern",
+]);
+
+function extractMeaningfulQueryWords(raw: string): string[] {
+  return String(raw || "")
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
-    .filter((w) => w.length > 2 && !QUERY_NOISE_WORDS.has(w))
+    .filter((w) => w.length >= 2 && !/^\d+$/.test(w) && !QUERY_NOISE_WORDS.has(w))
     .map(normalizeTopicToken);
-  return words.slice(0, 4).join(" ");
 }
 
-const ABSTRACT_FALLBACK_STOP_WORDS = new Set([
-  "history",
-  "origin",
-  "evolution",
-  "story",
-  "facts",
-  "science",
-  "mystery",
-  "secret",
-  "amazing",
-  "displaying",
-  "fast",
-  "modern",
-  "showing",
-]);
+function extractTopicQueryWords(topic: string): string[] {
+  return extractMeaningfulQueryWords(topic).filter(
+    (w) => !TOPIC_COMMAND_NOISE_WORDS.has(w) && !ABSTRACT_FALLBACK_STOP_WORDS.has(w),
+  );
+}
 
-const MAX_VISION_CHECKS_PER_QUERY = 4;
+function extractPromptQueryWords(promptText: string): string[] {
+  return extractMeaningfulQueryWords(promptText).filter(
+    (w) => !ABSTRACT_FALLBACK_STOP_WORDS.has(w),
+  );
+}
 
-export function buildSubjectFallbacks(promptText: string, topic: string): string[] {
-  const combined = `${topic} ${promptText}`.toLowerCase();
-  const topicWords = cleanImageSearchKeywords(topic)
-    .split(/\s+/)
-    .filter((w) => w && !ABSTRACT_FALLBACK_STOP_WORDS.has(w));
-  const promptWords = cleanImageSearchKeywords(promptText)
-    .split(/\s+/)
-    .filter((w) => w && !ABSTRACT_FALLBACK_STOP_WORDS.has(w));
+function normalizeContextWords(words: string[], combined: string): string[] {
+  const oceanTrench = OCEAN_THEME_RE.test(combined) && OCEAN_MISNOMER_RE.test(combined);
+  const seen = new Set<string>();
   const out: string[] = [];
+  for (const word of words) {
+    const normalized =
+      oceanTrench && (word === "marina" || word === "mariana") ? "ocean" : word;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
 
+function isGroundedFloor03Query(query: string): boolean {
+  return extractMeaningfulQueryWords(query).length >= 2;
+}
+
+function uniqueGroundedFloor03Queries(queries: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of queries) {
+    const query = String(raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+    if (!query || seen.has(query) || !isGroundedFloor03Query(query)) continue;
+    seen.add(query);
+    out.push(query);
+  }
+  return out;
+}
+
+function isHeroFloor03Scene(promptText: string, sceneRole?: string): boolean {
+  return (
+    HERO_SCENE_PROMPT_RE.test(promptText) ||
+    HERO_SCENE_ROLE_RE.test(String(sceneRole || "").toLowerCase())
+  );
+}
+
+function buildTopicGroundedPhrase(topicWords: string[], combined: string): string {
+  if (topicWords.length === 0) return "";
+  if (
+    topicWords.length === 1 &&
+    PARIS_LANDMARK_RE.test(combined) &&
+    topicWords[0] === "paris"
+  ) {
+    return "paris landmark";
+  }
+  if (topicWords.length >= 2) {
+    const phrase = topicWords.slice(0, 3).join(" ");
+    return phrase === "ocean trench" ? "deep ocean trench" : phrase;
+  }
+  const only = topicWords[0];
+  if (OCEAN_THEME_RE.test(combined)) return `${only} underwater`;
+  if (SPACE_SIGNAL_RE.test(combined)) return `${only} space`;
+  if (PARIS_LANDMARK_RE.test(combined)) return `${only} landmark`;
+  return `${only} ${only.includes("landscape") ? "scenery" : "landscape"}`;
+}
+
+function buildPromptSubjectQueries(promptWords: string[]): string[] {
+  if (promptWords.length < 2) return [];
+  return [2, 3, 4]
+    .filter((n) => promptWords.length >= n)
+    .map((n) => promptWords.slice(0, n).join(" "));
+}
+
+function buildCueGroundedQueries(combined: string): string[] {
+  const out: string[] = [];
   if (/\bblack\s*holes?\b/i.test(combined)) out.push("black hole");
   if (/\bsolar\s*system\b/i.test(combined)) out.push("solar system");
   if (/\bmilky\s*way\b/i.test(combined)) out.push("milky way");
-  if (/\bdeep\s*space\b/i.test(combined)) out.push("deep space");
   if (/\bdark\s*matter\b/i.test(combined)) out.push("dark matter");
   if (/\bevent\s*horizon\b/i.test(combined)) out.push("event horizon");
-
-  // Prefer concrete >= 2 word noun phrases; never emit single-word generic
-  // fallbacks like "marina" or "dives" that return wrong-subject imagery.
-  if (promptWords.length >= 2) out.push(`${promptWords[0]} ${promptWords[1]}`);
-  if (topicWords.length >= 2) out.push(`${topicWords[0]} ${topicWords[1]}`);
-
-  if (/\b(ocean|trench|mariana|marina|underwater|sea|abyss|submarine|reef)\b/i.test(combined)) {
-    out.push("deep ocean underwater", "dark ocean water");
-  } else if (SPACE_SIGNAL_RE.test(combined)) {
-    out.push("deep space galaxy", "cosmic nebula stars");
-  } else if (topicWords.length >= 1) {
-    out.push(`${topicWords[0]} landscape`);
+  if (/\bdeep\s*space\b/i.test(combined)) out.push("deep space");
+  if (OCEAN_THEME_RE.test(combined)) {
+    out.push("deep ocean trench", "underwater abyss", "deep ocean underwater");
   }
+  if (PARIS_LANDMARK_RE.test(combined)) {
+    out.push("paris landmark", "paris architecture");
+  }
+  if (SPACE_SIGNAL_RE.test(combined)) {
+    out.push("deep space galaxy", "cosmic nebula stars");
+  }
+  return out;
+}
 
-  return Array.from(
-    new Set(
-      out
-        .map((s) => s.trim())
-        .filter((s) => s.split(/\s+/).filter(Boolean).length >= 2),
-    ),
-  );
+function buildBroadPhotoFallbacks(
+  topicWords: string[],
+  promptWords: string[],
+  combined: string,
+): string[] {
+  if (OCEAN_THEME_RE.test(combined)) {
+    return ["deep ocean underwater photography", "dark sea underwater"];
+  }
+  if (SPACE_SIGNAL_RE.test(combined)) {
+    return ["deep space photography", "cosmic nebula nature"];
+  }
+  if (PARIS_LANDMARK_RE.test(combined)) {
+    return ["paris landmark photography", "paris architecture landscape"];
+  }
+  if (topicWords.length >= 2) {
+    const base = topicWords.slice(0, 2).join(" ");
+    return [`${base} photography`, `${base} landscape nature`];
+  }
+  if (topicWords.length === 1) {
+    const base = `${topicWords[0]} landscape`;
+    return [`${base} photography`, `${base} nature`];
+  }
+  if (promptWords.length >= 2) {
+    const base = promptWords.slice(0, 2).join(" ");
+    return [`${base} photography`, `${base} landscape nature`];
+  }
+  if (promptWords.length === 1) {
+    const base = `${promptWords[0]} landscape`;
+    return [`${base} photography`, `${base} nature`];
+  }
+  return ["nature landscape photography", "scenic nature landscape"];
+}
+
+export function buildSubjectFallbacks(
+  promptText: string,
+  topic: string,
+  sceneRole?: string,
+): string[] {
+  const combined = `${topic} ${promptText}`.toLowerCase();
+  const topicWords = normalizeContextWords(extractTopicQueryWords(topic), combined);
+  const promptWords = normalizeContextWords(extractPromptQueryWords(promptText), combined);
+  const topicPhrase = buildTopicGroundedPhrase(topicWords, combined);
+  const cueQueries = buildCueGroundedQueries(combined);
+  const hero = isHeroFloor03Scene(promptText, sceneRole);
+  // INTRO/OUTRO hero scenes lead with the mission topic rather than prompt filler.
+  const promptQueries =
+    hero && topicWords.length > 0 ? [] : buildPromptSubjectQueries(promptWords);
+  const specific = hero
+    ? [topicPhrase, ...cueQueries, ...promptQueries]
+    : [...promptQueries, topicPhrase, ...cueQueries];
+  return uniqueGroundedFloor03Queries([
+    ...specific,
+    ...buildBroadPhotoFallbacks(topicWords, promptWords, combined),
+  ]);
 }
 
 export function buildFloor03QueryCandidates(params: {
   promptText: string;
   topic: string;
+  sceneRole?: string;
 }): string[] {
-  const promptKw = cleanImageSearchKeywords(params.promptText);
-  const topicKw = cleanImageSearchKeywords(params.topic);
-  const anchored =
-    topicKw && promptKw && !promptKw.includes(topicKw) ? `${topicKw} ${promptKw}` : promptKw;
-  const fallbacks = buildSubjectFallbacks(params.promptText, params.topic);
-  return Array.from(
-    new Set(
-      [anchored, topicKw, promptKw, ...fallbacks]
-        .map((q) => q.trim())
-        .filter((q) => q.split(/\s+/).filter(Boolean).length >= 2),
-    ),
-  );
+  return buildSubjectFallbacks(params.promptText, params.topic, params.sceneRole);
 }
 
 class ProviderHttpError extends Error {

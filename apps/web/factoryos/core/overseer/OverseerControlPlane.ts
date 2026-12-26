@@ -1461,6 +1461,9 @@ export class OverseerControlPlane {
 
         for (let rIdx = 0; rIdx < visualRequirements.length; rIdx++) {
           const req = visualRequirements[rIdx];
+          const f02SceneF03 = f02Handoff.scenes?.find(
+            (scene: any) => scene.scene_id === req.scene_id,
+          );
           const flagRound = flagRoundsF03[rIdx % Math.max(1, flagRoundsF03.length)];
           const psychBeat = psychScriptF03?.beats[rIdx % Math.max(1, psychScriptF03.beats.length)];
           const queryCandidates = isGuessFlagF03
@@ -1470,6 +1473,7 @@ export class OverseerControlPlane {
               : buildFloor03QueryCandidates({
                   promptText: String(req.prompt_text || ""),
                   topic: String(scope.topic || ""),
+                  sceneRole: String(f02SceneF03?.section_type || f02SceneF03?.scene_goal || ""),
                 });
           let chosenUrl: string | undefined;
           const sceneRelevanceText = isGuessFlagF03 && flagRound

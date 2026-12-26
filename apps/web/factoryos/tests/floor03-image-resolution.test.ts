@@ -14,7 +14,7 @@ const jsonResponse = (body: unknown, status = 200): Response =>
   });
 
 describe("Floor 03 image query simplification", () => {
-  it("strips camera/style noise and emits 1-2 word subject fallbacks", () => {
+  it("strips camera/style noise and emits multi-word subject-grounded fallbacks", () => {
     const candidates = buildFloor03QueryCandidates({
       promptText:
         "Cinematic 4k photorealistic camera exploration of a black hole sphere in deep space",
@@ -22,10 +22,11 @@ describe("Floor 03 image query simplification", () => {
     });
 
     expect(candidates).toContain("black hole");
-    expect(candidates).toContain("galaxy");
-    expect(candidates).toContain("nebula");
-    expect(candidates).toContain("space");
+    expect(candidates).toContain("deep space galaxy");
+    expect(candidates).toContain("cosmic nebula stars");
+    expect(candidates).toContain("deep space photography");
     for (const query of candidates) {
+      expect(query.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(2);
       expect(query).not.toMatch(
         /\b(camera|cinematic|4k|photorealistic|exploration|sphere|hd)\b/i,
       );

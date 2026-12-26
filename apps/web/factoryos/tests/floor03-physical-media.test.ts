@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assertFloor03PhysicalMediaProduced,
+  buildFloor03QueryCandidates,
   buildSubjectFallbacks,
   materializeFloor03Image,
   resolveFloor03PhotographicImage,
@@ -169,7 +170,11 @@ describe("Floor 03 physical media realization", () => {
       setFloor03PhysicalMediaProduced(handoff, 1, [], ["no reachable media resolved"]),
     ).toBe(false);
     expect(handoff.physicalMediaProduced).toBe(false);
+    expect(handoff.physical_media_failures).toContain("no reachable media resolved");
     expect(() => assertFloor03PhysicalMediaProduced(handoff)).toThrow(/F03_PLAN_ONLY_REJECTED/);
+    expect(() => assertFloor03PhysicalMediaProduced(handoff)).toThrow(
+      /no reachable media resolved/,
+    );
   });
 
   it("rejects declared media when the physical file is missing and rejects corrupt or tiny bytes", async () => {
@@ -249,5 +254,74 @@ describe("Floor 03 physical media realization", () => {
     expect(fallbacks).not.toContain("dives");
     expect(fallbacks.every((q) => q.split(/\s+/).filter(Boolean).length >= 2)).toBe(true);
     expect(fallbacks).toContain("deep ocean underwater");
+  });
+
+  it("keeps every candidate multi-word and topic-grounded without trailing verbs", () => {
+    const candidates = buildFloor03QueryCandidates({
+      promptText: "marina trench dives rapidly down water",
+      topic: "marina trench",
+    });
+    expect(candidates.length).toBeGreaterThanOrEqual(4);
+    for (const query of candidates) {
+      expect(query).not.toBe("marina");
+      expect(query).not.toBe("dives");
+      expect(query).not.toBe("water");
+      expect(query).not.toMatch(/\bmarina\b/);
+      expect(query).not.toMatch(/\bdives\b|\brapidly\b/);
+      expect(query.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(2);
+    }
+    expect(candidates).toContain("deep ocean trench");
+    expect(candidates).toContain("underwater abyss");
+    expect(candidates).toContain("deep ocean underwater");
+  });
+
+  it("adds 1-2 last-resort topic-grounded photographic fallback queries", () => {
+    const candidates = buildFloor03QueryCandidates({
+      promptText: "dives rapidly down water",
+      topic: "marina trench",
+    });
+    expect(candidates).toContain("deep ocean underwater photography");
+    expect(candidates).toContain("dark sea underwater");
+    expect(candidates.slice(-2)).toEqual([
+      "deep ocean underwater photography",
+      "dark sea underwater",
+    ]);
+    for (const query of candidates) {
+      const tokens = query.split(/\s+/).filter(Boolean);
+      expect(tokens.length).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it("gives INTRO and OUTRO scenes clean iconic topic-grounded hero queries", () => {
+    const intro = buildFloor03QueryCandidates({
+      promptText:
+        "Visual close-up of Cinematic visual illustrating Curiosity Hook for Python Decorators., high quality, crisp focus, 9:16 aspect ratio.",
+      topic: "Python Decorators",
+      sceneRole: "HOOK",
+    });
+    expect(intro[0]).toBe("python decorators");
+    expect(intro).toContain("python decorators photography");
+    for (const query of intro) {
+      expect(query.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(2);
+      expect(query).not.toMatch(/\b(curiosity|hook|visual|cinematic|close|quality|focus)\b/i);
+    }
+
+    const outro = buildFloor03QueryCandidates({
+      promptText:
+        "Visual close-up of Cinematic visual illustrating Call To Action for Paris., high quality, crisp focus, 9:16 aspect ratio.",
+      topic: "Paris",
+      sceneRole: "CTA",
+    });
+    expect(outro[0]).toBe("paris landmark");
+    expect(outro).toContain("paris landmark photography");
+
+    const oceanIntro = buildFloor03QueryCandidates({
+      promptText:
+        "Visual close-up of Cinematic visual illustrating Curiosity Hook for Marina Trench., high quality, crisp focus, 9:16 aspect ratio.",
+      topic: "Marina Trench",
+      sceneRole: "HOOK",
+    });
+    expect(oceanIntro[0]).toBe("deep ocean trench");
+    expect(oceanIntro.some((q) => /\bmarina\b/.test(q))).toBe(false);
   });
 });
