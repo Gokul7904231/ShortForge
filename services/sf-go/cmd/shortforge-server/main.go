@@ -18,6 +18,7 @@ import (
 	"github.com/shortforge/sf-go/internal/edition"
 	"github.com/shortforge/sf-go/internal/sse"
 	"github.com/shortforge/sf-go/internal/store"
+	"github.com/shortforge/sf-go/internal/traceutil"
 )
 
 var floorIDs = []string{"F00", "F01", "F02", "F03", "F04", "F05", "F06", "F07"}
@@ -78,6 +79,9 @@ type jobState struct {
 	F07Verdict      string
 	Receipt         *Receipt
 	ActiveWorkers   []string
+	TraceID         string
+	ParentSpanID    string
+	Spans           []traceutil.SpanRecord
 }
 
 type workerState struct {
@@ -243,9 +247,63 @@ func newMux(s *server) *http.ServeMux {
 	mux.HandleFunc("/api/v1/render", s.handleRenderSubmit)
 	mux.HandleFunc("/api/v1/render/", s.handleRenderJob)
 	mux.HandleFunc("/api/v1/shards/", s.handleShards)
-	mux.HandleFunc("/api/v1/jobs/", s.handleJobAsset)
+	mux.HandleFunc("/api/v1/jobs/", s.handleJobSubroute)
 	mux.HandleFunc("/api/v1/workers/heartbeat", s.handleHeartbeat)
 	return mux
+}
+
+func (s *server) recordSpan(jobID string, sp traceutil.SpanRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := s.jobs[jobID]
+	if j == nil {
+		return
+	}
+	if sp.TraceID == "" {
+		sp.TraceID = j.TraceID
+	}
+	if len(j.Spans) < 500 {
+		j.Spans = append(j.Spans, sp)
+	}
+}
+
+func (s *server) handleJobSubroute(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/jobs/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 2 && parts[1] == "trace" {
+		s.handleJobTrace(w, r, parts[0])
+		return
+	}
+	s.handleJobAsset(w, r)
+}
+
+func (s *server) handleJobTrace(w http.ResponseWriter, r *http.Request, jobID string) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
+		return
+	}
+	if !s.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+		return
+	}
+	s.mu.Lock()
+	j := s.jobs[jobID]
+	if j == nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "RENDER_JOB_NOT_FOUND"})
+		return
+	}
+	traceID := j.TraceID
+	spans := append([]traceutil.SpanRecord(nil), j.Spans...)
+	s.mu.Unlock()
+	if spans == nil {
+		spans = []traceutil.SpanRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jobId":   jobID,
+		"traceId": traceID,
+		"spans":   spans,
+	})
 }
 
 func (s *server) handleXRay(w http.ResponseWriter, r *http.Request) {
@@ -342,6 +400,7 @@ func (s *server) handleRenderSubmit(w http.ResponseWriter, r *http.Request) {
 		floors[f] = "PASS"
 	}
 	floors["F06"] = "ACTIVE"
+	tc := traceutil.ParseOrNew(r.Header.Get(traceutil.HeaderName))
 	j := &jobState{
 		JobID:        m.JobID,
 		Status:       "queued",
@@ -349,6 +408,8 @@ func (s *server) handleRenderSubmit(w http.ResponseWriter, r *http.Request) {
 		FencingEpoch: 1,
 		Floors:       floors,
 		F07Verdict:   "PENDING",
+		TraceID:      tc.TraceID,
+		ParentSpanID: tc.ParentSpanID,
 	}
 	s.jobs[m.JobID] = j
 	s.order = append(s.order, m.JobID)

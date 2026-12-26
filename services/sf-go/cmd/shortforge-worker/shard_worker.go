@@ -13,10 +13,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/shortforge/sf-go/internal/shardenc"
+	"github.com/shortforge/sf-go/internal/traceutil"
 )
 
 // IdleSelfDrain is the idle window after which a worker with 0 queued shards
@@ -38,6 +40,7 @@ type ShardAssignment struct {
 	VisualURL       string  `json:"visualUrl,omitempty"`
 	OverlayURL      string  `json:"overlayUrl,omitempty"`
 	CaptionsAssURL  string  `json:"captionsAssUrl,omitempty"`
+	TraceParent     string  `json:"traceParent,omitempty"`
 }
 
 func shardClaimEndpoint(baseURL string) string {
@@ -95,13 +98,24 @@ func claimShard(ctx context.Context, baseURL, token, workerID string) (*ShardAss
 
 // uploadShard streams rendered shard bytes + SHA-256 back to box1.
 func uploadShard(ctx context.Context, baseURL, token, workerID, shardID string, data []byte, sha string) error {
+	return uploadShardWithTrace(ctx, baseURL, token, workerID, shardID, data, sha, "", 0)
+}
+
+func uploadShardWithTrace(ctx context.Context, baseURL, token, workerID, shardID string, data []byte, sha, traceParent string, encodeMs int64) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, shardUploadEndpoint(baseURL, shardID), bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "video/mp4")
 	req.Header.Set("X-Worker-Id", workerID)
+	req.Header.Set("X-SF-Worker-Id", workerID)
 	req.Header.Set("X-Shard-SHA256", sha)
+	if encodeMs > 0 {
+		req.Header.Set("X-SF-Encode-Ms", strconv.FormatInt(encodeMs, 10))
+	}
+	if strings.TrimSpace(traceParent) != "" {
+		req.Header.Set(traceutil.HeaderName, strings.TrimSpace(traceParent))
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -274,7 +288,9 @@ func runWorkerLoop(ctx context.Context, cfg workerLoopConfig) error {
 			log.Printf("shortforge-worker shard claim failed: %v", err)
 		}
 		if claimed && a != nil {
+			renderStart := time.Now()
 			out, err := renderShard(ctx, a, cfg.BaseURL, cfg.Token, workDir)
+			encodeMs := time.Since(renderStart).Milliseconds()
 			if err != nil {
 				return fmt.Errorf("shard %s render failed: %w", a.ShardID, err)
 			}
@@ -283,9 +299,11 @@ func runWorkerLoop(ctx context.Context, cfg workerLoopConfig) error {
 				return fmt.Errorf("shard %s read failed: %w", a.ShardID, err)
 			}
 			sha := sha256Hex(data)
-			if err := uploadShard(ctx, cfg.BaseURL, cfg.Token, cfg.WorkerID, a.ShardID, data, sha); err != nil {
+			uploadStart := time.Now()
+			if err := uploadShardWithTrace(ctx, cfg.BaseURL, cfg.Token, cfg.WorkerID, a.ShardID, data, sha, a.TraceParent, encodeMs); err != nil {
 				return fmt.Errorf("shard %s upload failed: %w", a.ShardID, err)
 			}
+			_ = uploadStart
 			_ = os.Remove(out)
 			lastWork = time.Now()
 			if cfg.OnShard != nil {

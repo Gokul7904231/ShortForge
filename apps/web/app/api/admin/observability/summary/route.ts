@@ -1,0 +1,110 @@
+import { NextResponse } from "next/server";
+import { verifyAuthAndRole } from "@/lib/auth/auth";
+import {
+  KNOWN_AGENT_IDS,
+  type AgentObservabilitySummary,
+  type AgentObservabilityWindow,
+} from "@/factoryos/core/observability/AgentObservabilityContracts";
+import { AgentTelemetryStore } from "@/factoryos/core/observability/AgentTelemetryStore";
+import { computeScorecard } from "@/factoryos/core/observability/AgentEvaluator";
+import {
+  getControlPlaneToken,
+  getControlPlaneUrl,
+} from "@/factoryos/core/fabric/ControlPlaneRenderBridge";
+import {
+  buildLangfuseTraceUrl,
+  isLangfuseConfigured,
+} from "@/factoryos/core/observability/LangfuseExporter";
+
+export const dynamic = "force-dynamic";
+
+function authErrorStatus(err: unknown): number {
+  const msg = err instanceof Error ? err.message : "";
+  if (msg.includes("Unauthorized") || msg.includes("missing") || msg.includes("token")) return 401;
+  if (msg.includes("Forbidden") || msg.includes("Role") || msg.includes("ADMIN")) return 403;
+  return 500;
+}
+
+export async function GET(req: Request) {
+  try {
+    await verifyAuthAndRole(req, "ADMIN");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Unauthorized";
+    return NextResponse.json({ error: msg }, { status: authErrorStatus(err) });
+  }
+
+  const url = new URL(req.url);
+  const windowParam: AgentObservabilityWindow =
+    url.searchParams.get("window") === "7d" ? "7d" : "24h";
+  const windowMs = windowParam === "7d" ? 7 * 86_400_000 : 86_400_000;
+  const sinceMs = Date.now() - windowMs;
+
+  const store = AgentTelemetryStore.getInstance();
+  const runs = store.listRuns(sinceMs);
+  const evals = store.listEvals(sinceMs);
+
+  const agentIds = Array.from(
+    new Set<string>([...KNOWN_AGENT_IDS, ...runs.map((r) => r.agentId)]),
+  );
+  const scorecards = agentIds.map((id) =>
+    computeScorecard(id, windowParam, runs, evals),
+  );
+
+  const totalRuns = runs.length;
+  const succeededRuns = runs.filter((r) => r.status === "SUCCEEDED").length;
+  const failedRuns = runs.filter((r) => r.status === "FAILED").length;
+  const evalCount = evals.length;
+  const evalPassCount = evals.filter((e) => e.verdict === "PASS").length;
+  const latencies = runs
+    .map((r) => r.latencyMs)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+
+  let xray: unknown = null;
+  const cpUrl = getControlPlaneUrl();
+  if (cpUrl) {
+    try {
+      const token = getControlPlaneToken();
+      const res = await fetch(`${cpUrl}/api/v1/xray`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) xray = await res.json();
+    } catch {
+      xray = null;
+    }
+  }
+
+  const summary: AgentObservabilitySummary & {
+    xray: unknown;
+    langfuseConfigured: boolean;
+    langfuseTraceUrl: string | null;
+  } = {
+    window: windowParam,
+    generatedAt: new Date().toISOString(),
+    dataSource: store.getDataSource(),
+    langfuseConfigured: isLangfuseConfigured(),
+    langfuseTraceUrl: buildLangfuseTraceUrl(runs[0]?.missionId ?? null),
+    kpis: {
+      totalRuns,
+      succeededRuns,
+      failedRuns,
+      successRatePct:
+        totalRuns > 0 ? Math.round((succeededRuns / totalRuns) * 1000) / 10 : null,
+      evalCount,
+      evalPassRatePct:
+        evalCount > 0 ? Math.round((evalPassCount / evalCount) * 1000) / 10 : null,
+      avgLatencyMs:
+        latencies.length > 0
+          ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+          : null,
+      activeAgents: scorecards.filter((s) => s.totalRuns > 0).length,
+      missions: new Set(runs.map((r) => r.missionId).filter(Boolean)).size,
+    },
+    scorecards,
+    recentRuns: runs.slice(0, 25),
+    recentEvals: evals.slice(0, 25),
+    xray,
+  };
+
+  return NextResponse.json(summary);
+}

@@ -9,6 +9,36 @@ import type { LocalRenderIntent } from "../render/LocalRenderAdapter";
 import type { ExecutionReceipt } from "../compute/contracts/ComputeContracts";
 import { writeSceneOverlayPng } from "./SceneOverlayRenderer";
 import { renderLockedTemplateFrames, type LockedEditorialState, type LockedQuizState, type LockedRenderRequest } from "./LockedTemplateRenderer";
+import { withAgentTelemetry } from "../observability/AgentRunInstrumentor";
+import { exportGoSpansToLangfuse, type GoSpan } from "../observability/LangfuseExporter";
+
+function makeTraceParent(traceId?: string): { traceId: string; header: string } {
+  const tid =
+    traceId && /^[0-9a-f]{32}$/i.test(traceId)
+      ? traceId.toLowerCase()
+      : crypto.randomBytes(16).toString("hex");
+  const sid = crypto.randomBytes(8).toString("hex");
+  return { traceId: tid, header: `00-${tid}-${sid}-01` };
+}
+
+function fetchAndExportGoTrace(url: string, jobId: string, traceId?: string): void {
+  if (!url) return;
+  void fetch(`${url}/api/v1/jobs/${encodeURIComponent(jobId)}/trace`, {
+    method: "GET",
+    headers: authHeaders(),
+    signal: AbortSignal.timeout(3000),
+  })
+    .then(async (res) => {
+      if (!res.ok) return;
+      const body = (await res.json()) as { traceId?: string; spans?: GoSpan[] };
+      if (Array.isArray(body.spans) && body.spans.length > 0) {
+        exportGoSpansToLangfuse(body.traceId || traceId || jobId, jobId, jobId, body.spans);
+      }
+    })
+    .catch(() => {
+      // Non-blocking: trace fetch failure must never fail a render.
+    });
+}
 
 export interface ControlPlaneRenderTelemetry {
   floors?: Record<string, string>;
@@ -477,24 +507,40 @@ export async function submitControlPlaneRender(
   manifest: ControlPlaneRenderManifest,
   url = getControlPlaneUrl(),
 ): Promise<ControlPlaneRenderJob> {
-  const effectiveManifest = await materializeLockedTemplateManifest(manifest);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const res = await fetch(`${url}/api/v1/render`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders() },
-      body: JSON.stringify(effectiveManifest),
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`[ControlPlane] render submit failed HTTP ${res.status}: ${text.slice(0, 400)}`);
-    }
-    return JSON.parse(text) as ControlPlaneRenderJob;
-  } finally {
-    clearTimeout(timer);
-  }
+  const { traceId, header: traceparent } = makeTraceParent();
+  return withAgentTelemetry(
+    {
+      agentId: "F06-render-dispatch",
+      jobId: manifest.jobId,
+      missionId: manifest.jobId,
+      floorId: "F06",
+      traceId,
+    },
+    async () => {
+      const effectiveManifest = await materializeLockedTemplateManifest(manifest);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch(`${url}/api/v1/render`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            traceparent,
+            ...authHeaders(),
+          },
+          body: JSON.stringify(effectiveManifest),
+          signal: controller.signal,
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          throw new Error(`[ControlPlane] render submit failed HTTP ${res.status}: ${text.slice(0, 400)}`);
+        }
+        return JSON.parse(text) as ControlPlaneRenderJob;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  );
 }
 
 export async function waitForControlPlaneRender(
@@ -525,8 +571,12 @@ export async function waitForControlPlaneRender(
         const job = (await res.json()) as ControlPlaneRenderJob;
         lastJob = job;
         if (opts.onUpdate) await opts.onUpdate(job);
-        if (job.status === "completed") return job;
+        if (job.status === "completed") {
+          fetchAndExportGoTrace(url, jobId);
+          return job;
+        }
         if (job.status === "failed") {
+          fetchAndExportGoTrace(url, jobId);
           throw new Error(`[ControlPlane] render ${jobId} failed: ${job.error || "unknown error"}`);
         }
       }
