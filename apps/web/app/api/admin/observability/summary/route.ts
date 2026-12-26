@@ -60,17 +60,24 @@ export async function GET(req: Request) {
     .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
 
   let xray: unknown = null;
-  const cpUrl = getControlPlaneUrl();
-  if (cpUrl) {
+  const cpCandidates = Array.from(
+    new Set(
+      [getControlPlaneUrl(), "http://127.0.0.1:8090", "http://127.0.0.1:8088"].filter(Boolean),
+    ),
+  );
+  const token = getControlPlaneToken();
+  for (const cpUrl of cpCandidates) {
     try {
-      const token = getControlPlaneToken();
       const res = await fetch(`${cpUrl}/api/v1/xray`, {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(2500),
       });
-      if (res.ok) xray = await res.json();
+      if (res.ok) {
+        xray = await res.json();
+        break;
+      }
     } catch {
-      xray = null;
+      // try next candidate
     }
   }
 

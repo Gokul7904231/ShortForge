@@ -217,8 +217,11 @@ export function setFloor03PhysicalMediaProduced(
 export function assertFloor03PhysicalMediaProduced(handoff: Record<string, any>): boolean {
   const physicalMediaProduced = Boolean(handoff?.physicalMediaProduced);
   if (!physicalMediaProduced) {
+    const reasons = Array.isArray(handoff?.physical_media_failures)
+      ? handoff.physical_media_failures.slice(0, 5).join("; ")
+      : "";
     throw new Error(
-      "F03_PLAN_ONLY_REJECTED: floor03_asset_realization returned physicalMediaProduced=false; refusing to advance F03 -> F05/F06.",
+      `F03_PLAN_ONLY_REJECTED: floor03_asset_realization returned physicalMediaProduced=false; refusing to advance F03 -> F05/F06.${reasons ? ` Reasons: ${reasons}` : ""}`,
     );
   }
   return physicalMediaProduced;
