@@ -11,6 +11,8 @@ import {
   exportAgentRunToLangfuse,
   exportEvalReceiptToLangfuse,
   exportGoSpansToLangfuse,
+  normalizeOtelSpanId,
+  normalizeOtelTraceId,
 } from "../core/observability/LangfuseExporter";
 
 describe("agent observability & deterministic Tier A evals", () => {
@@ -103,7 +105,7 @@ describe("agent observability & deterministic Tier A evals", () => {
     expect(sc.status).toBe("FAILING");
   });
 
-  it("exports redacted runs, Go spans, and Tier A scores to Langfuse REST API", async () => {
+  it("exports redacted runs and Go spans via OTLP and Tier A scores to Langfuse", async () => {
     process.env.LANGFUSE_PUBLIC_KEY = "pk-lf-test";
     process.env.LANGFUSE_SECRET_KEY = "sk-lf-test";
     process.env.LANGFUSE_BASE_URL = "https://cloud.langfuse.com";
@@ -113,11 +115,14 @@ describe("agent observability & deterministic Tier A evals", () => {
       new Response(JSON.stringify({ ok: true }), { status: 200 }),
     );
 
+    const expectedTraceId = normalizeOtelTraceId("trace-abc");
+    expect(expectedTraceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(normalizeOtelTraceId("trace-abc")).toBe(expectedTraceId);
     expect(buildLangfuseTraceUrl("trace-abc")).toBe(
-      "https://cloud.langfuse.com/project/proj-123/traces/trace-abc",
+      `https://cloud.langfuse.com/project/proj-123/traces/${expectedTraceId}`,
     );
 
-    exportAgentRunToLangfuse({
+    const run: Parameters<typeof exportAgentRunToLangfuse>[0] = {
       id: "run_1",
       runId: "run_1",
       agentId: "script-agent",
@@ -131,21 +136,26 @@ describe("agent observability & deterministic Tier A evals", () => {
         traceId: "trace-abc",
         tokenUsage: { inputTokens: 100, outputTokens: 50, usageSource: "PROVIDER_REPORTED" },
       },
-    });
+    };
 
-    exportEvalReceiptToLangfuse({
-      id: "eval_1",
-      receiptId: "eval_1",
-      runId: "run_1",
-      agentId: "script-agent",
-      missionId: "m-10",
-      evaluatorVersion: "tier-a-v1",
-      verdict: "PASS",
-      score: 100,
-      checks: [],
-      failures: [],
-      evaluatedAt: new Date().toISOString(),
-    });
+    exportAgentRunToLangfuse(run);
+
+    exportEvalReceiptToLangfuse(
+      {
+        id: "eval_1",
+        receiptId: "eval_1",
+        runId: "run_1",
+        agentId: "script-agent",
+        missionId: "m-10",
+        evaluatorVersion: "tier-a-v1",
+        verdict: "PASS",
+        score: 100,
+        checks: [],
+        failures: [],
+        evaluatedAt: new Date().toISOString(),
+      },
+      run,
+    );
 
     exportGoSpansToLangfuse("trace-abc", "m-10", "job-10", [
       {
@@ -161,12 +171,36 @@ describe("agent observability & deterministic Tier A evals", () => {
     ]);
 
     expect(fetchSpy).toHaveBeenCalledTimes(3);
-    const ingestionBody = String(fetchSpy.mock.calls[0]?.[1]?.body ?? "");
+
+    const runCall = fetchSpy.mock.calls[0]!;
+    expect(String(runCall[0])).toBe("https://cloud.langfuse.com/api/public/otel/v1/traces");
+    const runHeaders = (runCall[1]?.headers ?? {}) as Record<string, string>;
+    expect(runHeaders.Authorization).toBe("Bearer sk-lf-test");
+    expect(runHeaders["langfuse-project-id"]).toBe("proj-123");
+    expect(runHeaders["x-langfuse-ingestion-version"]).toBe("4");
+
+    const ingestionBody = String(runCall[1]?.body ?? "");
     expect(ingestionBody).not.toContain("secret1234567890");
     expect(ingestionBody).toContain(TELEMETRY_REDACTED);
+    const runSpan =
+      JSON.parse(ingestionBody).resourceSpans[0].scopeSpans[0].spans[0];
+    expect(runSpan.traceId).toBe(expectedTraceId);
+    expect(runSpan.spanId).toBe(normalizeOtelSpanId("run_1"));
+
     expect(String(fetchSpy.mock.calls[1]?.[0])).toBe(
       "https://cloud.langfuse.com/api/public/scores",
     );
+    const scoreBody = JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body ?? "{}"));
+    expect(scoreBody.traceId).toBe(expectedTraceId);
+    expect(scoreBody.observationId).toBe(normalizeOtelSpanId("run_1"));
+
+    expect(String(fetchSpy.mock.calls[2]?.[0])).toBe(
+      "https://cloud.langfuse.com/api/public/otel/v1/traces",
+    );
+    const goSpan =
+      JSON.parse(String(fetchSpy.mock.calls[2]?.[1]?.body ?? "{}")).resourceSpans[0]
+        .scopeSpans[0].spans[0];
+    expect(goSpan.traceId).toBe(expectedTraceId);
   });
 
   it("returns null trace URL and skips network when Langfuse is unconfigured", () => {

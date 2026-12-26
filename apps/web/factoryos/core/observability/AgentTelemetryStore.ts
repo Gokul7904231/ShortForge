@@ -22,6 +22,7 @@ export class AgentTelemetryStore {
   private static instance: AgentTelemetryStore | null = null;
   private runs: AgentRunRecord[] = [];
   private evals: AgentEvalReceipt[] = [];
+  private exportedRunIds = new Set<string>();
 
   static getInstance(): AgentTelemetryStore {
     if (!this.instance) {
@@ -64,7 +65,8 @@ export class AgentTelemetryStore {
     } else {
       this.pushBounded(this.runs, safe);
     }
-    if (safe.status !== "RUNNING") {
+    if (safe.status !== "RUNNING" && !this.exportedRunIds.has(safe.runId)) {
+      this.exportedRunIds.add(safe.runId);
       exportRunToLangfuse(safe);
     }
     return safe;
@@ -89,7 +91,7 @@ export class AgentTelemetryStore {
     } else {
       this.pushBounded(this.evals, safe);
     }
-    exportEvalToLangfuse(safe);
+    exportEvalToLangfuse(safe, this.getRunById(safe.runId));
     return safe;
   }
 
@@ -146,5 +148,6 @@ export class AgentTelemetryStore {
   clearForTest(): void {
     this.runs = [];
     this.evals = [];
+    this.exportedRunIds.clear();
   }
 }

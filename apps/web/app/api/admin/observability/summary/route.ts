@@ -14,6 +14,7 @@ import {
 import {
   buildLangfuseTraceUrl,
   isLangfuseConfigured,
+  resolveAgentTraceId,
 } from "@/factoryos/core/observability/LangfuseExporter";
 
 export const dynamic = "force-dynamic";
@@ -90,7 +91,7 @@ export async function GET(req: Request) {
     generatedAt: new Date().toISOString(),
     dataSource: store.getDataSource(),
     langfuseConfigured: isLangfuseConfigured(),
-    langfuseTraceUrl: buildLangfuseTraceUrl(runs[0]?.missionId ?? null),
+    langfuseTraceUrl: runs[0] ? buildLangfuseTraceUrl(resolveAgentTraceId(runs[0])) : null,
     kpis: {
       totalRuns,
       succeededRuns,

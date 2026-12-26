@@ -43,6 +43,7 @@ import type {
 import { projectTreasuryEconomicAdvice } from "../treasury/TreasuryEconomicAdvice";
 import { computeTreasuryExecutionScopeDigest } from "../treasury/TreasuryScope";
 import { buildEditorialBeatFields } from "./v2-content-helpers";
+import { withAgentTelemetry } from "../observability/AgentRunInstrumentor";
 import { buildGuessFlagRounds, TOPO_MATTE_FALLBACK_URL } from "./guess-flag-helpers";
 import {
   assertEducationalPsychologySafe,
@@ -720,7 +721,43 @@ export class OverseerControlPlane {
       throw err;
     }
 
-    const executors = this.getTaskExecutorsForFloors(missionId, run.runId);
+    const rawExecutors = this.getTaskExecutorsForFloors(missionId, run.runId);
+    // Every DAG floor node (F00-F07) emits telemetry here; F06's submit bridge
+    // adds its own inner span.
+    const floorAgentIds: Record<string, string> = {
+      FLOOR_ANALYST: "floor00-analyst",
+      FLOOR_STRATEGY: "floor01-strategy",
+      FLOOR_SCRIPTING: "floor02-scripting",
+      FLOOR_ASSET_REALIZATION: "floor03-image-resolver",
+      FLOOR_MEDIA_SYNTHESIS: "floor04-tts",
+      FLOOR_TIMELINE_COMPOSITION: "floor05-timeline",
+      FLOOR_RENDERING: "floor06-rendering",
+      FLOOR_VERIFICATION: "F07-verifier",
+    };
+    const executors: Record<string, (node: any) => Promise<any>> = {};
+    for (const [capabilityId, fn] of Object.entries(rawExecutors) as Array<
+      [string, (node: any) => Promise<any>]
+    >) {
+      executors[capabilityId] =
+        capabilityId === "TOOL"
+          ? fn
+          : (node: any) =>
+              withAgentTelemetry(
+                {
+                  agentId: floorAgentIds[capabilityId] ?? capabilityId,
+                  missionId,
+                  jobId: progressJobId ? String(progressJobId) : undefined,
+                  floorId: capabilityId,
+                  taskId: node?.taskId,
+                  attempt: node?.attemptCount,
+                  input: {
+                    taskId: node?.taskId,
+                    description: node?.description ?? node?.goal,
+                  },
+                },
+                () => fn(node),
+              );
+    }
 
     let dagSettled = false;
     let terminalJobId: string | undefined = progressJobId ? String(progressJobId) : undefined;

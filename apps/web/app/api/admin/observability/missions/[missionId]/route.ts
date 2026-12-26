@@ -82,7 +82,14 @@ export async function GET(
       ? Math.max(0, Math.max(...ends) - Math.min(...starts))
       : null;
 
-  const resolvedTraceId = goTrace?.traceId || missionId;
+  const runWithTrace = runs.find(
+    (r) => typeof r.evidence?.traceId === "string" && r.evidence.traceId !== "",
+  );
+  const runTraceId =
+    typeof runWithTrace?.evidence?.traceId === "string"
+      ? runWithTrace.evidence.traceId
+      : undefined;
+  const resolvedTraceId = runTraceId || goTrace?.traceId || missionId;
   const view: MissionTraceView & {
     goTrace: unknown;
     langfuseConfigured: boolean;
