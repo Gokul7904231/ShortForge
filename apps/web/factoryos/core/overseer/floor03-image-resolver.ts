@@ -303,18 +303,26 @@ export function buildSubjectFallbacks(promptText: string, topic: string): string
   if (/\bdark\s*matter\b/i.test(combined)) out.push("dark matter");
   if (/\bevent\s*horizon\b/i.test(combined)) out.push("event horizon");
 
-  // Prefer concrete 1–2 word noun phrases from the scene prompt first,
-  // avoiding abstract single-word topic fallbacks like "history".
+  // Prefer concrete >= 2 word noun phrases; never emit single-word generic
+  // fallbacks like "marina" or "dives" that return wrong-subject imagery.
   if (promptWords.length >= 2) out.push(`${promptWords[0]} ${promptWords[1]}`);
-  if (promptWords.length >= 1) out.push(promptWords[0]);
   if (topicWords.length >= 2) out.push(`${topicWords[0]} ${topicWords[1]}`);
-  if (topicWords.length >= 1) out.push(topicWords[0]);
 
-  if (SPACE_SIGNAL_RE.test(combined)) {
-    out.push("galaxy", "nebula", "space", "cosmos");
+  if (/\b(ocean|trench|mariana|marina|underwater|sea|abyss|submarine|reef)\b/i.test(combined)) {
+    out.push("deep ocean underwater", "dark ocean water");
+  } else if (SPACE_SIGNAL_RE.test(combined)) {
+    out.push("deep space galaxy", "cosmic nebula stars");
+  } else if (topicWords.length >= 1) {
+    out.push(`${topicWords[0]} landscape`);
   }
 
-  return Array.from(new Set(out.map((s) => s.trim()).filter(Boolean)));
+  return Array.from(
+    new Set(
+      out
+        .map((s) => s.trim())
+        .filter((s) => s.split(/\s+/).filter(Boolean).length >= 2),
+    ),
+  );
 }
 
 export function buildFloor03QueryCandidates(params: {
@@ -327,7 +335,11 @@ export function buildFloor03QueryCandidates(params: {
     topicKw && promptKw && !promptKw.includes(topicKw) ? `${topicKw} ${promptKw}` : promptKw;
   const fallbacks = buildSubjectFallbacks(params.promptText, params.topic);
   return Array.from(
-    new Set([anchored, topicKw, promptKw, ...fallbacks].map((q) => q.trim()).filter(Boolean)),
+    new Set(
+      [anchored, topicKw, promptKw, ...fallbacks]
+        .map((q) => q.trim())
+        .filter((q) => q.split(/\s+/).filter(Boolean).length >= 2),
+    ),
   );
 }
 

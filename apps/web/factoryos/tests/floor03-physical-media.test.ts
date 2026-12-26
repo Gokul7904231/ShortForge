@@ -237,6 +237,17 @@ describe("Floor 03 physical media realization", () => {
     expect(phoneFallbacks).not.toContain("modern");
     expect(phoneFallbacks).not.toContain("displaying");
     expect(phoneFallbacks).not.toContain("fast");
-    expect(phoneFallbacks).toContain("smartphone");
+    expect(phoneFallbacks.every((q) => q.split(/\s+/).filter(Boolean).length >= 2)).toBe(true);
+  });
+
+  it("never emits single-word fallback queries like 'marina' or 'dives'", () => {
+    const fallbacks = buildSubjectFallbacks(
+      "dives rapidly down water",
+      "marina trench",
+    );
+    expect(fallbacks).not.toContain("marina");
+    expect(fallbacks).not.toContain("dives");
+    expect(fallbacks.every((q) => q.split(/\s+/).filter(Boolean).length >= 2)).toBe(true);
+    expect(fallbacks).toContain("deep ocean underwater");
   });
 });
