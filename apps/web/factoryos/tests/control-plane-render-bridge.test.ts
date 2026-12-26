@@ -10,6 +10,7 @@ import {
   type ControlPlaneRenderJob,
 } from "../core/fabric/ControlPlaneRenderBridge";
 import { ArtifactResolver } from "../core/rendering/ArtifactResolver";
+import { AgentTelemetryStore } from "../core/observability/AgentTelemetryStore";
 
 const renderIntent: any = {
   intentId: "intent_test",
@@ -70,6 +71,7 @@ describe("control plane render bridge", () => {
       timingLedger: { totalVideoDurationMs: 2000, segments: {} },
       audioPath: "/tmp/voice.wav",
     });
+    expect(manifest.schemaVersion).toBe("1.0");
     expect(manifest.jobId).toBe("job-cp-1");
     expect(manifest.scenes).toHaveLength(1);
     expect(manifest.scenes[0].scene_id).toBe("scene_01");
@@ -122,11 +124,15 @@ describe("control plane render bridge", () => {
     process.env.SF_CONTROL_PLANE_URL = "http://127.0.0.1:8090";
     process.env.SF_CONTROL_PLANE_TOKEN = "test-token";
 
-    const calls: Array<{ url: string; auth: string | null }> = [];
+    const calls: Array<{ url: string; auth: string | null; body?: string }> = [];
     let pollCount = 0;
     const fetchMock = vi.fn(async (input: any, init?: any) => {
       const url = String(input);
-      calls.push({ url, auth: init?.headers?.Authorization ?? null });
+      calls.push({
+        url,
+        auth: init?.headers?.Authorization ?? null,
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
       if (url.endsWith("/api/v1/xray")) {
         return new Response(JSON.stringify({ activeWorkers: ["instabox-box2"] }), { status: 200 });
       }
@@ -172,8 +178,44 @@ describe("control plane render bridge", () => {
     expect(calls[0].url).toBe("http://127.0.0.1:8090/api/v1/xray");
     const post = calls.find((c) => c.url.endsWith("/api/v1/render") && c.auth === "Bearer test-token");
     expect(post).toBeDefined();
+    const postedBody = JSON.parse(post!.body || "{}");
+    expect(postedBody.schemaVersion).toBe("1.0");
+    expect(postedBody.jobId).toBe("job-cp-1");
     const poll = calls.find((c) => c.url.endsWith("/api/v1/render/job-cp-1"));
     expect(poll?.auth).toBe("Bearer test-token");
+  });
+
+  it("rejects unknown manifest fields at t=0ms before any HTTP call and records MANIFEST_SCHEMA_REJECTED", async () => {
+    process.env.SF_CONTROL_PLANE_URL = "http://127.0.0.1:8090";
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const jobId = `job-invalid-${Date.now()}`;
+    const valid = buildControlPlaneManifest({
+      jobId,
+      renderIntent,
+      localRenderIntent: {
+        project_id: "proj_1",
+        output_path: "/tmp/out.mp4",
+        scenes: [
+          { scene_id: "scene_01", duration_seconds: 2, audio_track: { audio_path: "/tmp/v.wav" } },
+        ],
+      } as any,
+    });
+    const invalid = { ...valid, rogueField: true } as any;
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      await expect(executeControlPlaneRender(invalid)).rejects.toThrow(/MANIFEST_SCHEMA_REJECTED/);
+      expect(Date.now() - started).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const failedRun = AgentTelemetryStore.getInstance()
+      .getRunsForAgent("F06-render-dispatch", 100)
+      .find((r) => r.jobId === jobId && r.status === "FAILED");
+    expect(failedRun?.error?.errorCode).toBe("MANIFEST_SCHEMA_REJECTED");
   });
 
   it("materializes completed Go MP4 into approved storage and passes ArtifactResolver", async () => {

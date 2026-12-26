@@ -142,12 +142,19 @@ export async function withAgentTelemetry<T>(
     const completedAt = new Date().toISOString();
     const latencyMs = Date.now() - startedAtMs;
     const e = err instanceof Error ? err : new Error(String(err));
+    const rawCode = (e as { code?: unknown }).code;
+    const errorCode =
+      typeof rawCode === "string" && rawCode.trim().length > 0 ? rawCode : undefined;
     const failedRecord: AgentRunRecord = {
       ...baseRecord,
       status: "FAILED",
       completedAt,
       latencyMs,
-      error: { name: e.name, message: e.message },
+      error: {
+        name: e.name,
+        message: e.message,
+        ...(errorCode ? { errorCode } : {}),
+      },
     };
 
     try {

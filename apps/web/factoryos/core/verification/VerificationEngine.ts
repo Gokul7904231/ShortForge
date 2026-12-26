@@ -12,6 +12,11 @@ import { Artifact } from "../contracts/ArtifactContracts";
 import { MissionEvidence } from "../contracts/EvidenceContracts";
 import type { RenderArtifact } from "../contracts/RenderIntentContracts";
 import { ArtifactResolver, ResolvedArtifact } from "../rendering/ArtifactResolver";
+import {
+  runF07VisualContactSheetJudge,
+  type F07VisualJudgeResult,
+  type VisualJudgeStatus,
+} from "./F07VisualContactSheetJudge";
 
 export interface MediaProbeMeasurements {
   readonly fileExists: boolean;
@@ -100,6 +105,9 @@ export interface VerificationReport {
   readonly failures: string[];
   readonly warnings: string[];
   readonly timestamp: string;
+  readonly visualJudgeStatus?: VisualJudgeStatus | null;
+  readonly visualJudge?: F07VisualJudgeResult | null;
+  readonly artifactQuarantined?: boolean;
 }
 
 export class VerificationEngine {
@@ -414,6 +422,46 @@ export class VerificationEngine {
     // 2. MediaProbe inspection
     const m = await this.probeMediaFile(localFilePath);
 
+    // 2b. F07 visual contact-sheet judge — only when a physical MP4 file is available.
+    // Missing VLM configuration is recorded truthfully as SKIPPED_UNCONFIGURED and
+    // never fabricates a PASS or fails the render.
+    let visualJudge: F07VisualJudgeResult | null = null;
+    let visualJudgeStatus: VisualJudgeStatus | null = null;
+    let visualJudgeFailedF07 = false;
+    let physicalMp4Available = false;
+    if (
+      localFilePath &&
+      (localFilePath.toLowerCase().endsWith(".mp4") || m.hasFtypBox || params.artifact?.mimeType === "video/mp4")
+    ) {
+      try {
+        physicalMp4Available = fs.statSync(localFilePath).size > 0;
+      } catch {
+        physicalMp4Available = false;
+      }
+    }
+    if (physicalMp4Available) {
+      visualJudge = await runF07VisualContactSheetJudge({
+        videoPath: localFilePath,
+        durationSeconds: m.videoDuration > 0 ? m.videoDuration : params.durationSeconds ?? 1,
+        topic: (params.scriptText || effectiveJobId).trim().slice(0, 200),
+        isQuiz: /quiz/i.test(`${effectiveJobId} ${localFilePath}`),
+      });
+      visualJudgeStatus = visualJudge.visualJudgeStatus;
+      const criticalDefect =
+        visualJudge.textLegible === false ||
+        visualJudge.noBlankOrCorruptFrames === false ||
+        (typeof visualJudge.score === "number" && visualJudge.score < 60);
+      if (visualJudgeStatus === "FAIL" || visualJudgeStatus === "ERROR" || criticalDefect) {
+        visualJudgeFailedF07 = true;
+        const defectSummary = visualJudge.defects.length
+          ? visualJudge.defects.join(", ")
+          : `status=${visualJudgeStatus}, score=${visualJudge.score ?? "null"}`;
+        failures.push(
+          `F07 visual contact-sheet judge ${visualJudgeStatus}: ${defectSummary}${criticalDefect ? " (critical visual defect)" : ""}`,
+        );
+      }
+    }
+
     // 3. HARD GATES (Must ALL pass before quality score is positive)
     const artifactExists = m.fileExists && m.byteLength > 0;
     const validContainer = m.hasFtypBox && (m.videoCodec === "h264" || m.videoCodec === "hevc");
@@ -532,7 +580,8 @@ export class VerificationEngine {
       zeroCutOffAuditPassed &&
       b2AssetsAuditPassed &&
       visualIntegrityAuditPassed &&
-      watermarkAuditPassed;
+      watermarkAuditPassed &&
+      !visualJudgeFailedF07;
 
     // 4. Dimensional Verification
     // Technical Quality (Layer 1 Physical Forensics Gate)
@@ -660,6 +709,9 @@ export class VerificationEngine {
       failures,
       warnings,
       timestamp: new Date().toISOString(),
+      visualJudgeStatus,
+      visualJudge,
+      artifactQuarantined: visualJudgeFailedF07,
     };
   }
 }

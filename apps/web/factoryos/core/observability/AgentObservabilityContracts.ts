@@ -29,6 +29,7 @@ export type KnownAgentId = (typeof KNOWN_AGENT_IDS)[number];
 export interface AgentRunError {
   name: string;
   message: string;
+  errorCode?: string;
 }
 
 export interface AgentRunRecord {

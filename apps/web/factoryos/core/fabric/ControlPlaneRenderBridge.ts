@@ -11,6 +11,7 @@ import { writeSceneOverlayPng } from "./SceneOverlayRenderer";
 import { renderLockedTemplateFrames, type LockedEditorialState, type LockedQuizState, type LockedRenderRequest } from "./LockedTemplateRenderer";
 import { withAgentTelemetry } from "../observability/AgentRunInstrumentor";
 import { exportGoSpansToLangfuse, type GoSpan } from "../observability/LangfuseExporter";
+import { validateRenderManifestV1 } from "./RenderManifestV1";
 
 function makeTraceParent(traceId?: string): { traceId: string; header: string } {
   const tid =
@@ -106,6 +107,7 @@ export interface ControlPlaneScenePayload {
 }
 
 export interface ControlPlaneRenderManifest {
+  schemaVersion: "1.0";
   jobId: string;
   manifestVersion: string;
   scenes: ControlPlaneScenePayload[];
@@ -334,6 +336,7 @@ export function buildControlPlaneManifest(params: {
 
   const output = local?.output;
   const manifest: ControlPlaneRenderManifest = {
+    schemaVersion: "1.0",
     jobId: params.jobId,
     manifestVersion: "2.0",
     scenes,
@@ -506,6 +509,7 @@ async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderMan
 export async function submitControlPlaneRender(
   manifest: ControlPlaneRenderManifest,
   url = getControlPlaneUrl(),
+  opts?: { beforeSubmit?: () => unknown },
 ): Promise<ControlPlaneRenderJob> {
   const { traceId, header: traceparent } = makeTraceParent();
   return withAgentTelemetry(
@@ -517,7 +521,12 @@ export async function submitControlPlaneRender(
       traceId,
     },
     async () => {
+      // Validate before materialization or any network call so malformed manifests
+      // fail at t=0ms with a recorded MANIFEST_SCHEMA_REJECTED errorCode.
+      validateRenderManifestV1(manifest);
       const effectiveManifest = await materializeLockedTemplateManifest(manifest);
+      const validatedManifest = validateRenderManifestV1(effectiveManifest);
+      if (opts?.beforeSubmit) await opts.beforeSubmit();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15_000);
       try {
@@ -528,7 +537,7 @@ export async function submitControlPlaneRender(
             traceparent,
             ...authHeaders(),
           },
-          body: JSON.stringify(effectiveManifest),
+          body: JSON.stringify(validatedManifest),
           signal: controller.signal,
         });
         const text = await res.text();
@@ -602,8 +611,11 @@ export async function executeControlPlaneRender(
 ): Promise<ControlPlaneRenderJob> {
   const url = getControlPlaneUrl();
   if (!url) throw new Error("[ControlPlane] SF_CONTROL_PLANE_URL is not set");
-  await wakeControlPlaneWorkers(url);
-  const accepted = await submitControlPlaneRender(manifest, url);
+  // Wake runs inside submit only after manifest validation, so an invalid
+  // manifest performs zero HTTP calls (not even the xray probe).
+  const accepted = await submitControlPlaneRender(manifest, url, {
+    beforeSubmit: () => wakeControlPlaneWorkers(url),
+  });
   if (opts.onUpdate) await opts.onUpdate(accepted);
   if (accepted.status === "completed") return accepted;
   return waitForControlPlaneRender(manifest.jobId, {

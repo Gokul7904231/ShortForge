@@ -314,7 +314,7 @@ export function exportAgentRunToLangfuse(run: AgentRunRecord): void {
       ? new Date(endMs).toISOString()
       : new Date(fallbackStart).toISOString(),
     status: run.status,
-    errorCode: failed ? run.error?.message : undefined,
+    errorCode: failed ? (run.error?.errorCode ?? run.error?.message) : undefined,
     attributes,
   });
   sendOtelSpans(config, [span]);
