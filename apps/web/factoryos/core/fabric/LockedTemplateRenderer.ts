@@ -18,6 +18,7 @@ export interface LockedQuizState {
   options?: string[];
   correctIndex?: number;
   countdownValue?: number;
+  countdownMax?: number;
   explanation?: string;
   caption?: string;
 }

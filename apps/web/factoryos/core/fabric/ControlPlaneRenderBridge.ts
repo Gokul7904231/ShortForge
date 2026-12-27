@@ -404,7 +404,55 @@ export async function wakeControlPlaneWorkers(url = getControlPlaneUrl()): Promi
   });
 }
 
-async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderManifest): Promise<ControlPlaneRenderManifest> {
+const RENDER_FPS = 30; // Matches defaultRenderFPS in services/sf-go/cmd/shortforge-server/render.go
+
+export function buildCountdownSequence(
+  durationSeconds: number,
+  requestedStart?: number,
+): Array<{ value: number; durationSeconds: number; maxValue: number }> {
+  const duration = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 2;
+  const start =
+    typeof requestedStart === "number" && Number.isFinite(requestedStart) && requestedStart > 0
+      ? Math.round(requestedStart)
+      : Math.round(duration);
+  const maxValue = Math.max(1, Math.min(5, start));
+  const totalFrames = Math.max(maxValue, Math.round(duration * RENDER_FPS));
+  const baseFrames = Math.floor(totalFrames / maxValue);
+  const remainder = totalFrames % maxValue;
+  return Array.from({ length: maxValue }, (_, i) => ({
+    value: maxValue - i,
+    durationSeconds: (baseFrames + (i < remainder ? 1 : 0)) / RENDER_FPS,
+    maxValue,
+  }));
+}
+
+function offsetSceneAudio(scene: ControlPlaneScenePayload, offsetSeconds: number): ControlPlaneScenePayload {
+  if (offsetSeconds <= 0) return scene;
+  const next: ControlPlaneScenePayload = { ...scene };
+  if (scene.audio_track) {
+    next.audio_track = {
+      ...scene.audio_track,
+      source_in_seconds: (Number(scene.audio_track.source_in_seconds) || 0) + offsetSeconds,
+    };
+  }
+  if (Array.isArray(scene.audio_tracks)) {
+    next.audio_tracks = scene.audio_tracks.map((track) => ({
+      ...track,
+      source_in_seconds: (Number(track.source_in_seconds) || 0) + offsetSeconds,
+    }));
+  }
+  if (scene.audio_path) {
+    next.audio_track = next.audio_track ?? { audio_path: scene.audio_path, source_in_seconds: offsetSeconds };
+    delete next.audio_path;
+  }
+  if (scene.audio_url) {
+    next.audio_track = next.audio_track ?? { audio_url: scene.audio_url, source_in_seconds: offsetSeconds };
+    delete next.audio_url;
+  }
+  return next;
+}
+
+export async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderManifest): Promise<ControlPlaneRenderManifest> {
   if (process.env.SF_LOCKED_TEMPLATES === "0") return manifest;
   const chromePath = process.env.CHROMIUM_PATH || "/usr/bin/chromium";
   if (!fs.existsSync(chromePath)) return manifest;
@@ -421,6 +469,7 @@ async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderMan
   const outDir = path.join(process.cwd(), "data", "renders", "locked_frames", safeId);
 
   const requests: LockedRenderRequest[] = [];
+  const expandedScenes: ControlPlaneScenePayload[] = [];
   const questionIndices: number[] = [];
   let qCounter = 0;
   for (const s of scenes) {
@@ -431,12 +480,16 @@ async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderMan
     questionIndices.push(Math.max(1, qCounter));
   }
   const totalQ = Math.max(1, qCounter);
+  const nextFramePath = () => path.join(outDir, `scene_${String(requests.length).padStart(2, "0")}.png`);
+  const pushRequest = (outputPath: string, state: LockedQuizState | LockedEditorialState, scene: ControlPlaneScenePayload) => {
+    requests.push({ outputPath, state });
+    expandedScenes.push(scene);
+  };
 
   scenes.forEach((s, idx) => {
     const shot = Array.isArray(s.shots) ? s.shots[0] : undefined;
     const p = (shot?.props && typeof shot.props === "object" ? shot.props : {}) as Record<string, unknown>;
     const id = String(shot?.recipe_id || s.scene_id || "").toUpperCase();
-    const outPath = path.join(outDir, `scene_${String(idx).padStart(2, "0")}.png`);
 
     if (kind === "quiz") {
       let mode: LockedQuizState["mode"] = "QUESTION";
@@ -451,29 +504,52 @@ async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderMan
       const rawIdx = p.correctIndex ?? p.correct_index ?? p.correctOptionIndex;
       const correctIndex = typeof rawIdx === "number" ? rawIdx : undefined;
 
-      requests.push({
-        outputPath: outPath,
-        state: {
-          mode,
-          backgroundUrl: s.imageUrl,
-          category: typeof p.category === "string" ? p.category : "QUIZ",
-          title: typeof p.title === "string" ? p.title : (mode === "OUTRO" ? "QUIZ COMPLETED" : manifest.localRenderIntent?.title || "QUIZ"),
-          subtitle: typeof p.subtitle === "string" ? p.subtitle : (mode === "OUTRO" ? `How many did you get right out of ${totalQ}?` : `Can you score ${totalQ} out of ${totalQ}?`),
-          cta: typeof p.cta === "string" ? p.cta : "Comment your score & Subscribe!",
-          questionIndex: questionIndices[idx],
-          totalQuestions: totalQ,
-          question: String(p.question || p.headline || s.narration_text || ""),
-          options,
-          correctIndex,
-          countdownValue: typeof p.countdownValue === "number" ? p.countdownValue : 3,
-          explanation: typeof p.explanation === "string" ? p.explanation : undefined,
-        },
-      });
+      const baseState: LockedQuizState = {
+        mode,
+        backgroundUrl: s.imageUrl,
+        category: typeof p.category === "string" ? p.category : "QUIZ",
+        title: typeof p.title === "string" ? p.title : (mode === "OUTRO" ? "QUIZ COMPLETED" : manifest.localRenderIntent?.title || "QUIZ"),
+        subtitle: typeof p.subtitle === "string" ? p.subtitle : (mode === "OUTRO" ? `How many did you get right out of ${totalQ}?` : `Can you score ${totalQ} out of ${totalQ}?`),
+        cta: typeof p.cta === "string" ? p.cta : "Comment your score & Subscribe!",
+        questionIndex: questionIndices[idx],
+        totalQuestions: totalQ,
+        question: String(p.question || p.headline || s.narration_text || ""),
+        options,
+        correctIndex,
+        explanation: typeof p.explanation === "string" ? p.explanation : undefined,
+      };
+
+      if (mode === "COUNTDOWN") {
+        const rawDuration = Number(s.duration_seconds);
+        const sequence = buildCountdownSequence(
+          Number.isFinite(rawDuration) ? rawDuration : NaN,
+          typeof p.countdownValue === "number" ? p.countdownValue : undefined,
+        );
+        const baseId = String(s.scene_id || `scene_${idx}`);
+        let offset = 0;
+        for (const step of sequence) {
+          pushRequest(
+            nextFramePath(),
+            { ...baseState, countdownValue: step.value, countdownMax: step.maxValue },
+            offsetSceneAudio(
+              {
+                ...s,
+                scene_id: `${baseId}_cd${step.value}`,
+                duration_seconds: step.durationSeconds,
+              },
+              offset,
+            ),
+          );
+          offset += step.durationSeconds;
+        }
+      } else {
+        pushRequest(nextFramePath(), baseState, s);
+      }
     } else {
       const stateType: LockedEditorialState["stateType"] = /INTRO/.test(id) && idx === 0 ? "INTRO" : /OUTRO/.test(id) ? "OUTRO" : "BEAT";
-      requests.push({
-        outputPath: outPath,
-        state: {
+      pushRequest(
+        nextFramePath(),
+        {
           mode: /history/i.test(s.scene_id) ? "history" : "facts",
           stateType,
           backgroundUrl: s.imageUrl,
@@ -486,12 +562,13 @@ async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderMan
           body: String(p.body || s.narration_text || ""),
           source: typeof p.source === "string" ? p.source : undefined,
         },
-      });
+        s,
+      );
     }
   });
 
   const framePaths = await renderLockedTemplateFrames(kind, requests);
-  const updatedScenes = scenes.map((s, idx) => ({
+  const updatedScenes = expandedScenes.map((s, idx) => ({
     ...s,
     imageUrl: framePaths[idx],
     overlayUrl: undefined,

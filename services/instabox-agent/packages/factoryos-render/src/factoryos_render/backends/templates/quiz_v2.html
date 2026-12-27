@@ -554,8 +554,8 @@
     bottomZone.style.display = "flex";
     if (mode === "COUNTDOWN") {
       countdownPanel.style.display = "flex";
-      const remaining = Math.max(1, Math.min(5, Number(state.countdownValue || 5)));
-      const total = 5;
+      const total = Math.max(1, Math.min(5, Number(state.countdownMax || 5)));
+      const remaining = Math.max(1, Math.min(total, Number(state.countdownValue || total)));
       const circumference = 2 * Math.PI * 88;
       const arc = document.getElementById("ring-arc");
       arc.setAttribute("stroke-dasharray", circumference.toFixed(1));
