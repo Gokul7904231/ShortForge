@@ -31,10 +31,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     checkSession();
   }, []);
 
-  const loginWithEmail = async (email: string, pass: string) => {
+  const loginWithEmail = async (email: string, pass: string, targetRole: "USER" | "ADMIN" = "USER") => {
     setLoading(true);
     setError(null);
-    const result = await AuthService.loginWithEmail(email, pass);
+    const result = await AuthService.loginWithEmail(email, pass, targetRole);
     if (result.success && result.data) {
       setUser(result.data.user);
     } else {
@@ -44,10 +44,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { success: result.success, error: result.error };
   };
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (targetRole: "USER" | "ADMIN" = "USER") => {
     setLoading(true);
     setError(null);
-    const result = await AuthService.loginWithGoogle();
+    const result = await AuthService.loginWithGoogle(targetRole);
     if (result.success && result.data) {
       setUser(result.data.user);
     } else {

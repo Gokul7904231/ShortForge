@@ -3,9 +3,11 @@
 import { useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AuthService } from "@/lib/auth/AuthService";
+import { useAuth } from "@/lib/auth/hooks";
 import { formatAuthErrorMessage } from "@/lib/auth/errors";
 
 function AuthContainerContent() {
+  const { loginWithEmail, loginWithGoogle } = useAuth();
   // portalType: "user" | "admin"
   const [portalType, setPortalType] = useState("user");
 
@@ -60,7 +62,7 @@ function AuthContainerContent() {
     const targetRole = portalType === "admin" ? "ADMIN" : "USER";
 
     try {
-      const res = await AuthService.loginWithEmail(email, password, targetRole);
+      const res = await loginWithEmail(email, password, targetRole);
 
       if (!res.success) {
         setError(res.error || (portalType === "admin" ? "Access denied! Administrator privileges required." : "Invalid email or password."));
@@ -129,7 +131,7 @@ function AuthContainerContent() {
     const targetRole = portalType === "admin" ? "ADMIN" : "USER";
 
     try {
-      const res = await AuthService.loginWithGoogle(targetRole);
+      const res = await loginWithGoogle(targetRole);
 
       if (!res.success) {
         setError(res.error || (portalType === "admin" ? "Access denied! Google account is not an authorized administrator." : "Google authentication failed."));

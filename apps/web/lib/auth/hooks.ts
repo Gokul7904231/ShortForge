@@ -4,8 +4,8 @@ import { createContext, useContext } from "react";
 import { AdminUser, UserRole, AuthState } from "./types";
 
 export interface AuthContextType extends AuthState {
-  loginWithEmail: (email: string, pass: string) => Promise<{ success: boolean; error?: string }>;
-  loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
+  loginWithEmail: (email: string, pass: string, targetRole?: "USER" | "ADMIN") => Promise<{ success: boolean; error?: string }>;
+  loginWithGoogle: (targetRole?: "USER" | "ADMIN") => Promise<{ success: boolean; error?: string }>;
   resetPassword: (email: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   hasRole: (requiredRole: UserRole) => boolean;
