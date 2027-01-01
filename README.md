@@ -19,7 +19,18 @@ ShortForge is an enterprise-grade, autonomous short-form video generation factor
 - **Operating standard**: `CLAIM <= EVIDENCE` — no stage asserts success without tangible, verifiable proof.
 
 ---
+---
 
+## Generated Output Demos
+
+Real 9:16 vertical Shorts produced end-to-end by ShortForge's 7-floor pipeline (`1080×1920`, audio-first timing, F07-verified):
+
+| Facts & Science | Science Quiz | German Quiz | History & Civilization |
+| :---: | :---: | :---: | :---: |
+| [![Facts & Science Short](https://drive.google.com/thumbnail?id=19XjEn_RaWqF4r0wnJohx5XAI8iKdtVJ5&sz=w360)](https://drive.google.com/file/d/19XjEn_RaWqF4r0wnJohx5XAI8iKdtVJ5/view?usp=sharing) | [![Science Quiz Short](https://drive.google.com/thumbnail?id=15vbVumV5iRoOwL9BQJ1d9ohY0RNxri0o&sz=w360)](https://drive.google.com/file/d/15vbVumV5iRoOwL9BQJ1d9ohY0RNxri0o/view?usp=sharing) | [![German Quiz Short](https://drive.google.com/thumbnail?id=1sQ78p2u9EGi8I3zCihepKLn29jUTHN8L&sz=w360)](https://drive.google.com/file/d/1sQ78p2u9EGi8I3zCihepKLn29jUTHN8L/view?usp=sharing) | [![History & Civilization Short](https://drive.google.com/thumbnail?id=1XahpL9rmii-2ihfeREsoyXsGGpdGUSIG&sz=w360)](https://drive.google.com/file/d/1XahpL9rmii-2ihfeREsoyXsGGpdGUSIG/view?usp=sharing) |
+| **Engine:** `facts_science` | **Engine:** `quiz` | **Engine:** `quiz` (DE) | **Engine:** `history` |
+| [▶ Watch on Drive](https://drive.google.com/file/d/19XjEn_RaWqF4r0wnJohx5XAI8iKdtVJ5/view?usp=sharing) | [▶ Watch on Drive](https://drive.google.com/file/d/15vbVumV5iRoOwL9BQJ1d9ohY0RNxri0o/view?usp=sharing) | [▶ Watch on Drive](https://drive.google.com/file/d/1sQ78p2u9EGi8I3zCihepKLn29jUTHN8L/view?usp=sharing) | [▶ Watch on Drive](https://drive.google.com/file/d/1XahpL9rmii-2ihfeREsoyXsGGpdGUSIG/view?usp=sharing) |
+---
 ## 1. Problem Statement
 
 ### 1.1 The gap ShortForge solves
