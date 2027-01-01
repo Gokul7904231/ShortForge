@@ -56,7 +56,7 @@ export function resolveLockedTemplatePath(kind: LockedTemplateKind): string {
     path.resolve(process.cwd(), "packages", "factoryos-render", "src", "factoryos_render", "backends", "templates", filename),
   ];
   for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
+    if (fs.existsSync(/*turbopackIgnore: true*/ p)) return p;
   }
   throw new Error(`RENDER_TEMPLATE_FRAME_MISSING: locked template not found (${filename})`);
 }
@@ -68,8 +68,8 @@ export function loadBrandLogoDataUri(): string | undefined {
     path.resolve(process.cwd(), "..", "..", "assets", "branding", "shortforge-watermark.png"),
   ];
   for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      const b64 = fs.readFileSync(p).toString("base64");
+    if (fs.existsSync(/*turbopackIgnore: true*/ p)) {
+      const b64 = fs.readFileSync(/*turbopackIgnore: true*/ p).toString("base64");
       return `data:image/png;base64,${b64}`;
     }
   }
@@ -116,7 +116,7 @@ export async function renderLockedTemplateFrames(
 
     const written: string[] = [];
     for (const req of requests) {
-      fs.mkdirSync(path.dirname(req.outputPath), { recursive: true });
+      fs.mkdirSync(/*turbopackIgnore: true*/ path.dirname(req.outputPath), { recursive: true });
       const payload = {
         ...req.state,
         ...(brandLogoUri && !req.state.brand_logo_uri ? { brand_logo_uri: brandLogoUri } : {}),
@@ -126,7 +126,7 @@ export async function renderLockedTemplateFrames(
       }, payload);
       await page.waitForTimeout(80);
       await page.screenshot({ path: req.outputPath, type: "png" });
-      const size = fs.existsSync(req.outputPath) ? fs.statSync(req.outputPath).size : 0;
+      const size = fs.existsSync(/*turbopackIgnore: true*/ req.outputPath) ? fs.statSync(/*turbopackIgnore: true*/ req.outputPath).size : 0;
       if (size < MIN_FRAME_PNG_BYTES) {
         throw new Error(`RENDER_TEMPLATE_FRAME_MISSING: frame too small (${size} bytes) at ${req.outputPath}`);
       }

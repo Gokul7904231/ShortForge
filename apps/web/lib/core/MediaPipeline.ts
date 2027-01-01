@@ -91,8 +91,7 @@ class MediaPipelineClass {
 
     try {
       // Lazy load sharp
-      const pkg = "sharp";
-      const sharp = require(pkg);
+      const sharp = require("sharp");
       const image = sharp(rawBuffer);
       const metadata = await image.metadata();
 

@@ -33,9 +33,9 @@ function localStorePath(): string {
 
 function readLocalStore(): Record<string, Floor03DurableRecord> {
   const filePath = localStorePath();
-  if (!fs.existsSync(filePath)) return {};
+  if (!fs.existsSync(/*turbopackIgnore: true*/ filePath)) return {};
   try {
-    const raw = fs.readFileSync(filePath, "utf8");
+    const raw = fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf8");
     if (!raw.trim()) return {};
     return JSON.parse(raw) as Record<string, Floor03DurableRecord>;
   } catch (error) {
@@ -47,10 +47,10 @@ function readLocalStore(): Record<string, Floor03DurableRecord> {
 
 function writeLocalStore(store: Record<string, Floor03DurableRecord>): void {
   const filePath = localStorePath();
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.mkdirSync(/*turbopackIgnore: true*/ path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.tmp_${process.pid}_${Date.now()}`;
-  fs.writeFileSync(tempPath, JSON.stringify(store, null, 2), "utf8");
-  fs.renameSync(tempPath, filePath);
+  fs.writeFileSync(/*turbopackIgnore: true*/ tempPath, JSON.stringify(store, null, 2), "utf8");
+  fs.renameSync(/*turbopackIgnore: true*/ tempPath, filePath);
 }
 
 /**

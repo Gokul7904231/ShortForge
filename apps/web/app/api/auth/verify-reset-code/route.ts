@@ -1,86 +1,75 @@
 import { NextRequest, NextResponse } from "next/server";
-import { normalizeEmail } from "@/lib/auth/user-repository";
 import { PasswordResetRepository } from "@/lib/auth/password-reset-repository";
-import { verifyOtpHash, generateResetAuthToken, hashResetToken } from "@/lib/auth/password-hasher";
+import {
+  generateResetToken,
+  getGrantTtlMs,
+  hmacHash,
+  timingSafeEqualHex,
+  verifyResetCodeSchema,
+} from "@/lib/auth/reset-crypto";
 import { RateLimiter, AUTH_RATE_LIMITS } from "@/lib/auth/rate-limiter";
 import { logAuthEvent } from "@/lib/auth/audit-logger";
 
-const RESET_AUTH_TOKEN_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
+function badRequest(error: string, code: string): NextResponse {
+  return NextResponse.json(
+    { success: false, error, code },
+    { status: 400, headers: NO_STORE_HEADERS }
+  );
+}
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { email, otp } = body;
+    const body = await request.json().catch(() => ({}));
+    const rawOtp = typeof body?.otp === "string" ? body.otp : body?.code;
+    const parsed = verifyResetCodeSchema.safeParse({
+      email: body?.email,
+      otp: rawOtp,
+    });
 
-    const ipAddress = request.headers.get("x-forwarded-for") || "127.0.0.1";
+    const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
     const userAgent = request.headers.get("user-agent") || "Unknown";
 
-    if (!email || !otp || typeof email !== "string" || typeof otp !== "string") {
-      return NextResponse.json(
-        { success: false, error: "Email and verification code are required.", code: "INVALID_INPUT" },
-        { status: 400 }
-      );
+    if (!parsed.success) {
+      return badRequest("Email and 6-digit verification code are required.", "INVALID_INPUT");
     }
+
+    const { email: cleanEmail, otp } = parsed.data;
 
     // 1. IP-level rate limiting
-    const ipRate = RateLimiter.check(`verify_otp_ip_${ipAddress}`, AUTH_RATE_LIMITS.VERIFY_OTP_PER_IP.max, AUTH_RATE_LIMITS.VERIFY_OTP_PER_IP.windowMs);
+    const ipRate = RateLimiter.check(
+      `verify_otp_ip_${ipAddress}`,
+      AUTH_RATE_LIMITS.VERIFY_OTP_PER_IP.max,
+      AUTH_RATE_LIMITS.VERIFY_OTP_PER_IP.windowMs
+    );
     if (!ipRate.allowed) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Too many attempts. Please wait a moment before trying again.",
-          code: "RATE_LIMITED",
-        },
-        { status: 429 }
-      );
+      return badRequest("The verification code is invalid or has expired.", "INVALID_CODE");
     }
-
-    const cleanEmail = normalizeEmail(email);
 
     // 2. Query active reset challenge
     const challenge = await PasswordResetRepository.findActiveByNormalizedEmail(cleanEmail);
-
-    if (!challenge) {
-      return NextResponse.json(
-        { success: false, error: "The verification code is invalid or has expired.", code: "INVALID_CODE" },
-        { status: 400 }
-      );
+    if (!challenge || challenge.consumedAt || Date.now() > challenge.expiresAt) {
+      return badRequest("The verification code is invalid or has expired.", "INVALID_CODE");
     }
 
-    // 3. Expiration check
-    if (Date.now() > challenge.expiresAt) {
-      return NextResponse.json(
-        { success: false, error: "The verification code has expired. Please request a new code.", code: "CODE_EXPIRED" },
-        { status: 400 }
-      );
+    // 3. Enforce max attempts lockout
+    const maxAttempts = challenge.maxAttempts || 5;
+    if (challenge.attempts >= maxAttempts) {
+      await PasswordResetRepository.invalidateAllForUser(challenge.userId);
+      return badRequest("Too many incorrect attempts. Please request a new code.", "MAX_ATTEMPTS_EXCEEDED");
     }
 
-    // 4. Single-use consumed check
-    if (challenge.consumedAt) {
-      return NextResponse.json(
-        { success: false, error: "This verification code has already been used.", code: "CODE_CONSUMED" },
-        { status: 400 }
-      );
-    }
-
-    // 5. Attempt limit check
-    if (challenge.attempts >= challenge.maxAttempts) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Too many incorrect attempts. Please request a new verification code.",
-          code: "MAX_ATTEMPTS_EXCEEDED",
-        },
-        { status: 429 }
-      );
-    }
-
-    // 6. Constant-time OTP comparison
-    const isOtpValid = verifyOtpHash(otp.trim(), challenge.otpHash);
+    // 4. Constant-time HMAC comparison
+    const expectedHash = hmacHash("otp", challenge.userId, otp);
+    const isOtpValid = timingSafeEqualHex(challenge.otpHash, expectedHash);
 
     if (!isOtpValid) {
-      await PasswordResetRepository.incrementAttempts(challenge.id);
-      
+      const updated = await PasswordResetRepository.incrementAttempts(challenge.id);
+      if (updated && updated.attempts >= maxAttempts) {
+        await PasswordResetRepository.invalidateAllForUser(challenge.userId);
+      }
+
       await logAuthEvent({
         eventType: "PASSWORD_RESET",
         email: cleanEmail,
@@ -89,37 +78,43 @@ export async function POST(request: NextRequest) {
         details: { action: "OTP_VERIFY_FAILED" },
       });
 
-      return NextResponse.json(
-        { success: false, error: "Incorrect verification code. Please check and try again.", code: "INVALID_CODE" },
-        { status: 400 }
-      );
+      return badRequest("Incorrect verification code. Please check and try again.", "INVALID_CODE");
     }
 
-    // 7. Issue short-lived reset authorization token
-    const resetAuthToken = generateResetAuthToken();
-    const resetTokenHash = hashResetToken(resetAuthToken);
-    const resetTokenExpiresAt = Date.now() + RESET_AUTH_TOKEN_EXPIRY_MS;
+    // 5. Issue single-use 32-byte reset authorization grant
+    const resetToken = generateResetToken();
+    const resetTokenHash = hmacHash("reset_grant", challenge.userId, resetToken);
+    const resetTokenExpiresAt = Date.now() + getGrantTtlMs();
 
-    await PasswordResetRepository.markConsumedWithResetToken(challenge.id, resetTokenHash, resetTokenExpiresAt);
+    await PasswordResetRepository.markConsumedWithResetToken(
+      challenge.id,
+      resetTokenHash,
+      resetTokenExpiresAt
+    );
 
     await logAuthEvent({
       eventType: "PASSWORD_RESET",
+      uid: challenge.userId,
       email: cleanEmail,
       ipAddress,
       userAgent,
       details: { action: "OTP_VERIFY_SUCCESS" },
     });
 
-    return NextResponse.json({
-      success: true,
-      resetToken: resetAuthToken,
-      message: "Code verified successfully.",
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        challengeId: challenge.id,
+        resetToken,
+        message: "Code verified successfully.",
+      },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
   } catch (error: any) {
-    console.error("[Auth API] Verify reset code error:", error.message);
+    console.error("[Auth API] Verify reset code error:", error?.message || "unknown error");
     return NextResponse.json(
       { success: false, error: "Verification failed. Please try again later.", code: "INTERNAL_ERROR" },
-      { status: 500 }
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
 }

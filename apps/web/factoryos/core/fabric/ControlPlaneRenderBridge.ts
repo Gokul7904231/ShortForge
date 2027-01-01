@@ -455,7 +455,7 @@ function offsetSceneAudio(scene: ControlPlaneScenePayload, offsetSeconds: number
 export async function materializeLockedTemplateManifest(manifest: ControlPlaneRenderManifest): Promise<ControlPlaneRenderManifest> {
   if (process.env.SF_LOCKED_TEMPLATES === "0") return manifest;
   const chromePath = process.env.CHROMIUM_PATH || "/usr/bin/chromium";
-  if (!fs.existsSync(chromePath)) return manifest;
+  if (!fs.existsSync(/*turbopackIgnore: true*/ chromePath)) return manifest;
   const scenes = manifest.scenes || [];
   if (scenes.length === 0) return manifest;
 
@@ -737,11 +737,11 @@ export async function materializeControlPlaneRenderVideo(params: {
   const url = params.url || getControlPlaneUrl();
   if (!url) throw new Error("[ControlPlane] SF_CONTROL_PLANE_URL is not set");
 
-  const rendersRoot = path.resolve(params.baseDir || path.join(process.cwd(), "data", "renders"));
-  const jobDir = path.join(rendersRoot, safeJobId);
-  const finalPath = path.join(jobDir, "out.mp4");
-  const tmpPath = path.join(jobDir, `.out.mp4.${process.pid}.${Date.now()}.tmp`);
-  fs.mkdirSync(jobDir, { recursive: true });
+  const rendersRoot = path.resolve(/*turbopackIgnore: true*/ params.baseDir || path.join(process.cwd(), "data", "renders"));
+  const jobDir = path.join(/*turbopackIgnore: true*/ rendersRoot, safeJobId);
+  const finalPath = path.join(/*turbopackIgnore: true*/ jobDir, "out.mp4");
+  const tmpPath = path.join(/*turbopackIgnore: true*/ jobDir, `.out.mp4.${process.pid}.${Date.now()}.tmp`);
+  fs.mkdirSync(/*turbopackIgnore: true*/ jobDir, { recursive: true });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 120_000);
@@ -775,8 +775,8 @@ export async function materializeControlPlaneRenderVideo(params: {
       );
     }
 
-    fs.writeFileSync(tmpPath, buf);
-    fs.renameSync(tmpPath, finalPath);
+    fs.writeFileSync(/*turbopackIgnore: true*/ tmpPath, buf);
+    fs.renameSync(/*turbopackIgnore: true*/ tmpPath, finalPath);
     return {
       localPath: finalPath,
       byteLength: buf.byteLength,
@@ -784,7 +784,7 @@ export async function materializeControlPlaneRenderVideo(params: {
     };
   } catch (err) {
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      if (fs.existsSync(/*turbopackIgnore: true*/ tmpPath)) fs.unlinkSync(/*turbopackIgnore: true*/ tmpPath);
     } catch {}
     throw err;
   } finally {

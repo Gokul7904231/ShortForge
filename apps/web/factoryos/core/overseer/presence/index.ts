@@ -3,6 +3,7 @@
  */
 
 export * from "./OverseerPresenceContracts";
+export * from "./OverseerSentiment";
 export * from "./OverseerAffectEngine";
 export * from "./OverseerPresencePolicy";
 export * from "./OverseerIntentEngine";

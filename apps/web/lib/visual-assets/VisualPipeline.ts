@@ -274,10 +274,9 @@ export class VisualPipeline {
     const prompt = `Highly detailed landscape photo representing ${context.topic}, category ${context.intent?.category || "Landmarks"}. 9:16 aspect vertical framing, cinematic light.`;
     
     // Stub AI generation: compile a mock solid buffer or call an AI route if needed
-    const pkg = "sharp";
     let sharpMod: any = null;
     try {
-      sharpMod = require(pkg);
+      sharpMod = require("sharp");
     } catch {}
 
     let buffer: Buffer;

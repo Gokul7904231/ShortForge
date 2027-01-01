@@ -168,7 +168,7 @@ export async function verifyS3ObjectStream(opts: {
         os.tmpdir(),
         `s3-audit-${safeJob}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.mp4`,
       );
-      writeStream = fs.createWriteStream(tempFilePath);
+      writeStream = fs.createWriteStream(/*turbopackIgnore: true*/ tempFilePath);
     }
 
     const hash = crypto.createHash("sha256");
@@ -204,7 +204,7 @@ export async function verifyS3ObjectStream(opts: {
       typeof opts.expectedByteLength === "number" &&
       actualByteLength !== opts.expectedByteLength
     ) {
-      if (tempFilePath && fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+      if (tempFilePath && fs.existsSync(/*turbopackIgnore: true*/ tempFilePath)) fs.unlinkSync(/*turbopackIgnore: true*/ tempFilePath);
       return {
         ok: false,
         actualSha256,
@@ -214,7 +214,7 @@ export async function verifyS3ObjectStream(opts: {
     }
 
     if (actualSha256 !== expectedSha) {
-      if (tempFilePath && fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+      if (tempFilePath && fs.existsSync(/*turbopackIgnore: true*/ tempFilePath)) fs.unlinkSync(/*turbopackIgnore: true*/ tempFilePath);
       return {
         ok: false,
         actualSha256,
@@ -237,9 +237,9 @@ export async function verifyS3ObjectStream(opts: {
         // ignore
       }
     }
-    if (tempFilePath && fs.existsSync(tempFilePath)) {
+    if (tempFilePath && fs.existsSync(/*turbopackIgnore: true*/ tempFilePath)) {
       try {
-        fs.unlinkSync(tempFilePath);
+        fs.unlinkSync(/*turbopackIgnore: true*/ tempFilePath);
       } catch {
         // ignore
       }

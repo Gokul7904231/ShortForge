@@ -385,13 +385,12 @@ function AuthContainerContent() {
               <div className="flex flex-col gap-2">
                 <div className="flex justify-between items-center">
                   <label className="text-xs text-[#6e6e73] uppercase tracking-wider font-semibold" htmlFor="password">Password</label>
-                  <button
-                    type="button"
+                  <a
+                    href="/forgot-password"
                     className="text-xs text-[#0071e3] hover:text-[#0066cc] font-medium cursor-pointer transition-colors"
-                    onClick={() => switchMode("forgot_email")}
                   >
-                    Forgot?
-                  </button>
+                    Forgot password?
+                  </a>
                 </div>
                 <div className="relative">
                   <input

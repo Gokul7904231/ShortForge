@@ -5,18 +5,20 @@ import type { ExpressionConfig } from "./OverseerStateMachine";
 
 interface AmbientFieldProps {
   expression: ExpressionConfig;
+  glowFactor?: number;
 }
 
-export const OverseerAmbientField: React.FC<AmbientFieldProps> = memo(({ expression }) => {
+export const OverseerAmbientField: React.FC<AmbientFieldProps> = memo(({ expression, glowFactor = 1 }) => {
   const { primaryColor, ambientIntensity, particleActivity } = expression;
+  const glow = Math.max(0.5, Math.min(1.4, glowFactor));
 
   return (
     <g className="overseer-ambient-field">
       <defs>
         {/* Soft Radial Ambient Glow */}
         <radialGradient id="face-ambient-glow" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor={primaryColor} stopOpacity={0.24 * ambientIntensity} />
-          <stop offset="60%" stopColor={primaryColor} stopOpacity={0.06 * ambientIntensity} />
+          <stop offset="0%" stopColor={primaryColor} stopOpacity={0.24 * ambientIntensity * glow} />
+          <stop offset="60%" stopColor={primaryColor} stopOpacity={0.06 * ambientIntensity * glow} />
           <stop offset="100%" stopColor={primaryColor} stopOpacity="0" />
         </radialGradient>
 
@@ -48,7 +50,7 @@ export const OverseerAmbientField: React.FC<AmbientFieldProps> = memo(({ express
         fill="url(#visor-fill-grad)"
         stroke={primaryColor}
         strokeWidth="1.5"
-        strokeOpacity="0.3"
+        strokeOpacity={Math.min(0.6, 0.3 * glow)}
         style={{
           transition: "stroke 300ms ease, stroke-opacity 300ms ease",
         }}

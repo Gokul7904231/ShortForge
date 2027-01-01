@@ -200,6 +200,70 @@ export class PasswordResetRepository {
   }
 
   /**
+   * Finds a challenge by its ID.
+   */
+  static async findById(id: string): Promise<PasswordResetChallenge | null> {
+    if (!id) return null;
+
+    if (db) {
+      try {
+        const doc = await db.collection("password_resets").doc(id).get();
+        if (doc.exists) {
+          return { id: doc.id, ...(doc.data() as any) } as PasswordResetChallenge;
+        }
+      } catch (err: any) {
+        console.error("[PasswordResetRepository] Firestore findById error:", err.message);
+      }
+    }
+
+    const local = localResetStore.get(id);
+    return local ? { ...local } : null;
+  }
+
+  /**
+   * Atomically marks a reset grant as consumed (strictly single-use).
+   * Returns true if this call consumed the grant, false if already consumed/expired.
+   */
+  static async consumeGrant(id: string): Promise<boolean> {
+    if (!id) return false;
+    const now = new Date().toISOString();
+
+    if (db) {
+      try {
+        const consumed = await db.runTransaction(async (tx) => {
+          const docRef = db.collection("password_resets").doc(id);
+          const doc = await tx.get(docRef);
+          if (!doc.exists) return false;
+          const data = doc.data() as any;
+          if (!data.resetTokenHash || data.grantConsumedAt) return false;
+          if (!data.resetTokenExpiresAt || Date.now() > data.resetTokenExpiresAt) return false;
+          tx.update(docRef, { grantConsumedAt: now, resetTokenExpiresAt: 0 });
+          return true;
+        });
+        if (consumed) {
+          const existing = localResetStore.get(id);
+          if (existing) {
+            localResetStore.set(id, { ...existing, resetTokenExpiresAt: 0, consumedAt: now });
+          }
+        }
+        return consumed;
+      } catch (err: any) {
+        console.error("[PasswordResetRepository] Firestore consumeGrant error:", err.message);
+      }
+    }
+
+    const existing = localResetStore.get(id) as (PasswordResetChallenge & { grantConsumedAt?: string }) | undefined;
+    if (!existing || !existing.resetTokenHash || existing.grantConsumedAt) return false;
+    if (!existing.resetTokenExpiresAt || Date.now() > existing.resetTokenExpiresAt) return false;
+    localResetStore.set(id, {
+      ...existing,
+      grantConsumedAt: now,
+      resetTokenExpiresAt: 0,
+    } as PasswordResetChallenge);
+    return true;
+  }
+
+  /**
    * Invalidates all reset challenges for a user upon password reset or new challenge creation.
    */
   static async invalidateAllForUser(userId: string): Promise<void> {

@@ -1441,7 +1441,7 @@ export class OverseerControlPlane {
         const physicalMediaFailures: string[] = [];
         const nodePathF03 = await import("node:path");
         const floor03AssetDir = nodePathF03.join(
-          process.env.FLOOR03_ASSET_DIR || nodePathF03.join(process.cwd(), "data", "renders", "floor03-assets"),
+          /*turbopackIgnore: true*/ process.env.FLOOR03_ASSET_DIR || nodePathF03.join(/*turbopackIgnore: true*/ process.cwd(), "data", "renders", "floor03-assets"),
           String(runId || missionId || node.taskId || "run").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "run",
         );
         const engineHintF03 = String(

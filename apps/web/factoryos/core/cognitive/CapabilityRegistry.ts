@@ -1136,23 +1136,23 @@ export class CapabilityRegistry {
         const scanDir = (dir: string, depth = 0) => {
           if (depth > 4) return;
           try {
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            const entries = fs.readdirSync(/*turbopackIgnore: true*/ dir, { withFileTypes: true });
             for (const entry of entries) {
               if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === ".git") continue;
               if (entry.isDirectory()) {
                 directoriesAnalyzed++;
-                scanDir(path.join(dir, entry.name), depth + 1);
+                scanDir(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, entry.name), depth + 1);
               } else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
                 modulesAnalyzed++;
               }
             }
           } catch {}
         };
-        const targetDir = path.join(process.cwd(), "factoryos");
-        if (fs.existsSync(targetDir)) {
+        const targetDir = path.join(/*turbopackIgnore: true*/ process.cwd(), "factoryos");
+        if (fs.existsSync(/*turbopackIgnore: true*/ targetDir)) {
           scanDir(targetDir);
         } else {
-          scanDir(process.cwd());
+          scanDir(/*turbopackIgnore: true*/ process.cwd());
         }
         const latency = Date.now() - start;
         return {

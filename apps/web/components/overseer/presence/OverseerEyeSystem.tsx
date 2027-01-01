@@ -2,69 +2,82 @@
 
 import React, { useEffect, useRef, memo } from "react";
 import type { ExpressionConfig } from "./OverseerStateMachine";
+import type { AudioVisemeSample } from "./useAudioVisemeEngine";
 
 interface EyeSystemProps {
   expression: ExpressionConfig;
   targetGaze?: { x: number; y: number }; // -1 to 1 range
   isMouseGazeActive?: boolean;
+  isSpeaking?: boolean;
+  sampleRef?: React.RefObject<AudioVisemeSample>;
 }
 
 export const OverseerEyeSystem: React.FC<EyeSystemProps> = memo(({
   expression,
   targetGaze = { x: 0, y: 0 },
   isMouseGazeActive = true,
+  isSpeaking = false,
+  sampleRef,
 }) => {
   const containerRef = useRef<SVGGElement | null>(null);
+  const stateRef = useRef({ expression, targetGaze, isMouseGazeActive, isSpeaking, sampleRef });
+  stateRef.current = { expression, targetGaze, isMouseGazeActive, isSpeaking, sampleRef };
 
-  // Micro-motion & Blink State (Isolated from React renders for 60 FPS)
+  // Micro-motion, Blink, Saccade & Iris Ring State (isolated from React renders for 60 FPS)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     let isMounted = true;
-    let animFrame: number;
+    let animFrame = 0;
+    let lastTime = 0;
 
     let curX = 0;
     let curY = 0;
-    let targetX = targetGaze.x;
-    let targetY = targetGaze.y;
-
-    let nextSaccadeTime = Date.now() + 1500 + Math.random() * 2000;
     let saccadeX = 0;
     let saccadeY = 0;
+    let nextSaccadeTime = performance.now() + 1500 + Math.random() * 2000;
 
     let isBlinking = false;
     let blinkStartTime = 0;
     let blinkDuration = 180;
     let isDoubleBlink = false;
-    let nextBlinkTime = Date.now() + 2500 + Math.random() * 3500;
+    let nextBlinkTime = performance.now() + 3000 + Math.random() * 2000;
 
-    const loop = () => {
+    let irisRotation = 0;
+    let irisPulse = 1;
+
+    const loop = (now: number) => {
       if (!isMounted) return;
-      const now = Date.now();
+      const dt = lastTime ? Math.min(50, now - lastTime) : 16;
+      lastTime = now;
 
-      // 1. Saccade Trigger
-      if (now > nextSaccadeTime && !isMouseGazeActive) {
-        saccadeX = (Math.random() - 0.5) * 3;
-        saccadeY = (Math.random() - 0.5) * 1.5;
-        nextSaccadeTime = now + 1800 + Math.random() * 3000;
+      const { expression: expr, targetGaze: gaze, isMouseGazeActive: mouseActive, isSpeaking: speaking, sampleRef: sample } = stateRef.current;
+
+      // 1. Subtle Saccade Trigger when not mouse-tracking
+      if (now > nextSaccadeTime && !mouseActive) {
+        saccadeX = (Math.random() - 0.5) * 2.6;
+        saccadeY = (Math.random() - 0.5) * 1.4;
+        nextSaccadeTime = now + 1400 + Math.random() * 2200;
       }
 
-      // 2. Target Gaze Lerp
-      targetX = targetGaze.x * 8 + saccadeX;
-      targetY = targetGaze.y * 5 + saccadeY;
+      // 2. Target Gaze Lerp + subtle pupil micro-tracking drift
+      const microX = Math.sin(now / 1700) * 0.42 + Math.sin(now / 430) * 0.16;
+      const microY = Math.cos(now / 2100) * 0.26 + Math.sin(now / 610) * 0.1;
+      const targetX = gaze.x * 8 + saccadeX + microX;
+      const targetY = gaze.y * 5 + saccadeY + microY;
       curX += (targetX - curX) * 0.14;
       curY += (targetY - curY) * 0.14;
 
-      // 3. Autonomous Natural Blink (ScaleY)
+      // 3. Autonomous Natural Blink every ~3-5s (scaleY)
       let blinkScaleL = 1;
       let blinkScaleR = 1;
 
       if (!isBlinking && now > nextBlinkTime) {
         isBlinking = true;
         blinkStartTime = now;
-        blinkDuration = 160 + Math.random() * 40;
-        isDoubleBlink = Math.random() < 0.2;
+        blinkDuration = 150 + Math.random() * 50;
+        isDoubleBlink = Math.random() < 0.18;
       }
 
       if (isBlinking) {
@@ -83,16 +96,41 @@ export const OverseerEyeSystem: React.FC<EyeSystemProps> = memo(({
             isDoubleBlink = false;
             nextBlinkTime = now + 80;
           } else {
-            nextBlinkTime = now + 2800 + Math.random() * 3800;
+            nextBlinkTime = now + 3000 + Math.random() * 2000;
           }
         }
       }
 
+      // 4. Speech-coupled eye squint, cheek push, and glow intensity
+      const energy = speaking ? sample?.current?.energy ?? 0 : 0;
+      const mouthOpen = speaking ? sample?.current?.mouthOpen ?? 0 : 0;
+      const speechStress = Math.max(0, Math.min(1, energy * 0.75 + mouthOpen * 0.35));
+      const speechSquint = 1 - speechStress * 0.13;
+      const cheekY = -speechStress * 1.5;
+      const eyeGlow = 0.18 + speechStress * 0.36;
+
+      // 5. Dashed Iris Ring: gentle rotation while thinking, soft pulse while speaking
+      const ringMode = expr.ringMode;
+      const ringSpeed = Math.max(1, expr.ringSpeed);
+      const rotating = ringMode === "spinning" || ringMode === "rendering";
+      if (rotating) {
+        irisRotation = (irisRotation + (360 / (ringSpeed * 2.5)) * (dt / 1000)) % 360;
+      }
+      const pulseActive = speaking || ringMode === "pulse" || ringMode === "alert" || ringMode === "success";
+      const targetPulse = pulseActive
+        ? 1 + (0.03 + energy * 0.1) * (0.5 + 0.5 * Math.sin(now * 0.011))
+        : 1;
+      irisPulse += (targetPulse - irisPulse) * 0.2;
+
       // Apply CSS Variables directly to SVG group
       el.style.setProperty("--pupil-x", `${curX.toFixed(2)}px`);
       el.style.setProperty("--pupil-y", `${curY.toFixed(2)}px`);
-      el.style.setProperty("--blink-l", blinkScaleL.toFixed(3));
-      el.style.setProperty("--blink-r", blinkScaleR.toFixed(3));
+      el.style.setProperty("--blink-l", (blinkScaleL * speechSquint).toFixed(3));
+      el.style.setProperty("--blink-r", (blinkScaleR * speechSquint).toFixed(3));
+      el.style.setProperty("--cheek-y", `${cheekY.toFixed(2)}px`);
+      el.style.setProperty("--eye-glow", eyeGlow.toFixed(3));
+      el.style.setProperty("--iris-rot", `${irisRotation.toFixed(2)}deg`);
+      el.style.setProperty("--iris-pulse", irisPulse.toFixed(3));
 
       animFrame = requestAnimationFrame(loop);
     };
@@ -103,7 +141,7 @@ export const OverseerEyeSystem: React.FC<EyeSystemProps> = memo(({
       isMounted = false;
       cancelAnimationFrame(animFrame);
     };
-  }, [targetGaze, isMouseGazeActive]);
+  }, []);
 
   const { primaryColor, secondaryColor, eyeSquint, eyeScale, pupilScale } = expression;
 
@@ -154,15 +192,14 @@ export const OverseerEyeSystem: React.FC<EyeSystemProps> = memo(({
           height="66"
           rx="20"
           fill={primaryColor}
-          fillOpacity="0.18"
+          style={{ opacity: "var(--eye-glow, 0.18)" }}
         />
 
         {/* Dynamic Eyelid Group (Pure scaleY around center 0,0) */}
         <g
           style={{
-            transform: `scaleY(calc(var(--blink-l, 1) * ${1 - eyeSquint})) scale(${eyeScale})`,
+            transform: `translateY(var(--cheek-y, 0px)) scaleY(calc(var(--blink-l, 1) * ${Math.max(0.1, 1 - eyeSquint)})) scale(${eyeScale})`,
             transformOrigin: "0px 0px",
-            transition: "transform 140ms cubic-bezier(0.23, 1, 0.32, 1)",
           }}
         >
           {/* Gaze-Tracking Electric Blue Luminous Eye */}
@@ -192,18 +229,25 @@ export const OverseerEyeSystem: React.FC<EyeSystemProps> = memo(({
               opacity="0.9"
             />
 
-            {/* Dynamic Aperture Ring */}
-            <ellipse
-              cx="0"
-              cy="0"
-              rx={11 * (pupilScale || 1)}
-              ry={17 * (pupilScale || 1)}
-              fill="none"
-              stroke="#93C5FD"
-              strokeWidth="1.2"
-              strokeDasharray="4 2"
-              opacity="0.75"
-            />
+            {/* Dynamic Aperture Ring (rotates while thinking, pulses while speaking) */}
+            <g
+              style={{
+                transform: `rotate(var(--iris-rot, 0deg)) scale(var(--iris-pulse, 1))`,
+                transformOrigin: "0px 0px",
+              }}
+            >
+              <ellipse
+                cx="0"
+                cy="0"
+                rx={11 * (pupilScale || 1)}
+                ry={17 * (pupilScale || 1)}
+                fill="none"
+                stroke="#93C5FD"
+                strokeWidth="1.2"
+                strokeDasharray="4 2"
+                opacity="0.75"
+              />
+            </g>
 
             {/* Primary Specular Light Catch */}
             <ellipse
@@ -250,15 +294,14 @@ export const OverseerEyeSystem: React.FC<EyeSystemProps> = memo(({
           height="66"
           rx="20"
           fill={primaryColor}
-          fillOpacity="0.18"
+          style={{ opacity: "var(--eye-glow, 0.18)" }}
         />
 
         {/* Dynamic Eyelid Group (Pure scaleY around center 0,0) */}
         <g
           style={{
-            transform: `scaleY(calc(var(--blink-r, 1) * ${1 - eyeSquint})) scale(${eyeScale})`,
+            transform: `translateY(var(--cheek-y, 0px)) scaleY(calc(var(--blink-r, 1) * ${Math.max(0.1, 1 - eyeSquint)})) scale(${eyeScale})`,
             transformOrigin: "0px 0px",
-            transition: "transform 140ms cubic-bezier(0.23, 1, 0.32, 1)",
           }}
         >
           {/* Gaze-Tracking Electric Blue Luminous Eye */}
@@ -288,18 +331,25 @@ export const OverseerEyeSystem: React.FC<EyeSystemProps> = memo(({
               opacity="0.9"
             />
 
-            {/* Dynamic Aperture Ring */}
-            <ellipse
-              cx="0"
-              cy="0"
-              rx={11 * (pupilScale || 1)}
-              ry={17 * (pupilScale || 1)}
-              fill="none"
-              stroke="#93C5FD"
-              strokeWidth="1.2"
-              strokeDasharray="4 2"
-              opacity="0.75"
-            />
+            {/* Dynamic Aperture Ring (rotates while thinking, pulses while speaking) */}
+            <g
+              style={{
+                transform: `rotate(var(--iris-rot, 0deg)) scale(var(--iris-pulse, 1))`,
+                transformOrigin: "0px 0px",
+              }}
+            >
+              <ellipse
+                cx="0"
+                cy="0"
+                rx={11 * (pupilScale || 1)}
+                ry={17 * (pupilScale || 1)}
+                fill="none"
+                stroke="#93C5FD"
+                strokeWidth="1.2"
+                strokeDasharray="4 2"
+                opacity="0.75"
+              />
+            </g>
 
             {/* Primary Specular Light Catch */}
             <ellipse

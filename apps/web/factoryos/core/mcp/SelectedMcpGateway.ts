@@ -54,7 +54,7 @@ export function readSelectedMcpConfig(env:NodeJS.ProcessEnv=process.env):Selecte
         ...(env.COMFY_MCP_BIN?{COMFY_BIN:env.COMFY_MCP_BIN}:{}),
       },protocolVersion:env.COMFY_MCP_PROTOCOL_VERSION||"2025-11-25",
       requestTimeoutMs:positiveInt(env.COMFY_MCP_TIMEOUT_MS,180000),maxResponseBytes:positiveInt(env.COMFY_MCP_MAX_RESPONSE_BYTES,16777216),
-      allowedRoots:roots,transformRoot:path.resolve(env.COMFY_MCP_TRANSFORM_ROOT||path.join(process.cwd(),"data","comfy-transform-runtime")),licenseMode:env.COMFY_MCP_LICENSE_MODE==="commercial"?"commercial":"disabled"},
+      allowedRoots:roots,transformRoot:path.resolve(/*turbopackIgnore: true*/ env.COMFY_MCP_TRANSFORM_ROOT||path.join(process.cwd(),"data","comfy-transform-runtime")),licenseMode:env.COMFY_MCP_LICENSE_MODE==="commercial"?"commercial":"disabled"},
     qdrant:{serverId:"qdrant",enabled:enabled&&env.QDRANT_MCP_ENABLED==="true",command:env.QDRANT_MCP_COMMAND||"uvx",args:qArgs,cwd:env.QDRANT_MCP_CWD||undefined,
       env:{
         ...(env.QDRANT_URL ? {QDRANT_URL:env.QDRANT_URL} : {}),
@@ -166,7 +166,7 @@ export class SelectedMcpGateway {
     // Do not pass collection_name: current qdrant-mcp may omit it from the tool schema when a default collection is configured.
 
     if(request.serverId==="comfyui"&&request.action==="COMFY_TRANSFORM_ASSET"){
-      const currentDigest=createHash("sha256").update(fs.readFileSync(args.workflow_path as string)).digest("hex");
+      const currentDigest=createHash("sha256").update(fs.readFileSync(/*turbopackIgnore: true*/ args.workflow_path as string)).digest("hex");
       if(currentDigest.toLowerCase()!==(args.workflow_sha256 as string).toLowerCase()) throw new Error("comfy_transform_workflow_digest_mismatch");
     }
     const adapter=this.adapters.get(request.serverId)!;

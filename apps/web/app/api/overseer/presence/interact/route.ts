@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getFactoryOSController } from "@/lib/overseer/factoryos-runtime";
-import { OverseerPresencePolicy } from "@/factoryos/core/overseer/presence";
+import { OverseerPresencePolicy, deriveOverseerSentiment } from "@/factoryos/core/overseer/presence";
 import { GStackTrigger } from "@/factoryos/core/integrations/GStackTrigger";
 import { verifySession } from "@/lib/auth/auth";
 import { OverseerCognitivePipeline } from "@/factoryos/core/cognition/OverseerCognitivePipeline";
@@ -64,6 +64,9 @@ export async function POST(request: NextRequest) {
       context,
       timestamp: new Date().toISOString(),
     });
+    // The message is already submitted: move the server voice state out of
+    // LISTENING so presence ticks never leave the avatar stuck on listening.
+    presenceEngine.voiceController.finishListening(trimmed);
 
     const worldState = controller.worldState.getState();
     const activeCases = await controller.caseManager.getActiveCases();
@@ -465,8 +468,22 @@ export async function POST(request: NextRequest) {
     }
 
     // Generate current presence envelope with latest state
+    if (typeof presenceEngine.voiceController.resetToIdle === "function") {
+      presenceEngine.voiceController.resetToIdle();
+    } else {
+      presenceEngine.voiceController.cancelSpeech("Turn completed");
+      presenceEngine.voiceController.finishSpeaking();
+    }
     const presenceEnvelope = presenceEngine.generateCurrentEnvelope({
       sourceEvent: "USER_INTERACTION",
+    });
+
+    const sentiment = deriveOverseerSentiment({
+      answer,
+      userMessage: trimmed,
+      intent: presenceEnvelope.intent,
+      hasActions: actionsTaken.length > 0,
+      hasErrors: validatorPassed === false || currentState === "DEGRADED" || currentState === "CRITICAL",
     });
 
     return NextResponse.json({
@@ -474,6 +491,7 @@ export async function POST(request: NextRequest) {
       data: {
         title,
         answer,
+        sentiment,
         rootCause,
         detector,
         healer,

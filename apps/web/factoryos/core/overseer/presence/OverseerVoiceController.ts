@@ -51,6 +51,17 @@ export class OverseerVoiceController {
   }
 
   /**
+   * Ends the current turn and returns the server-side voice state to IDLE.
+   */
+  resetToIdle(): void {
+    this.currentState = "IDLE";
+    this.speechAmplitude = 0.0;
+    if (this.currentUtterance && !this.currentUtterance.completedAt) {
+      this.currentUtterance.completedAt = new Date().toISOString();
+    }
+  }
+
+  /**
    * User speech ended -> transition to PROCESSING.
    */
   finishListening(transcript: string): VoiceUtterance | null {

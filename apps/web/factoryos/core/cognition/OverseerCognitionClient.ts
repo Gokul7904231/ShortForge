@@ -106,8 +106,9 @@ export class OverseerCognitionClient {
       }
     }
 
-    // 2. If remote OVERSEER_API is configured, dispatch HTTP request
-    if (this.isConfigured) {
+    // 2. If remote OVERSEER_API is configured with a credential (or is local), dispatch HTTP request
+    const endpointIsLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(this.config.endpoint || "");
+    if (this.isConfigured && (this.config.apiKey || endpointIsLocal)) {
       const modelCallStarted = new Date().toISOString();
       try {
         const controller = new AbortController();
@@ -288,8 +289,84 @@ export class OverseerCognitionClient {
       }
     }
 
+    // 2b. No active cloud key: try local Ollama (qwen3.5:4b) for synthesis before rule fallback
+    if (req.operation === "SYNTHESIZE" && !process.env.SIMULATE_LLM_FAILURE) {
+      const ollamaResponse = await this.executeLocalOllama<T>(req, startTime, chatRequestId, chatRequestStarted);
+      if (ollamaResponse) return ollamaResponse;
+    }
+
     // 3. Built-in Local Autonomous Reasoning Engine (for local dev & clean test environments)
     return this.executeLocalReasoning<T>(req, startTime, chatRequestId, chatRequestStarted);
+  }
+
+  /**
+   * Optional local Ollama synthesis fallback (no API key required).
+   * Returns null when Ollama is unreachable or the requested model is missing.
+   */
+  private async executeLocalOllama<T>(
+    req: CognitiveRequest,
+    startTime: number,
+    chatRequestId: string,
+    chatRequestStarted: string
+  ): Promise<CognitiveResponse<T> | null> {
+    if (!process.env.OLLAMA_BASE_URL) return null;
+    const baseUrl = process.env.OLLAMA_BASE_URL.replace(/\/$/, "");
+    const model = process.env.OLLAMA_MODEL || "qwen3.5:4b";
+    const timeoutMs = parseInt(process.env.OLLAMA_TIMEOUT_MS || "8000", 10);
+    const modelCallStarted = new Date().toISOString();
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: req.systemPrompt },
+            { role: "user", content: req.userPrompt },
+          ],
+          temperature: req.temperature ?? 0.2,
+          max_tokens: req.maxTokens ?? 512,
+          stream: false,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) return null;
+      const rawJson = await res.json();
+      const content = (rawJson?.choices?.[0]?.message?.content || "").trim();
+      if (!content) return null;
+
+      const latencyMs = Date.now() - startTime;
+      return {
+        success: true,
+        data: { answer: content } as unknown as T,
+        rawText: content,
+        latencyMs,
+        provider: "ollama_local",
+        model,
+        reasoningSource: {
+          mode: "LOCAL_MODEL",
+          provider: "ollama_local",
+          model,
+          trainingEligible: false,
+          fallbackApplied: false,
+        },
+        diagnostics: {
+          chatRequestStarted,
+          chatRequestId,
+          modelCallStarted,
+          modelCallCompleted: new Date().toISOString(),
+          responseParsed: true,
+        },
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   /**

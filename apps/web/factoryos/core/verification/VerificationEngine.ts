@@ -215,7 +215,7 @@ export class VerificationEngine {
    * Forensic Media Probe: Reads actual artifact from disk and extracts real measurements
    */
   static async probeMediaFile(filePath: string): Promise<MediaProbeMeasurements> {
-    if (!fs.existsSync(filePath)) {
+    if (!fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
       return {
         fileExists: false,
         byteLength: 0,
@@ -237,7 +237,7 @@ export class VerificationEngine {
       };
     }
 
-    const stat = fs.statSync(filePath);
+    const stat = fs.statSync(/*turbopackIgnore: true*/ filePath);
     if (stat.size === 0) {
       return {
         fileExists: true,
@@ -262,7 +262,7 @@ export class VerificationEngine {
 
     // 1. Magic byte check for MP4 ftyp box (offset 4)
     let hasFtypBox = false;
-    const fd = fs.openSync(filePath, "r");
+    const fd = fs.openSync(/*turbopackIgnore: true*/ filePath, "r");
     try {
       const headerBuf = Buffer.alloc(12);
       fs.readSync(fd, headerBuf, 0, 12, 0);
@@ -406,14 +406,14 @@ export class VerificationEngine {
         failures.push(`Artifact resolution failed: ${err.message}`);
       }
     } else if (params.videoUrl) {
-      if (fs.existsSync(params.videoUrl)) {
+      if (fs.existsSync(/*turbopackIgnore: true*/ params.videoUrl)) {
         localFilePath = params.videoUrl;
       } else if (params.videoUrl.startsWith("file://")) {
         localFilePath = params.videoUrl.replace("file://", "");
       } else {
         // Look in data/renders
         const candidate = path.join(process.cwd(), "data", "renders", `${params.jobId}.mp4`);
-        if (fs.existsSync(candidate)) {
+        if (fs.existsSync(/*turbopackIgnore: true*/ candidate)) {
           localFilePath = candidate;
         }
       }
@@ -434,7 +434,7 @@ export class VerificationEngine {
       (localFilePath.toLowerCase().endsWith(".mp4") || m.hasFtypBox || params.artifact?.mimeType === "video/mp4")
     ) {
       try {
-        physicalMp4Available = fs.statSync(localFilePath).size > 0;
+        physicalMp4Available = fs.statSync(/*turbopackIgnore: true*/ localFilePath).size > 0;
       } catch {
         physicalMp4Available = false;
       }
@@ -527,12 +527,12 @@ export class VerificationEngine {
         failures.push(`Visual & B2 Audit failed: expected 6 distinct B2 background images, observed ${new Set(params.b2Images).size}.`);
       }
       for (const imgPath of params.b2Images) {
-        if (!fs.existsSync(imgPath)) {
+        if (!fs.existsSync(/*turbopackIgnore: true*/ imgPath)) {
           b2AssetsAuditPassed = false;
           failures.push(`Visual & B2 Audit failed: background image not found on disk: ${imgPath}`);
         } else {
           try {
-            const stat = fs.statSync(imgPath);
+            const stat = fs.statSync(/*turbopackIgnore: true*/ imgPath);
             if (stat.size < 1024) {
               b2AssetsAuditPassed = false;
               failures.push(`Visual & B2 Audit failed: blank background image detected (${stat.size} bytes): ${imgPath}`);
@@ -561,7 +561,7 @@ export class VerificationEngine {
       path.resolve(process.cwd(), 'apps', 'web', 'public', 'shortforge-watermark.png'),
       path.resolve(process.cwd(), 'public', 'shortforge-watermark.png')
     ];
-    if (!watermarkCandidates.some((p) => fs.existsSync(p))) {
+    if (!watermarkCandidates.some((p) => fs.existsSync(/*turbopackIgnore: true*/ p))) {
       watermarkAuditPassed = false;
       failures.push('Visual Integrity Audit failed: ShortForge brand watermark asset missing from repository.');
     }

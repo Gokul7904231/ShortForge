@@ -104,8 +104,8 @@ export class GoogleDriveStorageProvider implements StorageProvider {
     // ── Strategy 1: Service Account JSON file ────────────────────────────────
     const credPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
     if (credPath) {
-      const resolved = path.resolve(process.cwd(), credPath);
-      if (fs.existsSync(resolved)) {
+      const resolved = path.resolve(/*turbopackIgnore: true*/ process.cwd(), credPath);
+      if (fs.existsSync(/*turbopackIgnore: true*/ resolved)) {
         console.log(`[GoogleDrive] Using service account: ${resolved}`);
         return new google.auth.GoogleAuth({
           keyFile: resolved,
@@ -266,8 +266,8 @@ export class GoogleDriveStorageProvider implements StorageProvider {
         folderId = await this.ensureFolderPath(subPath);
       }
 
-      const stat = fs.statSync(sourcePath);
-      const fileStream = fs.createReadStream(sourcePath);
+      const stat = fs.statSync(/*turbopackIgnore: true*/ sourcePath);
+      const fileStream = fs.createReadStream(/*turbopackIgnore: true*/ sourcePath);
 
       const res = await drive.files.create({
         requestBody: {

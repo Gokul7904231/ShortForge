@@ -57,7 +57,7 @@ export function authErrorStatus(err: unknown): number {
 
 export async function authorizeObservabilityAdmin(
   req: Request,
-): Promise<{ ok: true; via: "session" | "internal" } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: boolean; via?: "session" | "internal"; status?: number; error?: string }> {
   if (isValidObservabilityInternalRequest(req)) {
     return { ok: true, via: "internal" };
   }

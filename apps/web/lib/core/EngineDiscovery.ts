@@ -11,8 +11,20 @@ import path from "path";
 import { WorkflowLoader, type WorkflowManifest } from "../../content-engines/_loader";
 import { PromptRegistry } from "../../prompts/registry";
 
-const ENGINES_DIR = path.resolve(process.cwd(), "content-engines");
+const ENGINES_DIR = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "content-engines");
 const SKIP_DIRS = new Set(["_loader", "_runtime", "_types"]);
+const OFFICIAL_ENGINE_LOADERS: Record<string, () => Promise<unknown>> = {
+  coding: () => import("../../content-engines/coding/index"),
+  facts: () => import("../../content-engines/facts/index"),
+  "guess-flag": () => import("../../content-engines/guess-flag/index"),
+  "guess-logo": () => import("../../content-engines/guess-logo/index"),
+  history: () => import("../../content-engines/history/index"),
+  motivation: () => import("../../content-engines/motivation/index"),
+  news: () => import("../../content-engines/news/index"),
+  psychology: () => import("../../content-engines/psychology/index"),
+  quiz: () => import("../../content-engines/quiz/index"),
+  reddit: () => import("../../content-engines/reddit/index"),
+};
 
 class EngineDiscoveryClass {
   private discovered: string[] = [];
@@ -24,7 +36,7 @@ class EngineDiscoveryClass {
     // 1. Discover official disk-based content engines
     let entries: fs.Dirent[] = [];
     try {
-      entries = fs.readdirSync(ENGINES_DIR, { withFileTypes: true });
+      entries = fs.readdirSync(/*turbopackIgnore: true*/ ENGINES_DIR, { withFileTypes: true });
     } catch (err: any) {
       // Serverless functions ship only traced files. The engine modules are
       // bundled, so a missing directory must not fail the whole request.
@@ -35,18 +47,24 @@ class EngineDiscoveryClass {
     );
 
     for (const dir of engineDirs) {
-      const indexPath = path.join(ENGINES_DIR, dir.name, "index.ts");
-      const indexJsPath = path.join(ENGINES_DIR, dir.name, "index.js");
+      const indexPath = path.join(/*turbopackIgnore: true*/ ENGINES_DIR, dir.name, "index.ts");
+      const indexJsPath = path.join(/*turbopackIgnore: true*/ ENGINES_DIR, dir.name, "index.js");
 
-      const exists = fs.existsSync(indexPath) || fs.existsSync(indexJsPath);
+      const exists = fs.existsSync(/*turbopackIgnore: true*/ indexPath) || fs.existsSync(/*turbopackIgnore: true*/ indexJsPath);
       if (!exists) {
         console.warn(`[EngineDiscovery] Skipping "${dir.name}" — no index.ts found.`);
         continue;
       }
 
+      const loadEngine = OFFICIAL_ENGINE_LOADERS[dir.name];
+      if (!loadEngine) {
+        console.warn(`[EngineDiscovery] Skipping "${dir.name}" — no static engine loader.`);
+        continue;
+      }
+
       try {
-        // Dynamic import triggers WorkflowLoader.register() inside each engine's index.ts
-        await import(`../../content-engines/${dir.name}/index`);
+        // Static loader map keeps tracing scoped to the bundled engine modules.
+        await loadEngine();
         if (!this.discovered.includes(dir.name)) {
           this.discovered.push(dir.name);
         }
@@ -74,10 +92,10 @@ class EngineDiscoveryClass {
   // Load custom engines from JSON
   private loadCustomEngines() {
     try {
-      const dataDir = path.resolve(process.cwd(), "data");
+      const dataDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "data");
       const filePath = path.join(dataDir, "custom-engines.json");
-      if (fs.existsSync(filePath)) {
-        const fileContent = fs.readFileSync(filePath, "utf-8");
+      if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
+        const fileContent = fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf-8");
         const engines = JSON.parse(fileContent);
         for (const eng of engines) {
           // Register dynamic prompts in memory
@@ -122,10 +140,10 @@ class EngineDiscoveryClass {
   // Load custom templates on startup
   private loadCustomTemplates() {
     try {
-      const dataDir = path.resolve(process.cwd(), "data");
+      const dataDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "data");
       const filePath = path.join(dataDir, "custom-templates.json");
-      if (fs.existsSync(filePath)) {
-        const fileContent = fs.readFileSync(filePath, "utf-8");
+      if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
+        const fileContent = fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf-8");
         const templates = JSON.parse(fileContent);
         for (const tpl of templates) {
           // Register template prompt in memory
@@ -177,14 +195,14 @@ class EngineDiscoveryClass {
 
     // 4. Save to data/custom-engines.json persistently
     try {
-      const dataDir = path.resolve(process.cwd(), "data");
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
+      const dataDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "data");
+      if (!fs.existsSync(/*turbopackIgnore: true*/ dataDir)) {
+        fs.mkdirSync(/*turbopackIgnore: true*/ dataDir, { recursive: true });
       }
       const filePath = path.join(dataDir, "custom-engines.json");
       let engines = [];
-      if (fs.existsSync(filePath)) {
-        engines = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+      if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
+        engines = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf-8"));
       }
       // Remove any existing duplicate engine definition
       engines = engines.filter((e: any) => e.id !== manifest.id);
@@ -199,7 +217,7 @@ class EngineDiscoveryClass {
         configuration: manifest.configuration,
         contracts: manifest.contracts
       });
-      fs.writeFileSync(filePath, JSON.stringify(engines, null, 2), "utf-8");
+      fs.writeFileSync(/*turbopackIgnore: true*/ filePath, JSON.stringify(engines, null, 2), "utf-8");
       console.log(`[EngineDiscovery] Saved dynamic engine "${manifest.id}" to custom-engines.json`);
     } catch (e: any) {
       console.error(`[EngineDiscovery] Failed to save custom engine file:`, e.message);
@@ -230,18 +248,18 @@ class EngineDiscoveryClass {
     });
 
     try {
-      const dataDir = path.resolve(process.cwd(), "data");
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
+      const dataDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "data");
+      if (!fs.existsSync(/*turbopackIgnore: true*/ dataDir)) {
+        fs.mkdirSync(/*turbopackIgnore: true*/ dataDir, { recursive: true });
       }
       const filePath = path.join(dataDir, "custom-templates.json");
       let templates = [];
-      if (fs.existsSync(filePath)) {
-        templates = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+      if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
+        templates = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf-8"));
       }
       templates = templates.filter((t: any) => t.id !== template.id);
       templates.push(template);
-      fs.writeFileSync(filePath, JSON.stringify(templates, null, 2), "utf-8");
+      fs.writeFileSync(/*turbopackIgnore: true*/ filePath, JSON.stringify(templates, null, 2), "utf-8");
       console.log(`[EngineDiscovery] Saved dynamic template "${template.id}" to custom-templates.json`);
     } catch (e: any) {
       console.error(`[EngineDiscovery] Failed to save custom template file:`, e.message);
@@ -251,12 +269,12 @@ class EngineDiscoveryClass {
   deleteDynamicTemplate(id: string): void {
     PromptRegistry.deleteMemoryPrompt(`hook:${id}`);
     try {
-      const dataDir = path.resolve(process.cwd(), "data");
+      const dataDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "data");
       const filePath = path.join(dataDir, "custom-templates.json");
-      if (fs.existsSync(filePath)) {
-        let templates = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+      if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
+        let templates = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf-8"));
         templates = templates.filter((t: any) => t.id !== id);
-        fs.writeFileSync(filePath, JSON.stringify(templates, null, 2), "utf-8");
+        fs.writeFileSync(/*turbopackIgnore: true*/ filePath, JSON.stringify(templates, null, 2), "utf-8");
         console.log(`[EngineDiscovery] Deleted template "${id}" from custom-templates.json`);
       }
     } catch (e: any) {
@@ -269,12 +287,12 @@ class EngineDiscoveryClass {
     PromptRegistry.deleteMemoryPrompt(`scene:${id}`);
     this.discovered = this.discovered.filter((d) => d !== id);
     try {
-      const dataDir = path.resolve(process.cwd(), "data");
+      const dataDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "data");
       const filePath = path.join(dataDir, "custom-engines.json");
-      if (fs.existsSync(filePath)) {
-        let engines = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+      if (fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
+        let engines = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf-8"));
         engines = engines.filter((e: any) => e.id !== id);
-        fs.writeFileSync(filePath, JSON.stringify(engines, null, 2), "utf-8");
+        fs.writeFileSync(/*turbopackIgnore: true*/ filePath, JSON.stringify(engines, null, 2), "utf-8");
         console.log(`[EngineDiscovery] Deleted engine "${id}" from custom-engines.json`);
       }
     } catch (e: any) {

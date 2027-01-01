@@ -343,8 +343,7 @@ export class RenderPlanner {
       backgroundPath = path.join(assetsDir, `scene_${rawBackgroundIndex}_bg.jpg`);
       if (!fs.existsSync(backgroundPath)) {
         try {
-          const pkg = "sharp";
-          const sharpMod = require(pkg);
+          const sharpMod = require("sharp");
           await sharpMod({
             create: {
               width: 1080,
@@ -536,8 +535,7 @@ export class RenderPlanner {
     }
 
     try {
-      const pkg = "sharp";
-      const sharpMod = require(pkg);
+      const sharpMod = require("sharp");
       await sharpMod(backgroundPath)
         .blur(8)
         .modulate({ brightness: 0.6 })

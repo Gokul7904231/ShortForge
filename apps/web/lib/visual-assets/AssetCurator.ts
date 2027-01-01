@@ -2,8 +2,7 @@ import crypto from "crypto";
 
 function getSharp() {
   try {
-    const pkg = "sharp";
-    return require(pkg);
+    return require("sharp");
   } catch {
     return null;
   }

@@ -166,11 +166,11 @@ export function assertPrimaryAudioArtifact(artifact: VoiceArtifact, expectedFile
   }
 
   const targetPath = expectedFilePath || artifact.localPath;
-  if (!targetPath || !fs.existsSync(targetPath)) {
+  if (!targetPath || !fs.existsSync(/*turbopackIgnore: true*/ targetPath)) {
     throw new Error(`Primary invariant violation: physical file missing at '${targetPath}'`);
   }
 
-  const stat = fs.statSync(targetPath);
+  const stat = fs.statSync(/*turbopackIgnore: true*/ targetPath);
   if (stat.size === 0) {
     throw new Error(`Primary invariant violation: physical file size is 0 bytes at '${targetPath}'`);
   }
@@ -195,7 +195,7 @@ export function assertPrimaryAudioArtifact(artifact: VoiceArtifact, expectedFile
   }
 
   // Strictly verify that hash in metadata matches current physical bytes on disk
-  const physicalBytes = fs.readFileSync(targetPath);
+  const physicalBytes = fs.readFileSync(/*turbopackIgnore: true*/ targetPath);
   const physicalHash = crypto.createHash("sha256").update(physicalBytes).digest("hex");
   if (physicalHash !== artifact.sha256) {
     throw new Error(`Primary invariant violation: sha256 mismatch (disk: ${physicalHash}, artifact: ${artifact.sha256})`);
@@ -225,16 +225,16 @@ export async function verifyAndPublishAudioArtifact(
     throw new Error("[CanonicalAudioPipeline] Raw audio buffer is 0 bytes");
   }
 
-  if (!fs.existsSync(outputDir)) {
-    fs.mkdirSync(outputDir, { recursive: true });
+  if (!fs.existsSync(/*turbopackIgnore: true*/ outputDir)) {
+    fs.mkdirSync(/*turbopackIgnore: true*/ outputDir, { recursive: true });
   }
 
   const tempFileName = `${fileNameBase}.tmp_${randomUUID().substring(0, 8)}`;
-  const tempFilePath = path.join(outputDir, tempFileName);
+  const tempFilePath = path.join(/*turbopackIgnore: true*/ outputDir, tempFileName);
 
   try {
     // 1. Persist temporary file and sync to disk
-    const fd = fs.openSync(tempFilePath, "w");
+    const fd = fs.openSync(/*turbopackIgnore: true*/ tempFilePath, "w");
     fs.writeSync(fd, rawBuffer);
     try {
       fs.fsyncSync(fd);
@@ -242,10 +242,10 @@ export async function verifyAndPublishAudioArtifact(
     fs.closeSync(fd);
 
     // 2. Verify file exists and byte length matches
-    if (!fs.existsSync(tempFilePath)) {
+    if (!fs.existsSync(/*turbopackIgnore: true*/ tempFilePath)) {
       throw new Error(`[CanonicalAudioPipeline] Temp file not found after write: ${tempFilePath}`);
     }
-    const stat = fs.statSync(tempFilePath);
+    const stat = fs.statSync(/*turbopackIgnore: true*/ tempFilePath);
     if (stat.size === 0) {
       throw new Error("[CanonicalAudioPipeline] Persisted temp audio file is 0 bytes");
     }
@@ -268,15 +268,15 @@ export async function verifyAndPublishAudioArtifact(
     }
 
     // 5. Authoritative SHA-256 strictly computed from persisted file bytes on disk
-    const diskBytes = fs.readFileSync(tempFilePath);
+    const diskBytes = fs.readFileSync(/*turbopackIgnore: true*/ tempFilePath);
     const sha256 = crypto.createHash("sha256").update(diskBytes).digest("hex");
 
     // 6. Atomically move into final artifact path
     const finalFileName = `${fileNameBase}.${options.expectedFormat}`;
-    const finalFilePath = path.join(outputDir, finalFileName);
-    fs.renameSync(tempFilePath, finalFilePath);
+    const finalFilePath = path.join(/*turbopackIgnore: true*/ outputDir, finalFileName);
+    fs.renameSync(/*turbopackIgnore: true*/ tempFilePath, finalFilePath);
 
-    const finalStat = fs.statSync(finalFilePath);
+    const finalStat = fs.statSync(/*turbopackIgnore: true*/ finalFilePath);
 
     const artifact: VoiceArtifact = {
       artifactId: `art_voice_${randomUUID().substring(0, 8)}`,
@@ -306,9 +306,9 @@ export async function verifyAndPublishAudioArtifact(
 
     return artifact;
   } catch (err) {
-    if (fs.existsSync(tempFilePath)) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ tempFilePath)) {
       try {
-        fs.unlinkSync(tempFilePath);
+        fs.unlinkSync(/*turbopackIgnore: true*/ tempFilePath);
       } catch {}
     }
     throw err;
@@ -585,14 +585,14 @@ export class KokoroVoiceEngine implements IVoiceEngine {  readonly id = "KOKORO"
     ) {
       try {
         const { spawn } = await import("node:child_process");
-        const repoRoot = path.resolve(process.cwd(), "..", "..");
-        const renderDir = fs.existsSync(path.join(repoRoot, "services", "rendering-engine"))
+        const repoRoot = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "..", "..");
+        const renderDir = fs.existsSync(/*turbopackIgnore: true*/ path.join(repoRoot, "services", "rendering-engine"))
           ? path.join(repoRoot, "services", "rendering-engine")
           : path.join(process.cwd(), "services", "rendering-engine");
-        if (fs.existsSync(path.join(renderDir, "tts_api.py"))) {
+        if (fs.existsSync(/*turbopackIgnore: true*/ path.join(renderDir, "tts_api.py"))) {
           const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
           const child = spawn(
-            python,
+            /*turbopackIgnore: true*/ python,
             ["-m", "uvicorn", "tts_api:app", "--host", "127.0.0.1", "--port", "8200"],
             {
               cwd: renderDir,
@@ -957,10 +957,10 @@ export class SystemVoiceEngine implements IVoiceEngine {
   async synthesize(text: string, profile: VoiceProfile, outputDir?: string): Promise<VoiceArtifact> {
     const startTime = Date.now();
     const dir = outputDir || path.join(process.cwd(), "data", "audio");
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) fs.mkdirSync(/*turbopackIgnore: true*/ dir, { recursive: true });
 
     const fileName = `voice_system_${randomUUID().substring(0, 8)}.wav`;
-    const filePath = path.join(dir, fileName);
+    const filePath = path.join(/*turbopackIgnore: true*/ dir, fileName);
 
     const pyScript = `import sys, win32com.client
 text, out_path = sys.argv[1], sys.argv[2]
@@ -972,23 +972,23 @@ speaker.Rate = 1
 speaker.Speak(text)
 stream.Close()
 `;
-    const pyFile = path.join(dir, `sapi_worker_${randomUUID().substring(0, 6)}.py`);
-    fs.writeFileSync(pyFile, pyScript, "utf-8");
+    const pyFile = path.join(/*turbopackIgnore: true*/ dir, `sapi_worker_${randomUUID().substring(0, 6)}.py`);
+    fs.writeFileSync(/*turbopackIgnore: true*/ pyFile, pyScript, "utf-8");
 
     try {
       const { spawnSync } = await import("node:child_process");
-      const res = spawnSync("python", [pyFile, text, filePath], { windowsHide: true });
-      if (res.status !== 0 || !fs.existsSync(filePath)) {
+      const res = spawnSync(/*turbopackIgnore: true*/ "python", [pyFile, text, filePath], { windowsHide: true });
+      if (res.status !== 0 || !fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
         throw new Error(`SAPI synthesis failed: ${res.stderr?.toString()}`);
       }
     } finally {
-      if (fs.existsSync(pyFile)) {
-        try { fs.unlinkSync(pyFile); } catch {}
+      if (fs.existsSync(/*turbopackIgnore: true*/ pyFile)) {
+        try { fs.unlinkSync(/*turbopackIgnore: true*/ pyFile); } catch {}
       }
     }
 
     const probe = await VoiceFabric.probeAudioFile(filePath);
-    const buffer = fs.readFileSync(filePath);
+    const buffer = fs.readFileSync(/*turbopackIgnore: true*/ filePath);
     const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
     const latency = Date.now() - startTime;
 
@@ -1128,13 +1128,13 @@ export class SilentWavVoiceEngine implements IVoiceEngine {
     const startTime = Date.now();
     const durationSeconds = Math.max(2, Math.round(text.length / 15));
     const dir = outputDir || path.join(process.cwd(), "data", "audio");
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dir)) fs.mkdirSync(/*turbopackIgnore: true*/ dir, { recursive: true });
 
     const fileName = `voice_silent_fallback_${randomUUID().substring(0, 8)}.wav`;
-    const filePath = path.join(dir, fileName);
+    const filePath = path.join(/*turbopackIgnore: true*/ dir, fileName);
 
     const buffer = SilentWavVoiceEngine.generateValidPcmWav(durationSeconds, 24000);
-    fs.writeFileSync(filePath, buffer);
+    fs.writeFileSync(/*turbopackIgnore: true*/ filePath, buffer);
 
     const probe = await VoiceFabric.probeAudioFile(filePath);
     const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
@@ -1198,18 +1198,18 @@ export class VoiceFabric {
     silenceRatio: number;
     error?: string;
   } {
-    if (!filePath || !fs.existsSync(filePath)) {
+    if (!filePath || !fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
       return { isAudible: false, peakAmplitude: 0, rms: 0, sampleCount: 0, silenceRatio: 1.0, error: `File not found: ${filePath}` };
     }
 
-    const stat = fs.statSync(filePath);
+    const stat = fs.statSync(/*turbopackIgnore: true*/ filePath);
     if (stat.size === 0) {
       return { isAudible: false, peakAmplitude: 0, rms: 0, sampleCount: 0, silenceRatio: 1.0, error: `File size is 0 bytes: ${filePath}` };
     }
 
     const ext = path.extname(filePath).toLowerCase();
     if (ext === '.wav') {
-      const buffer = fs.readFileSync(filePath);
+      const buffer = fs.readFileSync(/*turbopackIgnore: true*/ filePath);
       if (buffer.length < 44) {
         return { isAudible: false, peakAmplitude: 0, rms: 0, sampleCount: 0, silenceRatio: 1.0, error: `WAV file too short (< 44 bytes)` };
       }
@@ -1263,7 +1263,7 @@ export class VoiceFabric {
     try {
       const { spawnSync } = require('node:child_process');
       const ffmpegPath = process.env.FACTORYOS_FFMPEG_PATH || 'ffmpeg';
-      const res = spawnSync(ffmpegPath, ['-hide_banner', '-i', filePath, '-af', 'volumedetect', '-f', 'null', '-'], {
+      const res = spawnSync(/*turbopackIgnore: true*/ ffmpegPath, ['-hide_banner', '-i', filePath, '-af', 'volumedetect', '-f', 'null', '-'], {
         encoding: 'utf-8',
         windowsHide: true,
       });
@@ -1405,11 +1405,11 @@ export class VoiceFabric {
     channels: number;
     durationSeconds: number;
   }> {
-    if (!filePath || !fs.existsSync(filePath)) {
+    if (!filePath || !fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
       throw new ArtifactProbeError(`Audio file not found: ${filePath}`, "FILE_NOT_FOUND");
     }
 
-    const stat = fs.statSync(filePath);
+    const stat = fs.statSync(/*turbopackIgnore: true*/ filePath);
     if (stat.size === 0) {
       throw new ArtifactProbeError(`Audio file is 0 bytes: ${filePath}`, "EMPTY_FILE");
     }

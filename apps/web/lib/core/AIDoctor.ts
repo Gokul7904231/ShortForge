@@ -128,8 +128,7 @@ class AIDoctorClass {
     // 6. Pipeline Verifier
     let sharpLoaded = false;
     try {
-      const pkg = "sharp";
-      require(pkg);
+      require("sharp");
       sharpLoaded = true;
     } catch {}
     const pipelineStatus = {

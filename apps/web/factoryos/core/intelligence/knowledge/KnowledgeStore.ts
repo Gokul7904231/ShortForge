@@ -41,16 +41,16 @@ export class KnowledgeStore {
 
   constructor(vaultPath?: string) {
     if (vaultPath) {
-      this.rootDir = path.isAbsolute(vaultPath) ? vaultPath : path.resolve(process.cwd(), vaultPath);
+      this.rootDir = path.isAbsolute(vaultPath) ? vaultPath : path.resolve(/*turbopackIgnore: true*/ process.cwd(), vaultPath);
     } else {
-      let candidate = path.resolve(process.cwd(), "knowledge");
-      if (!fs.existsSync(candidate)) {
-        const parentCandidate = path.resolve(process.cwd(), "..", "..", "knowledge");
-        if (fs.existsSync(parentCandidate)) {
+      let candidate = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "knowledge");
+      if (!fs.existsSync(/*turbopackIgnore: true*/ candidate)) {
+        const parentCandidate = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "..", "..", "knowledge");
+        if (fs.existsSync(/*turbopackIgnore: true*/ parentCandidate)) {
           candidate = parentCandidate;
         } else {
-          const oneUp = path.resolve(process.cwd(), "..", "knowledge");
-          if (fs.existsSync(oneUp)) candidate = oneUp;
+          const oneUp = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "..", "knowledge");
+          if (fs.existsSync(/*turbopackIgnore: true*/ oneUp)) candidate = oneUp;
         }
       }
       this.rootDir = candidate;
@@ -77,14 +77,14 @@ export class KnowledgeStore {
     this.parseErrors = [];
     this.duplicateIdErrors = [];
 
-    if (!fs.existsSync(this.rootDir)) {
+    if (!fs.existsSync(/*turbopackIgnore: true*/ this.rootDir)) {
       return;
     }
 
     // Step 1: Collect all markdown file paths
     const markdownPaths: string[] = [];
     const scanDir = (dir: string) => {
-      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const entries = fs.readdirSync(/*turbopackIgnore: true*/ dir, { withFileTypes: true });
       for (const entry of entries) {
         if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
         const fullPath = path.join(dir, entry.name);
@@ -104,7 +104,7 @@ export class KnowledgeStore {
     for (const fullPath of markdownPaths) {
       const relPath = path.relative(this.rootDir, fullPath).replace(/\\/g, "/");
       try {
-        const raw = fs.readFileSync(fullPath, "utf-8");
+        const raw = fs.readFileSync(/*turbopackIgnore: true*/ fullPath, "utf-8");
         if (!raw.trimStart().startsWith("---")) {
           this.parseErrors.push({
             filePath: relPath,

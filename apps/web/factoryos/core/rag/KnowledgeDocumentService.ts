@@ -43,15 +43,15 @@ export class KnowledgeDocumentService {
       ];
 
       for (const dir of candidatePaths) {
-        if (fs.existsSync(dir)) {
-          const files = fs.readdirSync(dir, { recursive: true }) as string[];
+        if (fs.existsSync(/*turbopackIgnore: true*/ dir)) {
+          const files = fs.readdirSync(/*turbopackIgnore: true*/ dir, { recursive: true }) as string[];
           for (const file of files) {
             if (typeof file === "string" && (file.endsWith(".md") || file.endsWith(".json") || file.endsWith(".okf"))) {
-              const fullPath = path.join(dir, file);
+              const fullPath = path.join(/*turbopackIgnore: true*/ dir, file);
               try {
-                const stat = fs.statSync(fullPath);
+                const stat = fs.statSync(/*turbopackIgnore: true*/ fullPath);
                 if (stat.isFile() && stat.size < 500000) {
-                  const content = fs.readFileSync(fullPath, "utf-8");
+                  const content = fs.readFileSync(/*turbopackIgnore: true*/ fullPath, "utf-8");
                   if (content.toLowerCase().includes(queryLower) || file.toLowerCase().includes(queryLower)) {
                     const snippet = content.slice(0, 400).trim();
                     const docData: RetrievedDocument = {

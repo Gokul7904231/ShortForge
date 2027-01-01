@@ -31,8 +31,8 @@ export async function getFactoryOSController(): Promise<AutonomousFactoryControl
       (process.env.VERCEL
         ? path.join(os.tmpdir(), "shortforge-factoryos-runtime")
         : path.join(process.cwd(), "data", "factoryos_presence_runtime"));
-    if (!fs.existsSync(storagePath)) {
-      fs.mkdirSync(storagePath, { recursive: true });
+    if (!fs.existsSync(/*turbopackIgnore: true*/ storagePath)) {
+      fs.mkdirSync(/*turbopackIgnore: true*/ storagePath, { recursive: true });
     }
 
     const controller = new AutonomousFactoryController({

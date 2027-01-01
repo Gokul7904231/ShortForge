@@ -1,53 +1,70 @@
 import { NextRequest, NextResponse } from "next/server";
-import { UserRepository, normalizeEmail } from "@/lib/auth/user-repository";
+import { UserRepository } from "@/lib/auth/user-repository";
 import { PasswordResetRepository } from "@/lib/auth/password-reset-repository";
-import { generateNumericOtp, hashOtp, hashPassword } from "@/lib/auth/password-hasher";
+import { hashPassword } from "@/lib/auth/password-hasher";
+import {
+  forgotPasswordEmailSchema,
+  generateOtp,
+  getOtpTtlMs,
+  hmacHash,
+} from "@/lib/auth/reset-crypto";
 import { BrevoEmailService } from "@/lib/auth/email/BrevoEmailService";
 import { RateLimiter, AUTH_RATE_LIMITS } from "@/lib/auth/rate-limiter";
 import { logAuthEvent } from "@/lib/auth/audit-logger";
 
-const GENERIC_RESPONSE_MESSAGE = "If an account exists for that email, a verification code has been sent.";
-const OTP_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes
+const GENERIC_RESPONSE_BODY = {
+  success: true,
+  message: "If an account exists for that email, a verification code has been sent.",
+};
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
+function genericOk(): NextResponse {
+  return NextResponse.json(GENERIC_RESPONSE_BODY, { status: 200, headers: NO_STORE_HEADERS });
+}
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { email } = body;
+    const body = await request.json().catch(() => ({}));
+    const parsedEmail = forgotPasswordEmailSchema.safeParse(body?.email);
 
-    const ipAddress = request.headers.get("x-forwarded-for") || "127.0.0.1";
+    const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
     const userAgent = request.headers.get("user-agent") || "Unknown";
 
-    if (!email || typeof email !== "string") {
-      return NextResponse.json({ success: true, message: GENERIC_RESPONSE_MESSAGE });
+    // Always return identical 200 for anti-enumeration
+    if (!parsedEmail.success) {
+      return genericOk();
     }
 
-    const cleanEmail = normalizeEmail(email);
+    const cleanEmail = parsedEmail.data;
 
-    // 1. Rate limiting per account and IP
-    const ipRate = RateLimiter.check(`forgot_ip_${ipAddress}`, AUTH_RATE_LIMITS.FORGOT_PASSWORD_PER_IP.max, AUTH_RATE_LIMITS.FORGOT_PASSWORD_PER_IP.windowMs);
-    const emailRate = RateLimiter.check(`forgot_email_${cleanEmail}`, AUTH_RATE_LIMITS.FORGOT_PASSWORD_PER_EMAIL.max, AUTH_RATE_LIMITS.FORGOT_PASSWORD_PER_EMAIL.windowMs);
+    // 1. Rate limiting per IP (10/hr) and per email (3/hr)
+    const ipRate = RateLimiter.check(
+      `forgot_ip_${ipAddress}`,
+      AUTH_RATE_LIMITS.FORGOT_PASSWORD_PER_IP.max,
+      AUTH_RATE_LIMITS.FORGOT_PASSWORD_PER_IP.windowMs
+    );
+    const emailRate = RateLimiter.check(
+      `forgot_email_${cleanEmail}`,
+      AUTH_RATE_LIMITS.FORGOT_PASSWORD_PER_EMAIL.max,
+      AUTH_RATE_LIMITS.FORGOT_PASSWORD_PER_EMAIL.windowMs
+    );
 
     if (!ipRate.allowed || !emailRate.allowed) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "Too many reset requests. Please wait a few minutes before trying again.",
-          code: "RATE_LIMITED",
-        },
-        { status: 429 }
-      );
+      return genericOk();
     }
 
-    // 2. Query user record
+    // 2. Query canonical user record
     const user = await UserRepository.findByNormalizedEmail(cleanEmail);
 
     if (user && user.status === "ACTIVE") {
-      // 3. Generate cryptographically random 6-digit OTP
-      const otp = generateNumericOtp();
-      const otpHash = hashOtp(otp);
-      const expiresAt = Date.now() + OTP_EXPIRY_MS;
+      const otp = generateOtp();
+      const otpHash = hmacHash("otp", user.id, otp);
+      const ttlMs = getOtpTtlMs();
+      const expiresAt = Date.now() + ttlMs;
+      const expiresInMinutes = Math.round(ttlMs / 60000);
 
-      // 4. Record reset challenge in repository (invalidates previous challenges)
+      // 3. Record challenge (invalidates prior challenges for this user)
       await PasswordResetRepository.createChallenge({
         userId: user.id,
         email: user.email,
@@ -56,11 +73,11 @@ export async function POST(request: NextRequest) {
         maxAttempts: 5,
       });
 
-      // 5. Dispatch transactional email via Brevo SMTP
-      await BrevoEmailService.sendPasswordResetOtp({
+      // 4. Send email via server-side transport; never fail response on SMTP error
+      const delivered = await BrevoEmailService.sendPasswordResetOtp({
         to: user.email,
         otp,
-        expiresInMinutes: 15,
+        expiresInMinutes,
       });
 
       await logAuthEvent({
@@ -69,22 +86,16 @@ export async function POST(request: NextRequest) {
         email: user.email,
         ipAddress,
         userAgent,
-        details: { action: "OTP_DISPATCHED" },
+        details: { action: delivered ? "OTP_DISPATCHED" : "OTP_DELIVERY_FAILED" },
       });
     } else {
-      // Equalize execution timing to prevent email enumeration
+      // Equalize timing to mitigate enumeration
       await hashPassword("timing_mitigation_dummy_hash");
     }
 
-    return NextResponse.json({
-      success: true,
-      message: GENERIC_RESPONSE_MESSAGE,
-    });
+    return genericOk();
   } catch (error: any) {
-    console.error("[Auth API] Forgot password error:", error.message);
-    return NextResponse.json({
-      success: true,
-      message: GENERIC_RESPONSE_MESSAGE,
-    });
+    console.error("[Auth API] Forgot password error:", error?.message || "unknown error");
+    return genericOk();
   }
 }

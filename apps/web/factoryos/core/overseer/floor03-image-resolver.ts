@@ -143,20 +143,20 @@ export async function materializeFloor03Image(opts: {
   const sha256 = createHash("sha256").update(buffer).digest("hex");
   const safeScene =
     String(opts.sceneId || "scene").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64) || "scene";
-  const localPath = path.join(opts.outputDir, `${safeScene}-${sha256.slice(0, 16)}.${format.ext}`);
-  await mkdir(opts.outputDir, { recursive: true });
+  const localPath = path.join(/*turbopackIgnore: true*/ opts.outputDir, `${safeScene}-${sha256.slice(0, 16)}.${format.ext}`);
+  await mkdir(/*turbopackIgnore: true*/ opts.outputDir, { recursive: true });
   const tmpPath = `${localPath}.${process.pid}.${Date.now()}.tmp`;
   try {
-    await writeFile(tmpPath, buffer);
-    await rm(localPath, { force: true });
-    await rename(tmpPath, localPath);
+    await writeFile(/*turbopackIgnore: true*/ tmpPath, buffer);
+    await rm(/*turbopackIgnore: true*/ localPath, { force: true });
+    await rename(/*turbopackIgnore: true*/ tmpPath, /*turbopackIgnore: true*/ localPath);
   } catch (err) {
-    await rm(tmpPath, { force: true }).catch(() => {});
+    await rm(/*turbopackIgnore: true*/ tmpPath, { force: true }).catch(() => {});
     throw err;
   }
-  const fileStat = await stat(localPath);
+  const fileStat = await stat(/*turbopackIgnore: true*/ localPath);
   if (fileStat.size <= 0 || fileStat.size !== buffer.length) {
-    await rm(localPath, { force: true }).catch(() => {});
+    await rm(/*turbopackIgnore: true*/ localPath, { force: true }).catch(() => {});
     throw new Error(`materialized file size mismatch (${fileStat.size} vs ${buffer.length})`);
   }
   return {
@@ -187,10 +187,10 @@ export function setFloor03PhysicalMediaProduced(
         return false;
       }
       try {
-        if (!existsSync(p) || bytes > MAX_PHYSICAL_IMAGE_BYTES) return false;
-        const fileStat = statSync(p);
+        if (!existsSync(/*turbopackIgnore: true*/ p) || bytes > MAX_PHYSICAL_IMAGE_BYTES) return false;
+        const fileStat = statSync(/*turbopackIgnore: true*/ p);
         if (fileStat.size !== bytes) return false;
-        const fileBuffer = readFileSync(p);
+        const fileBuffer = readFileSync(/*turbopackIgnore: true*/ p);
         if (fileBuffer.length !== bytes || !detectFloor03ImageFormat(fileBuffer)) return false;
         return createHash("sha256").update(fileBuffer).digest("hex") === sha.toLowerCase();
       } catch {

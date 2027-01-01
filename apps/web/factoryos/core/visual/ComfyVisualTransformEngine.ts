@@ -42,7 +42,7 @@ function sha256Json(value: unknown): string {
 
 function readTransformRoot(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.COMFY_MCP_TRANSFORM_ROOT?.trim();
-  return path.resolve(configured || path.join(process.cwd(), "data", "comfy-transform-runtime"));
+  return path.resolve(/*turbopackIgnore: true*/ configured || path.join(process.cwd(), "data", "comfy-transform-runtime"));
 }
 
 function isWithin(candidate: string, roots: readonly string[]): boolean {
@@ -55,10 +55,10 @@ function isWithin(candidate: string, roots: readonly string[]): boolean {
 }
 
 function collectRasterFiles(root: string): string[] {
-  if (!fs.existsSync(root)) return [];
+  if (!fs.existsSync(/*turbopackIgnore: true*/ root)) return [];
   const out: string[] = [];
   const walk = (current: string) => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+    for (const entry of fs.readdirSync(/*turbopackIgnore: true*/ current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (/\.(png|jpe?g|webp)$/i.test(entry.name)) out.push(full);
@@ -106,7 +106,7 @@ export class ComfyVisualTransformEngine {
   }
 
   async transform(request: VisualTransformRequest): Promise<VisualTransformResult> {
-    if (!request.sourceAsset.path || !fs.existsSync(request.sourceAsset.path)) {
+    if (!request.sourceAsset.path || !fs.existsSync(/*turbopackIgnore: true*/ request.sourceAsset.path)) {
       throw new Error("visual_transform_source_asset_path_missing");
     }
     if (!request.steps.length) throw new Error("visual_transform_steps_required");
@@ -120,7 +120,7 @@ export class ComfyVisualTransformEngine {
     if (!isWithin(root, allowedRoots)) {
       throw new Error("comfy_transform_root_must_be_inside_comfy_mcp_allowed_roots");
     }
-    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(/*turbopackIgnore: true*/ root, { recursive: true });
 
     let current = request.sourceAsset;
     const lineages: VisualTransformLineage[] = [];
@@ -140,13 +140,13 @@ export class ComfyVisualTransformEngine {
       const inputRoot = path.join(jobRoot, "input");
       const outputRoot = path.join(jobRoot, "output");
       const workflowRoot = path.join(jobRoot, "workflow");
-      fs.mkdirSync(inputRoot, { recursive: true });
-      fs.mkdirSync(outputRoot, { recursive: true });
-      fs.mkdirSync(workflowRoot, { recursive: true });
+      fs.mkdirSync(/*turbopackIgnore: true*/ inputRoot, { recursive: true });
+      fs.mkdirSync(/*turbopackIgnore: true*/ outputRoot, { recursive: true });
+      fs.mkdirSync(/*turbopackIgnore: true*/ workflowRoot, { recursive: true });
 
       const sourceExt = path.extname(current.path || "") || ".img";
       const stagedSource = path.join(inputRoot, "source" + sourceExt.toLowerCase());
-      fs.copyFileSync(current.path!, stagedSource);
+      fs.copyFileSync(/*turbopackIgnore: true*/ current.path!, stagedSource);
 
       const uploaded = await this.gateway.execute({
         serverId: "comfyui",
@@ -174,7 +174,7 @@ export class ComfyVisualTransformEngine {
       }
 
       const workflowPath = path.join(workflowRoot, recipe.recipeId + ".api.json");
-      fs.writeFileSync(workflowPath, JSON.stringify(workflow, null, 2), "utf8");
+      fs.writeFileSync(/*turbopackIgnore: true*/ workflowPath, JSON.stringify(workflow, null, 2), "utf8");
       workflowDigest = sha256Json(workflow);
 
       const serverInfo = await this.gateway.execute({
@@ -241,7 +241,7 @@ export class ComfyVisualTransformEngine {
       const outputs = collectRasterFiles(outputRoot);
       if (!outputs.length) throw new Error("comfy_transform_produced_no_raster_output");
 
-      const raw = fs.readFileSync(outputs[0]);
+      const raw = fs.readFileSync(/*turbopackIgnore: true*/ outputs[0]);
       const validationReport = await AssetCurator.curate(raw, {
         title: current.title || "ShortForge transformed visual",
         tags: [...(current.tags || []), "comfyui", "derived", step.operation.toLowerCase()]
@@ -268,7 +268,7 @@ export class ComfyVisualTransformEngine {
         "image/webp"
       );
       const localPath = path.join(outputRoot, derivedSha + ".jpg");
-      fs.writeFileSync(localPath, validationReport.optimizedBuffer);
+      fs.writeFileSync(/*turbopackIgnore: true*/ localPath, validationReport.optimizedBuffer);
 
       const derivedAsset = {
         ...current,

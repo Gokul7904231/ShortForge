@@ -142,7 +142,7 @@ export class RenderArtifactVerifier {
         request.approvedRoots || [process.cwd()]
       );
 
-      const stat = await fs.stat(artifactPath);
+      const stat = await fs.stat(/*turbopackIgnore: true*/ artifactPath);
       if (!stat.isFile()) {
         throw new Error("Artifact path is not a regular file.");
       }
@@ -429,7 +429,7 @@ export class RenderArtifactVerifier {
       try {
         const fallbackPath = artifactPath || request.artifact.uri;
         if (fallbackPath) {
-          const stat = await fs.stat(fallbackPath);
+          const stat = await fs.stat(/*turbopackIgnore: true*/ fallbackPath);
           byteLength = stat.size;
           sha256 = await this.sha256(fallbackPath);
         }
@@ -453,7 +453,7 @@ export class RenderArtifactVerifier {
   }
 
   private async verifyFaststart(filePath: string): Promise<void> {
-    const file = await fs.open(filePath, "r");
+    const file = await fs.open(/*turbopackIgnore: true*/ filePath, "r");
     try {
       const stat = await file.stat();
       let offset = 0;
@@ -698,16 +698,16 @@ export class RenderArtifactVerifier {
     }
 
     const resolved = path.resolve(candidate);
-    const stat = await fs.lstat(resolved);
+    const stat = await fs.lstat(/*turbopackIgnore: true*/ resolved);
     if (stat.isSymbolicLink()) {
       throw new Error("Artifact path is a symlink; physical verification requires the canonical CAS file.");
     }
 
-    const real = await fs.realpath(resolved);
+    const real = await fs.realpath(/*turbopackIgnore: true*/ resolved);
     const roots = await Promise.all(
       approvedRoots.map(async (root) => {
         try {
-          return await fs.realpath(path.resolve(root));
+          return await fs.realpath(/*turbopackIgnore: true*/ path.resolve(root));
         } catch {
           return path.resolve(root);
         }
@@ -729,7 +729,7 @@ export class RenderArtifactVerifier {
 
   private async sha256(filePath: string): Promise<string> {
     const hash = crypto.createHash("sha256");
-    const file = await fs.open(filePath, "r");
+    const file = await fs.open(/*turbopackIgnore: true*/ filePath, "r");
     try {
       for await (const chunk of file.readableWebStream()) {
         hash.update(Buffer.from(chunk));

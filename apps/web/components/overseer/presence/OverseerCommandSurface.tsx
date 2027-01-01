@@ -1,23 +1,26 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, memo } from "react";
+import { createPortal } from "react-dom";
 import type {
   OverseerPresenceEnvelope,
   VoiceState,
+  OverseerSentiment,
 } from "@/factoryos/core/overseer/presence";
 import { OVERSEER_EXPRESSION_PRESETS } from "@/factoryos/core/overseer/presence/OverseerExpressionPresets";
 import dynamic from "next/dynamic";
 import { OverseerHero } from "./OverseerHero";
 import { OverseerConversation } from "./OverseerConversation";
 import { OverseerModeBar } from "./OverseerModeBar";
-import { OverseerCommandComposer } from "./OverseerCommandComposer";
+import { OverseerDemoDock } from "./OverseerDemoDock";
+import { useAudioVisemeEngine } from "./useAudioVisemeEngine";
 import type {
   DisclosurePanel,
   OperationalStateData,
 } from "./OverseerProgressiveDisclosure";
 import type { FactoryMetrics } from "./OverseerMetricsHUD";
 import type { ChatMessage, OverseerMode } from "./OverseerChat";
-import { Activity, Layers, ShieldCheck, Bot } from "lucide-react";
+import { Activity, Layers, ShieldCheck, Bot, X } from "lucide-react";
 import { useAuth } from "@/lib/auth/hooks";
 import { useOSStore } from "@/lib/os-store";
 import { subscribeOsStream } from "@/lib/sse/os-stream";
@@ -108,10 +111,110 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
   const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   const [isLoading, setIsLoading] = useState(false);
+  const [sentiment, setSentiment] = useState<OverseerSentiment>("neutral");
+  const [selectedVoice, setSelectedVoice] = useState("af_heart");
+  const [clonedVoiceMode, setClonedVoiceMode] = useState(true);
+  const [defaultClonedAvailable, setDefaultClonedAvailable] = useState(false);
+  const [cleanRecordingMode, setCleanRecordingMode] = useState(false);
+  const beatTimerRef = useRef<number | null>(null);
+  const beatResolveRef = useRef<(() => void) | null>(null);
+  const beatTokenRef = useRef(0);
+  const clonedVoiceModeRef = useRef(true);
+  const defaultClonedAvailableRef = useRef(false);
+  clonedVoiceModeRef.current = clonedVoiceMode;
+  defaultClonedAvailableRef.current = defaultClonedAvailable;
+  const clonedVoiceReady = defaultClonedAvailable;
   const lastSequenceRef = useRef<number>(presence.sequence || 0);
+  // Local turn state owns the avatar through LISTENING -> THINKING -> SPEAKING;
+  // background SSE presence ticks must not clobber it mid-turn.
+  const conversationCycleRef = useRef(false);
+  const dictationRef = useRef(false);
+
+  const audio = useAudioVisemeEngine({
+    onPlaybackStart: () => {
+      conversationCycleRef.current = true;
+      setPresence((prev) => ({ ...prev, voiceState: "SPEAKING" }));
+    },
+    onPlaybackEnd: () => {
+      conversationCycleRef.current = false;
+      setPresence((prev) => ({
+        ...prev,
+        voiceState: prev.voiceState === "LISTENING" ? "LISTENING" : "IDLE",
+        intent: prev.intent === "THINKING" ? "OBSERVING" : prev.intent,
+      }));
+    },
+    onError: () => {
+      conversationCycleRef.current = false;
+      setPresence((prev) => ({
+        ...prev,
+        voiceState: prev.voiceState === "LISTENING" ? "LISTENING" : "IDLE",
+        intent: prev.intent === "THINKING" ? "OBSERVING" : prev.intent,
+      }));
+    },
+  });
 
   const quickGenerateOpen = useOSStore((s) => s.quickGenerateOpen);
   const stateInFlightRef = useRef(false);
+
+  // Probe the default cloned voice asset once so one-take demo works without upload.
+  useEffect(() => {
+    let active = true;
+    fetch("/demo/cloned_gokul.wav", { method: "HEAD" })
+      .then((res) => {
+        if (active) setDefaultClonedAvailable(res.ok);
+      })
+      .catch(() => {
+        if (active) setDefaultClonedAvailable(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cleanRecordingMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCleanRecordingMode(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cleanRecordingMode]);
+
+  const endBeat = useCallback(() => {
+    if (beatTimerRef.current !== null) {
+      clearTimeout(beatTimerRef.current);
+      beatTimerRef.current = null;
+    }
+    const resolve = beatResolveRef.current;
+    beatResolveRef.current = null;
+    resolve?.();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (beatTimerRef.current !== null) clearTimeout(beatTimerRef.current);
+      beatResolveRef.current?.();
+      beatResolveRef.current = null;
+      beatTokenRef.current += 1;
+    };
+  }, []);
+
+  const cancelPlayback = useCallback(() => {
+    beatTokenRef.current += 1;
+    conversationCycleRef.current = false;
+    endBeat();
+    audio.cancel();
+    setPresence((prev) => {
+      if (prev.voiceState === "SPEAKING" || prev.voiceState === "PROCESSING" || prev.intent === "THINKING") {
+        return {
+          ...prev,
+          voiceState: prev.voiceState === "LISTENING" ? "LISTENING" : "IDLE",
+          intent: prev.intent === "THINKING" ? "OBSERVING" : prev.intent,
+        };
+      }
+      return prev;
+    });
+  }, [audio.cancel, endBeat]);
 
   // Fetch Authoritative Operational State
   const fetchOperationalState = useCallback(async () => {
@@ -158,9 +261,24 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
       onOpen: () => setIsConnected(true),
       onError: () => setIsConnected(false),
       onPresence: (envelope) => {
+        // Local conversational state (listening/thinking/speaking) owns the avatar
+        // for the duration of an interaction; don't let background SSE clobber it.
+        if (dictationRef.current || conversationCycleRef.current) return;
         if (envelope?.sequence && envelope.sequence > lastSequenceRef.current) {
           lastSequenceRef.current = envelope.sequence;
-          setPresence(envelope as OverseerPresenceEnvelope);
+          const next = envelope as OverseerPresenceEnvelope;
+          // Browser mic/playback own LISTENING/PROCESSING; a stale server snapshot
+          // must not park the idle avatar on LISTENING after a reload.
+          const staleVoice = next.voiceState === "LISTENING" || next.voiceState === "PROCESSING";
+          setPresence(
+            staleVoice
+              ? {
+                  ...next,
+                  voiceState: "IDLE",
+                  intent: next.intent === "LISTENING" ? "OBSERVING" : next.intent,
+                }
+              : next
+          );
         }
       },
     });
@@ -177,6 +295,13 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
   ) => {
     if (!command.trim() || isLoading) return;
 
+    beatTokenRef.current += 1;
+    const beatToken = beatTokenRef.current;
+    endBeat();
+    audio.prime();
+    audio.cancel();
+    conversationCycleRef.current = true;
+
     const activeMode = modeOverride || currentMode;
     const userMsg: ChatMessage = {
       id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -187,12 +312,7 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
 
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
-
-    if (isVoice) {
-      setPresence((prev) => ({ ...prev, voiceState: "LISTENING", intent: "LISTENING" }));
-    } else {
-      setPresence((prev) => ({ ...prev, voiceState: "IDLE", intent: "THINKING" }));
-    }
+    setPresence((prev) => ({ ...prev, voiceState: "PROCESSING", intent: "THINKING" }));
 
     try {
       const res = await fetch("/api/overseer/presence/interact", {
@@ -212,6 +332,7 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
       if (json.success) {
         const {
           answer,
+          sentiment: updatedSentiment,
           evidence,
           actionsTaken,
           recommendations,
@@ -220,10 +341,10 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
           presence: updatedPresence,
         } = json.data;
 
+        setSentiment((updatedSentiment as OverseerSentiment) || "neutral");
+
         if (updatedPresence) {
-          const safePresence = isVoice 
-            ? updatedPresence 
-            : { ...updatedPresence, voiceState: "IDLE" };
+          const safePresence = { ...updatedPresence, voiceState: "IDLE" as VoiceState };
           setPresence(safePresence);
           lastSequenceRef.current = safePresence.sequence;
         }
@@ -250,37 +371,46 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
           fetchOperationalState();
         }
 
-        // Voice audio playback for voice inputs
-        if (isVoice && typeof window !== "undefined" && "speechSynthesis" in window) {
-          window.speechSynthesis.cancel();
-          const cleanText = answer
-            .replace(/[*_#`]/g, "")
-            .replace(/https?:\/\/\S+/g, "link")
-            .trim();
+        if (beatToken !== beatTokenRef.current) return;
 
-          if (cleanText) {
-            const utterance = new SpeechSynthesisUtterance(cleanText);
-            utterance.pitch = 1.05;
-            utterance.rate = 1.02;
-            utterance.volume = 0.95;
+        const useClonedVoice =
+          clonedVoiceModeRef.current && defaultClonedAvailableRef.current;
 
-            const voices = window.speechSynthesis.getVoices();
-            const preferredVoice = voices.find((v) =>
-              /samantha|victoria|zira|karen|moira|google us english|natural|female/i.test(v.name)
-            ) || voices.find((v) => v.lang.startsWith("en")) || voices[0];
-
-            if (preferredVoice) utterance.voice = preferredVoice;
-
-            utterance.onstart = () => setPresence((prev) => ({ ...prev, voiceState: "SPEAKING" }));
-            utterance.onend = () => setPresence((prev) => ({ ...prev, voiceState: "IDLE" }));
-            utterance.onerror = () => setPresence((prev) => ({ ...prev, voiceState: "IDLE" }));
-            window.speechSynthesis.speak(utterance);
+        if (useClonedVoice) {
+          // Natural 0.8s thinking beat with spinning rings, then cloned WAV playback.
+          setPresence((prev) => ({ ...prev, voiceState: "PROCESSING", intent: "THINKING" }));
+          await new Promise<void>((resolve) => {
+            endBeat();
+            beatResolveRef.current = resolve;
+            beatTimerRef.current = window.setTimeout(() => {
+              beatTimerRef.current = null;
+              beatResolveRef.current = null;
+              resolve();
+            }, 800);
+          });
+          if (beatToken !== beatTokenRef.current) return;
+          audio.playWavUrl("/demo/cloned_gokul.wav");
+        } else {
+          // Kokoro-ONNX speech playback drives the viseme engine and avatar mouth
+          const spokenText = typeof answer === "string"
+            ? answer
+                .replace(/```[\s\S]*?```/g, " ")
+                .replace(/[*_#`>]/g, "")
+                .replace(/https?:\/\/\S+/g, "link")
+                .trim()
+            : "";
+          if (spokenText) {
+            audio.speakText(spokenText, selectedVoice);
+          } else {
+            conversationCycleRef.current = false;
+            setPresence((prev) => ({ ...prev, voiceState: "IDLE" }));
           }
         }
       } else {
         throw new Error(json.error || "Failed to query Overseer");
       }
     } catch (err: any) {
+      conversationCycleRef.current = false;
       const errorMsg: ChatMessage = {
         id: `err_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         sender: "overseer",
@@ -288,6 +418,11 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
       setMessages((prev) => [...prev, errorMsg]);
+      setPresence((prev) => ({
+        ...prev,
+        voiceState: prev.voiceState === "LISTENING" ? "LISTENING" : "IDLE",
+        intent: prev.intent === "THINKING" ? "OBSERVING" : prev.intent,
+      }));
     } finally {
       setIsLoading(false);
     }
@@ -296,94 +431,190 @@ export const OverseerCommandSurface: React.FC<OverseerCommandSurfaceProps> = mem
   const accentColor = "#1769E8";
   const primaryMissionId = stateData?.missions?.[0]?.missionId || null;
 
-  return (
-    <div
-      id="overseer-stage"
-      className={`w-full flex flex-col items-center ${
-        isDashboardEmbedded
-          ? "py-2 space-y-4"
-          : "min-h-[calc(100vh-6.5rem)] py-4 justify-between"
-      } max-w-4xl mx-auto select-none ${className}`}
+  const cleanChip = (label: string, value: string, highlight = false) => (
+    <span
+      key={label}
+      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[10px] font-mono leading-none backdrop-blur-md ${
+        highlight
+          ? "border-[#1677FF]/40 bg-[#1677FF]/12 text-[#1677FF] dark:text-[#7CB4FF]"
+          : "border-black/[0.08] dark:border-white/[0.1] bg-white/70 dark:bg-[#070E18]/75 text-[#667085] dark:text-[#9FB0C8]"
+      }`}
     >
-      {/* 1. TOP/CENTER: GRAND LIVING OVERSEER HERO & CONVERSATION */}
-      <div className="w-full flex-1 flex flex-col justify-center items-center my-auto">
-        <OverseerHero
-          faceParameters={presence.faceParameters}
-          intent={presence.intent}
-          thoughtSummary={presence.thoughtSummary}
-          userName={activeUserName}
-          isNewUser={isNewUser}
-          voiceState={presence.voiceState}
-          activeJobsCount={stateData?.missions?.length || 0}
-          hasErrors={(metrics?.criticalCasesCount || 0) > 0}
-          activeMission={
-            stateData?.missions?.[0]
-              ? {
-                  id: stateData.missions[0].missionId,
-                  topic: stateData.missions[0].goal || "Automated Short Render",
-                  stage: stateData.missions[0].status || "Rendering",
-                  progressPct: stateData.missions[0].progress?.percentComplete ?? 0,
+      <span className="opacity-70">{label}:</span>
+      <span className="font-semibold text-[#111827] dark:text-[#E6EEF9]">{value}</span>
+    </span>
+  );
+
+  const heroNode = (
+    <OverseerHero
+      faceParameters={presence.faceParameters}
+      intent={presence.intent}
+      thoughtSummary={presence.thoughtSummary}
+      userName={activeUserName}
+      isNewUser={isNewUser}
+      voiceState={presence.voiceState}
+      sentiment={sentiment}
+      sampleRef={audio.sampleRef}
+      activeJobsCount={stateData?.missions?.length || 0}
+      hasErrors={(metrics?.criticalCasesCount || 0) > 0}
+      metrics={metrics}
+      onQuickCommand={(cmd) => handleSendCommand(cmd, false)}
+      cleanMode={cleanRecordingMode}
+      accentColor={accentColor}
+      className="w-full"
+    />
+  );
+
+  const cleanTelemetryRow = (
+    <div
+      className="flex flex-wrap items-center justify-center gap-1.5 mt-2"
+      role="status"
+      aria-live="polite"
+      aria-label="Clean recording telemetry"
+    >
+      {cleanChip(
+        "STT",
+        presence.voiceState === "LISTENING" ? "LIVE" : "READY",
+        presence.voiceState === "LISTENING"
+      )}
+      {cleanChip(
+        "Cloned Voice",
+        clonedVoiceMode ? (clonedVoiceReady ? "ON" : "NO FILE") : "OFF",
+        clonedVoiceMode && clonedVoiceReady
+      )}
+      {cleanChip("Engine", audio.telemetry.engine || "Wawa", audio.telemetry.viseme !== "REST")}
+      {cleanChip("Viseme", audio.telemetry.viseme, audio.telemetry.viseme !== "REST")}
+      {cleanChip("RMS", audio.telemetry.rms.toFixed(2))}
+      {(sentiment === "alert" || sentiment === "empathetic") && (
+        <span className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-amber-500/40 bg-amber-500/12 text-[10px] font-mono font-semibold text-amber-600 dark:text-amber-300">
+          Handoff Ready • Context Packaged
+        </span>
+      )}
+      <button
+        type="button"
+        onClick={() => setCleanRecordingMode(false)}
+        aria-label="Exit Clean Recording Mode"
+        title="Exit Clean Recording Mode (Esc)"
+        className="inline-flex items-center justify-center w-6 h-6 rounded-md text-[#667085] dark:text-[#9FB0C8] opacity-40 hover:opacity-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-all cursor-pointer"
+      >
+        <X className="w-3 h-3" />
+      </button>
+    </div>
+  );
+
+  return (
+    <>
+      <div
+        id="overseer-stage"
+        className={`w-full flex-col items-center ${
+          isDashboardEmbedded
+            ? "py-2 space-y-4"
+            : "min-h-[calc(100vh-6.5rem)] py-4 justify-between"
+        } max-w-4xl mx-auto select-none ${cleanRecordingMode ? "hidden" : "flex"} ${className}`}
+      >
+        {/* 1. TOP/CENTER: GRAND LIVING OVERSEER HERO & CONVERSATION */}
+        <div className="w-full flex-1 flex flex-col justify-center items-center my-auto">
+          {!cleanRecordingMode && heroNode}
+
+          {/* Flagship demo dock sits directly under the avatar/mission card (kept mounted in clean mode so dictation survives) */}
+          <div className="w-full max-w-3xl mx-auto pt-3 flex flex-col items-center">
+            <OverseerDemoDock
+              onSendPrompt={(text) => handleSendCommand(text, false)}
+              onListeningChange={(listening) => {
+                if (listening) {
+                  dictationRef.current = true;
+                  cancelPlayback();
+                  setPresence((prev) => ({ ...prev, voiceState: "LISTENING", intent: "LISTENING" }));
+                } else {
+                  dictationRef.current = false;
+                  setPresence((prev) =>
+                    prev.voiceState === "LISTENING"
+                      ? { ...prev, voiceState: "IDLE", intent: prev.intent === "LISTENING" ? "OBSERVING" : prev.intent }
+                      : prev
+                  );
                 }
-              : null
-          }
-          metrics={metrics}
-          onQuickCommand={(cmd) => handleSendCommand(cmd, false)}
-          accentColor={accentColor}
-          className="w-full"
-        />
+              }}
+              onStopAudio={cancelPlayback}
+              isLoading={isLoading}
+              isSpeaking={
+                presence.voiceState === "SPEAKING" ||
+                presence.voiceState === "PROCESSING" ||
+                audio.isPlaying
+              }
+              selectedVoice={selectedVoice}
+              onVoiceChange={setSelectedVoice}
+              clonedVoiceMode={clonedVoiceMode}
+              onClonedVoiceModeChange={setClonedVoiceMode}
+              clonedVoiceAvailable={clonedVoiceReady}
+              cleanRecordingMode={cleanRecordingMode}
+              onCleanRecordingModeChange={setCleanRecordingMode}
+              audioError={audio.error}
+              onClearAudioError={audio.clearError}
+              accentColor={accentColor}
+              className="w-full"
+            />
+          </div>
 
-        {/* 2. INLINE FRONTIER CONVERSATION STREAM */}
-        <section className="w-full max-w-2xl mx-auto mt-3">
-          <OverseerConversation
-            messages={messages}
-            isLoading={isLoading}
-            onOpenPanel={(panel) => setActivePanel(panel)}
-            onQuickPrompt={(prompt, mode) => {
-              if (mode) setCurrentMode(mode);
-              handleSendCommand(prompt, false, undefined, mode);
-            }}
-            accentColor={accentColor}
-          />
-        </section>
+          {!cleanRecordingMode && (
+            <>
+            {/* 2. INLINE FRONTIER CONVERSATION STREAM */}
+            <section className="w-full max-w-2xl mx-auto mt-3">
+              <OverseerConversation
+                messages={messages}
+                isLoading={isLoading}
+                onOpenPanel={(panel) => setActivePanel(panel)}
+                onQuickPrompt={(prompt, mode) => {
+                  if (mode) setCurrentMode(mode);
+                  handleSendCommand(prompt, false, undefined, mode);
+                }}
+                accentColor={accentColor}
+              />
+            </section>
 
-        {/* Wave 1: shared human + agent mission collaboration surface */}
-        <section className="w-full max-w-4xl mx-auto mt-5">
-          <MissionRoomPanel missionId={primaryMissionId} accentColor={accentColor} />
-        </section>
+            {/* Wave 1: shared human + agent mission collaboration surface */}
+            <section className="w-full max-w-4xl mx-auto mt-5">
+              <MissionRoomPanel missionId={primaryMissionId} accentColor={accentColor} />
+            </section>
 
-        {/* Wave 3: workspace-scoped, co-manageable agent workforce */}
-        <section className="w-full">
-          <AgentWorkforcePanel accentColor={accentColor} />
-        </section>
+            {/* Wave 3: workspace-scoped, co-manageable agent workforce */}
+            <section className="w-full">
+              <AgentWorkforcePanel accentColor={accentColor} />
+            </section>
 
-        {/* Wave 5: reusable mission recipes + fleet activity projection */}
-        <section className="w-full">
-          <FleetOrchestrationPanel accentColor={accentColor} />
-        </section>
-      </div>
-
-      {/* 3. BOTTOM OF VIEWER SEEING PAGE: CHATBOX / COMPOSER */}
-      <div className="w-full max-w-2xl mx-auto space-y-3 pt-3 flex flex-col items-center">
-        <OverseerCommandComposer
-          onSendCommand={handleSendCommand}
-          isLoading={isLoading}
-          voiceState={presence.voiceState}
-          currentMode={currentMode}
-          onModeChange={(m) => setCurrentMode(m)}
-          accentColor={accentColor}
-          className="w-full"
-        />
+            {/* Wave 5: reusable mission recipes + fleet activity projection */}
+            <section className="w-full">
+              <FleetOrchestrationPanel accentColor={accentColor} />
+            </section>
+          </>
+        )}
       </div>
 
       {/* Progressive Disclosure Slide-out HUD Drawer */}
-      <OverseerProgressiveDisclosure
-        activePanel={activePanel}
-        onClose={() => setActivePanel(null)}
-        stateData={stateData}
-        onRefresh={fetchOperationalState}
-        accentColor={accentColor}
-      />
-    </div>
+      {!cleanRecordingMode && (
+        <OverseerProgressiveDisclosure
+          activePanel={activePanel}
+          onClose={() => setActivePanel(null)}
+          stateData={stateData}
+          onRefresh={fetchOperationalState}
+          accentColor={accentColor}
+        />
+      )}
+      </div>
+
+      {cleanRecordingMode &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            id="overseer-clean-stage"
+            className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[#F7F9FC] dark:bg-[#050A12] select-none px-4"
+          >
+            <style>{"nextjs-portal { display: none !important; }"}</style>
+            {heroNode}
+            {cleanTelemetryRow}
+          </div>,
+          document.body
+        )}
+    </>
   );
 });
 

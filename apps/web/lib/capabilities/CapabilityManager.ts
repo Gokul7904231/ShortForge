@@ -47,7 +47,7 @@ let _resolvedFfprobePath: string | null = null;
 function resolveFFmpegPath(): string {
   if (_resolvedFfmpegPath) return _resolvedFfmpegPath;
 
-  if (process.env.FFMPEG_PATH && fs.existsSync(process.env.FFMPEG_PATH)) {
+  if (process.env.FFMPEG_PATH && fs.existsSync(/*turbopackIgnore: true*/ process.env.FFMPEG_PATH)) {
     _resolvedFfmpegPath = process.env.FFMPEG_PATH;
     return _resolvedFfmpegPath;
   }
@@ -55,7 +55,7 @@ function resolveFFmpegPath(): string {
   // 1. Try default system PATH first
   try {
     const checkCmd = process.platform === "win32" ? "where ffmpeg" : "which ffmpeg";
-    const result = execSync(checkCmd, { encoding: "utf8" }).trim();
+    const result = execSync(/*turbopackIgnore: true*/ checkCmd, { encoding: "utf8" }).trim();
     if (result) {
       const firstPath = result.split(/\r?\n/)[0].trim();
       _resolvedFfmpegPath = firstPath;
@@ -67,20 +67,20 @@ function resolveFFmpegPath(): string {
   const home = process.env.USERPROFILE || process.env.HOME || "";
   if (home && process.platform === "win32") {
     const wingetLink = path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Links", "ffmpeg.exe");
-    if (fs.existsSync(wingetLink)) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ wingetLink)) {
       _resolvedFfmpegPath = wingetLink;
       return wingetLink;
     }
 
     // Search winget Packages folders
     const wingetPackagesDir = path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Packages");
-    if (fs.existsSync(wingetPackagesDir)) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ wingetPackagesDir)) {
       try {
-        const pkgs = fs.readdirSync(wingetPackagesDir);
+        const pkgs = fs.readdirSync(/*turbopackIgnore: true*/ wingetPackagesDir);
         for (const pkg of pkgs) {
           if (pkg.toLowerCase().includes("gyan.ffmpeg")) {
             const binDir = path.join(wingetPackagesDir, pkg, "ffmpeg-8.1.2-full_build", "bin", "ffmpeg.exe");
-            if (fs.existsSync(binDir)) {
+            if (fs.existsSync(/*turbopackIgnore: true*/ binDir)) {
               _resolvedFfmpegPath = binDir;
               return binDir;
             }
@@ -97,7 +97,7 @@ function resolveFFmpegPath(): string {
 function resolveFfprobePath(): string {
   if (_resolvedFfprobePath) return _resolvedFfprobePath;
 
-  if (process.env.FFPROBE_PATH && fs.existsSync(process.env.FFPROBE_PATH)) {
+  if (process.env.FFPROBE_PATH && fs.existsSync(/*turbopackIgnore: true*/ process.env.FFPROBE_PATH)) {
     _resolvedFfprobePath = process.env.FFPROBE_PATH;
     return _resolvedFfprobePath;
   }
@@ -105,7 +105,7 @@ function resolveFfprobePath(): string {
   // 1. Try default system PATH first
   try {
     const checkCmd = process.platform === "win32" ? "where ffprobe" : "which ffprobe";
-    const result = execSync(checkCmd, { encoding: "utf8" }).trim();
+    const result = execSync(/*turbopackIgnore: true*/ checkCmd, { encoding: "utf8" }).trim();
     if (result) {
       const firstPath = result.split(/\r?\n/)[0].trim();
       _resolvedFfprobePath = firstPath;
@@ -117,20 +117,20 @@ function resolveFfprobePath(): string {
   const home = process.env.USERPROFILE || process.env.HOME || "";
   if (home && process.platform === "win32") {
     const wingetLink = path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Links", "ffprobe.exe");
-    if (fs.existsSync(wingetLink)) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ wingetLink)) {
       _resolvedFfprobePath = wingetLink;
       return wingetLink;
     }
 
     // Search winget Packages folders
     const wingetPackagesDir = path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Packages");
-    if (fs.existsSync(wingetPackagesDir)) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ wingetPackagesDir)) {
       try {
-        const pkgs = fs.readdirSync(wingetPackagesDir);
+        const pkgs = fs.readdirSync(/*turbopackIgnore: true*/ wingetPackagesDir);
         for (const pkg of pkgs) {
           if (pkg.toLowerCase().includes("gyan.ffmpeg")) {
             const binDir = path.join(wingetPackagesDir, pkg, "ffmpeg-8.1.2-full_build", "bin", "ffprobe.exe");
-            if (fs.existsSync(binDir)) {
+            if (fs.existsSync(/*turbopackIgnore: true*/ binDir)) {
               _resolvedFfprobePath = binDir;
               return binDir;
             }
@@ -182,7 +182,7 @@ class CapabilityManagerClass {
         const cmd = isWindows
           ? `wmic path win32_videocontroller get Caption`
           : `lspci | grep -i "vga\\|3d\\|display"`;
-        const out = spawnSync(isWindows ? "cmd" : "sh", [isWindows ? "/c" : "-c", cmd], { encoding: "utf8", timeout: 3000 });
+        const out = spawnSync(/*turbopackIgnore: true*/ isWindows ? "cmd" : "sh", [isWindows ? "/c" : "-c", cmd], { encoding: "utf8", timeout: 3000 });
         const raw = out.stdout?.toLowerCase() ?? "";
         if (raw.includes("intel")) { gpuVendor = "intel"; gpuName = "Intel Graphics"; }
         else if (raw.includes("amd") || raw.includes("radeon")) { gpuVendor = "amd"; gpuName = "AMD Radeon"; }
@@ -194,10 +194,10 @@ class CapabilityManagerClass {
     let encoders: string[] = [];
     try {
       const ffmpegCmd = resolveFFmpegPath();
-      const versionOut = spawnSync(ffmpegCmd, ["-version"], { encoding: "utf8", timeout: 5000 });
+      const versionOut = spawnSync(/*turbopackIgnore: true*/ ffmpegCmd, ["-version"], { encoding: "utf8", timeout: 5000 });
       ffmpegVersion = versionOut.stdout?.split("\n")[0] ?? "unknown";
 
-      const encoderOut = spawnSync(ffmpegCmd, ["-encoders"], { encoding: "utf8", timeout: 5000 });
+      const encoderOut = spawnSync(/*turbopackIgnore: true*/ ffmpegCmd, ["-encoders"], { encoding: "utf8", timeout: 5000 });
       const lines = encoderOut.stdout?.split("\n") ?? [];
       encoders = lines
         .filter((l) => l.includes("V"))

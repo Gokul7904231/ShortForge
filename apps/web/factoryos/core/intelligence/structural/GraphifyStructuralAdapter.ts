@@ -61,26 +61,26 @@ export class GraphifyStructuralAdapter implements IStructuralGraphProvider {
   }
 
   public loadFromFile(filePath: string): void {
-    const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(process.cwd(), filePath);
-    if (!fs.existsSync(resolvedPath)) {
+    const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(/*turbopackIgnore: true*/ process.cwd(), filePath);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ resolvedPath)) {
       throw new Error(`Graphify structural graph file not found: ${resolvedPath}`);
     }
 
-    const content = fs.readFileSync(resolvedPath, "utf-8");
+    const content = fs.readFileSync(/*turbopackIgnore: true*/ resolvedPath, "utf-8");
     const payload = JSON.parse(content) as RawGraphifyPayload;
 
     // Check for companion snapshot manifest (either manifest.json in same folder or ../snapshot_manifest.json)
     const sameDirManifest = path.join(path.dirname(resolvedPath), "manifest.json");
     const parentManifest = path.join(path.dirname(resolvedPath), "..", "snapshot_manifest.json");
-    const manifestPath = fs.existsSync(sameDirManifest)
+    const manifestPath = fs.existsSync(/*turbopackIgnore: true*/ sameDirManifest)
       ? sameDirManifest
-      : fs.existsSync(parentManifest)
+      : fs.existsSync(/*turbopackIgnore: true*/ parentManifest)
       ? parentManifest
       : null;
 
     if (manifestPath) {
       try {
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+        const manifest = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ manifestPath, "utf-8"));
         this.snapshotId = manifest.snapshot_id;
         this.graphifyVersion = manifest.graphify_version;
         (this as any).sourceCommit = manifest.source_commit;

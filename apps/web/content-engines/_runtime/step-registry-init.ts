@@ -424,7 +424,7 @@ WorkflowStepRegistry.register("voice", async (context) => {
         else if (scene.isQuestionRead) filename = `q_${scene.questionNumber}_read.wav`;
         else if (scene.isQuestionReveal) filename = `q_${scene.questionNumber}_reveal.wav`;
         
-        const sceneAudioPath = path.join(assetsDir, filename);
+        const sceneAudioPath = path.join(/*turbopackIgnore: true*/ assetsDir, filename);
         const cleanEmojiRegex = /[\u{1F300}-\u{1F9FF}]|[\u{2600}-\u{26FF}]|[\u{2700}-\u{27BF}]|[\u{1F100}-\u{1F2FF}]|[\u{1F600}-\u{1F64F}]|[\u{1F680}-\u{1F6FF}]|[\u{1F900}-\u{1F9FF}]|[\u{1F1E0}-\u{1F1FF}]/gu;
         scene.narrative = (scene.narrative || "").replace(cleanEmojiRegex, "").replace(/\s+/g, " ").trim();
         const text = scene.narrative || "Empty scene narration.";
@@ -483,8 +483,8 @@ WorkflowStepRegistry.register("voice", async (context) => {
             generationEnd: new Date().toISOString(),
             pipelineMs,
             textLength: text.length,
-            wavGenerated: fs.existsSync(sceneAudioPath),
-            wavSize: fs.existsSync(sceneAudioPath) ? fs.statSync(sceneAudioPath).size : 0,
+            wavGenerated: fs.existsSync(/*turbopackIgnore: true*/ sceneAudioPath),
+            wavSize: fs.existsSync(/*turbopackIgnore: true*/ sceneAudioPath) ? fs.statSync(/*turbopackIgnore: true*/ sceneAudioPath).size : 0,
             duration: meta.isValid ? parseFloat(meta.duration.toFixed(2)) : 0,
             timelineInserted: true,
             ffmpegInput: true,
@@ -658,8 +658,7 @@ WorkflowStepRegistry.register("image", async (context) => {
 
   let packIdx = 0;
 
-  const sharpPkg = "sharp";
-  const getSharp = () => { try { return require(sharpPkg); } catch { return null; } };
+  const getSharp = () => { try { return require("sharp"); } catch { return null; } };
   const sharpMod = getSharp();
 
   const writeImageFile = async (srcPath: string | undefined, destPath: string, fallbackColor: { r: number; g: number; b: number }) => {
@@ -911,8 +910,7 @@ WorkflowStepRegistry.register("render", async (context) => {
         semanticErrors.push(`Missing question image: q_${qn}_bg_${imgSub}.jpg`);
       } else {
         try {
-          const pkg = "sharp";
-          const sharpMod = (() => { try { return require(pkg); } catch { return null; } })();
+          const sharpMod = (() => { try { return require("sharp"); } catch { return null; } })();
           if (sharpMod) {
             const imgMeta = await sharpMod(imgPath).metadata();
             if (!imgMeta.format || !imgMeta.width || !imgMeta.height) {
@@ -927,12 +925,12 @@ WorkflowStepRegistry.register("render", async (context) => {
   }
 
   // 10. Verify no unrelated-language images slipped through by checking scene debug reports
-  const sceneDebugDir = path.join(debugDir);
-  if (fs.existsSync(sceneDebugDir)) {
-    const sceneFiles = fs.readdirSync(sceneDebugDir).filter((f: string) => f.startsWith("scene-") && f.endsWith(".json"));
+  const sceneDebugDir = path.join(/*turbopackIgnore: true*/ debugDir);
+  if (fs.existsSync(/*turbopackIgnore: true*/ sceneDebugDir)) {
+    const sceneFiles = fs.readdirSync(/*turbopackIgnore: true*/ sceneDebugDir).filter((f: string) => f.startsWith("scene-") && f.endsWith(".json"));
     for (const sf of sceneFiles) {
       try {
-        const sceneJson = JSON.parse(fs.readFileSync(path.join(sceneDebugDir, sf), "utf8"));
+        const sceneJson = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ sceneDebugDir, sf), "utf8"));
         const metadata = sceneJson?.metadata || {};
         const intent = metadata?.intent || {};
         const sceneTopic = (intent?.topic || "").toLowerCase();
@@ -940,7 +938,7 @@ WorkflowStepRegistry.register("render", async (context) => {
         const bgCredits = (sceneJson?.background?.credits || "").toLowerCase();
         const bgPath = sceneJson?.background?.path || "";
 
-        if (bgPath && fs.existsSync(bgPath) && sceneEntities.length > 0) {
+        if (bgPath && fs.existsSync(/*turbopackIgnore: true*/ bgPath) && sceneEntities.length > 0) {
           const metadataText = [
             bgCredits,
             sceneJson?.sourceUrl || "",

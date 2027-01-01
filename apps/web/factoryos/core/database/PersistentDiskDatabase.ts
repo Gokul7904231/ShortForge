@@ -179,9 +179,9 @@ export class PersistentDiskDatabase {
     }
     const subdirs = ["world_state", "cases", "decisions", "reputation", "memories", "dags", "leases", "missions", "telemetry", "context_store"];
     for (const sub of subdirs) {
-      const p = path.join(this.baseDir, sub);
-      if (!fs.existsSync(p)) {
-        fs.mkdirSync(p, { recursive: true });
+      const p = path.join(/*turbopackIgnore: true*/ this.baseDir, sub);
+      if (!fs.existsSync(/*turbopackIgnore: true*/ p)) {
+        fs.mkdirSync(/*turbopackIgnore: true*/ p, { recursive: true });
       }
     }
   }

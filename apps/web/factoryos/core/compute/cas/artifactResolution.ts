@@ -23,10 +23,10 @@ export async function resolveCasArtifactForVerification(opts: {
   const { casUri, sha256, byteLength, needLocalCopy } = opts;
 
   if (!casUri.startsWith("s3://")) {
-    if (!fs.existsSync(casUri)) {
+    if (!fs.existsSync(/*turbopackIgnore: true*/ casUri)) {
       throw new Error(`Physical artifact not found at staged CAS path: ${casUri}`);
     }
-    const size = fs.statSync(casUri).size;
+    const size = fs.statSync(/*turbopackIgnore: true*/ casUri).size;
     if (byteLength !== undefined && byteLength !== size) {
       throw new Error(`Byte length mismatch at ${casUri}: declared ${byteLength}, actual ${size}`);
     }
@@ -42,12 +42,12 @@ export async function resolveCasArtifactForVerification(opts: {
     return { localPath: casUri, byteLength: verified.byteLength, cleanup: async () => {} };
   }
 
-  const dir = opts.tmpDir || path.join(process.cwd(), "data", "cas_audit");
-  fs.mkdirSync(dir, { recursive: true });
+  const dir = /*turbopackIgnore: true*/ opts.tmpDir || path.join(process.cwd(), "data", "cas_audit");
+  fs.mkdirSync(/*turbopackIgnore: true*/ dir, { recursive: true });
   const ext = path.extname(casUri) || ".mp4";
-  const localPath = path.join(dir, `${sha256}.${process.pid}.${Date.now()}${ext}`);
+  const localPath = path.join(/*turbopackIgnore: true*/ dir, `${sha256}.${process.pid}.${Date.now()}${ext}`);
   const cleanup = async () => {
-    await fs.promises.rm(localPath, { force: true }).catch(() => {});
+    await fs.promises.rm(/*turbopackIgnore: true*/ localPath, { force: true }).catch(() => {});
   };
 
   try {

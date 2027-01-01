@@ -1,7 +1,7 @@
 {
   "gemini-2.5-flash": {
     "script": 96,
-    "speed": 51,
+    "speed": 50,
     "cost": 95,
     "reasoning": 90
   },

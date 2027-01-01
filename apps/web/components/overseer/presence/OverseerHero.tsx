@@ -1,28 +1,16 @@
 "use client";
 
 import React, { memo } from "react";
-import type { FaceParameters, OverseerIntent, VoiceState } from "@/factoryos/core/overseer/presence";
+import type {
+  FaceParameters,
+  OverseerIntent,
+  VoiceState,
+  OverseerSentiment,
+} from "@/factoryos/core/overseer/presence";
 import { OverseerFace } from "./OverseerFace";
-import {
-  AlertTriangle,
-  CheckCircle,
-  Brain,
-  RefreshCw,
-  ShieldAlert,
-  Eye,
-  Mic,
-  Activity,
-  Layers,
-  Zap,
-} from "lucide-react";
+import { Eye, Mic, Brain, Activity, Layers } from "lucide-react";
 import BrandIcon from "@/components/BrandIcon";
-
-interface ActiveMission {
-  id: string;
-  topic: string;
-  stage: string;
-  progressPct: number;
-}
+import type { AudioVisemeSample } from "./useAudioVisemeEngine";
 
 interface OverseerHeroProps {
   faceParameters?: FaceParameters;
@@ -31,9 +19,10 @@ interface OverseerHeroProps {
   userName?: string;
   isNewUser?: boolean;
   voiceState: VoiceState;
+  sentiment?: OverseerSentiment;
+  sampleRef?: React.RefObject<AudioVisemeSample>;
   activeJobsCount?: number;
   hasErrors?: boolean;
-  activeMission?: ActiveMission | null;
   metrics?: {
     factoryHealthPercent?: number;
     activeMissionsCount?: number;
@@ -41,9 +30,35 @@ interface OverseerHeroProps {
   };
   onFaceClick?: () => void;
   onQuickCommand?: (command: string) => void;
+  cleanMode?: boolean;
   accentColor?: string;
   className?: string;
 }
+
+type PresenceStatus = "OBSERVING" | "LISTENING" | "THINKING" | "SPEAKING";
+
+const STATUS_THEME: Record<PresenceStatus, { color: string; border: string; glow: string }> = {
+  OBSERVING: {
+    color: "#1677FF",
+    border: "rgba(22, 119, 255, 0.32)",
+    glow: "rgba(22, 119, 255, 0.18)",
+  },
+  LISTENING: {
+    color: "#06B6D4",
+    border: "rgba(6, 182, 212, 0.45)",
+    glow: "rgba(6, 182, 212, 0.24)",
+  },
+  THINKING: {
+    color: "#8B5CF6",
+    border: "rgba(139, 92, 246, 0.45)",
+    glow: "rgba(139, 92, 246, 0.24)",
+  },
+  SPEAKING: {
+    color: "#2563EB",
+    border: "rgba(37, 99, 235, 0.5)",
+    glow: "rgba(37, 99, 235, 0.28)",
+  },
+};
 
 export const OverseerHero: React.FC<OverseerHeroProps> = memo(({
   faceParameters,
@@ -52,50 +67,42 @@ export const OverseerHero: React.FC<OverseerHeroProps> = memo(({
   userName,
   isNewUser = false,
   voiceState,
+  sentiment = "neutral",
+  sampleRef,
   activeJobsCount = 0,
   hasErrors = false,
-  activeMission = null,
   metrics,
   onFaceClick,
   onQuickCommand,
+  cleanMode = false,
   accentColor = "#1677FF",
   className = "",
 }) => {
-  const getIntentIcon = () => {
-    if (voiceState === "SPEAKING") {
-      return <span className="w-2 h-2 rounded-full bg-[#1677FF] animate-ping" />;
-    }
-    if (voiceState === "LISTENING") {
-      return <Mic className="w-3.5 h-3.5 text-[#06B6D4] animate-pulse" />;
-    }
-    switch (intent) {
-      case "CRITICAL":
-        return <ShieldAlert className="w-3.5 h-3.5 text-[#EF4444] animate-pulse" />;
-      case "WARNING":
-      case "CONCERNED":
-        return <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B]" />;
-      case "SUCCESS":
-      case "PROUD":
-        return <CheckCircle className="w-3.5 h-3.5 text-[#10B981]" />;
-      case "THINKING":
-      case "DEEP_THINKING":
-        return <Brain className="w-3.5 h-3.5 text-[#8B5CF6] animate-pulse" />;
-      case "RECOVERING":
-      case "VERIFYING":
-        return <RefreshCw className="w-3.5 h-3.5 text-[#0284C7] animate-spin" />;
-      case "OBSERVING":
-        return <Eye className="w-3.5 h-3.5 text-[#1677FF]" />;
-      default:
-        return <span className="w-2 h-2 rounded-full bg-[#1677FF]" />;
-    }
-  };
+  const status: PresenceStatus =
+    voiceState === "SPEAKING"
+      ? "SPEAKING"
+      : voiceState === "LISTENING"
+      ? "LISTENING"
+      : voiceState === "PROCESSING" ||
+        intent === "THINKING" ||
+        intent === "DEEP_THINKING" ||
+        intent === "VERIFYING" ||
+        intent === "RECOVERING"
+      ? "THINKING"
+      : "OBSERVING";
 
-  const getStatusLabel = () => {
-    if (voiceState === "SPEAKING") return "SPEAKING";
-    if (voiceState === "LISTENING") return "LISTENING";
-    if (activeJobsCount > 0) return `PROCESSING (${activeJobsCount} ACTIVE)`;
-    return intent.replace(/_/g, " ");
-  };
+  const theme = STATUS_THEME[status];
+
+  const statusIcon =
+    status === "SPEAKING" ? (
+      <Activity className="w-3.5 h-3.5" style={{ color: theme.color }} />
+    ) : status === "LISTENING" ? (
+      <Mic className="w-3.5 h-3.5" style={{ color: theme.color }} />
+    ) : status === "THINKING" ? (
+      <Brain className="w-3.5 h-3.5 motion-safe:animate-pulse" style={{ color: theme.color }} />
+    ) : (
+      <Eye className="w-3.5 h-3.5" style={{ color: theme.color }} />
+    );
 
   return (
     <div
@@ -111,6 +118,8 @@ export const OverseerHero: React.FC<OverseerHeroProps> = memo(({
           targetFaceParameters={faceParameters}
           intent={intent}
           voiceState={voiceState}
+          sentiment={sentiment}
+          sampleRef={sampleRef}
           activeJobsCount={activeJobsCount}
           hasErrors={hasErrors}
           width={460}
@@ -119,16 +128,30 @@ export const OverseerHero: React.FC<OverseerHeroProps> = memo(({
         />
       </div>
 
-      {/* 3. Floating Status Pill with Semantic Feedback */}
-      <div className="inline-flex items-center gap-2 px-3.5 py-1.5 mt-1 rounded-full bg-black/[0.04] dark:bg-[#08101B]/80 border border-black/[0.06] dark:border-white/[0.08] shadow-2xs backdrop-blur-md transition-all">
-        {getIntentIcon()}
-        <span className="text-[10px] sm:text-[11px] font-mono font-bold uppercase tracking-wider text-[#111827] dark:text-[#F5F7FA]">
-          {getStatusLabel()}
+      {/* 3. Floating Status Pill with Smooth Semantic State Transitions */}
+      <div
+        className="inline-flex items-center gap-2 px-3.5 py-1.5 mt-1 rounded-full bg-black/[0.04] dark:bg-[#08101B]/80 border shadow-2xs backdrop-blur-md transition-all duration-300"
+        style={{
+          borderColor: theme.border,
+          boxShadow: `0 0 18px ${theme.glow}`,
+        }}
+        role="status"
+        aria-live="polite"
+      >
+        <span key={status} className="inline-flex items-center animate-in fade-in zoom-in-75 duration-200">
+          {statusIcon}
+        </span>
+        <span
+          key={`${status}-label`}
+          className="text-[10px] sm:text-[11px] font-mono font-bold uppercase tracking-wider transition-colors duration-300 animate-in fade-in duration-200"
+          style={{ color: theme.color }}
+        >
+          {status}
         </span>
       </div>
 
       {/* 4. Soft Operational Thought Narrative — new vs returning user */}
-      {(() => {
+      {!cleanMode && (() => {
         const isDefaultThought =
           !thoughtSummary ||
           thoughtSummary.includes("All systems are operational") ||
@@ -148,31 +171,8 @@ export const OverseerHero: React.FC<OverseerHeroProps> = memo(({
         );
       })()}
 
-      {/* 5. Contextual Active Mission Card (When a render/generation is active) */}
-      {activeMission && (
-        <div className="mt-4 w-full max-w-md bg-white dark:bg-[#0A1220] border border-[#1677FF]/30 rounded-2xl p-4 shadow-sm text-left space-y-2 animate-in fade-in zoom-in-95 duration-200">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#1677FF] flex items-center gap-1.5">
-              <Zap className="w-3 h-3 text-[#1677FF]" /> Active Pipeline Mission
-            </span>
-            <span className="text-[10px] font-semibold text-[#667085] dark:text-[#A8B2C1]">
-              {activeMission.stage || "Rendering"} ({activeMission.progressPct || 65}%)
-            </span>
-          </div>
-          <div className="text-xs font-bold text-[#111827] dark:text-[#F5F7FA] truncate">
-            {activeMission.topic}
-          </div>
-          <div className="w-full bg-black/[0.04] dark:bg-[#070D18] h-1.5 rounded-full overflow-hidden">
-            <div
-              className="bg-[#1677FF] h-full rounded-full transition-all duration-300"
-              style={{ width: `${activeMission.progressPct || 65}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* 6. Contextual Quick Command Chips */}
-      {onQuickCommand && (
+      {/* 5. Contextual Quick Command Chips */}
+      {!cleanMode && onQuickCommand && (
         <div className="flex flex-wrap items-center justify-center gap-2 mt-4 max-w-xl mx-auto">
           <button
             onClick={() => onQuickCommand("Create video about ")}

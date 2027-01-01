@@ -67,12 +67,12 @@ class DiskRecipeRepository implements RecipeRepository {
   private readonly root: string;
   constructor(root: string) {
     this.root = path.join(root, "orchestration");
-    for (const dir of ["recipes","launches","activity"]) fs.mkdirSync(path.join(this.root, dir), { recursive: true });
+    for (const dir of ["recipes","launches","activity"]) fs.mkdirSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ this.root, dir), { recursive: true });
   }
-  private file(kind: string, id: string) { return path.join(this.root, kind, id.replace(/[^a-zA-Z0-9_-]/g, "_") + ".json"); }
-  private read<T>(file: string): T | null { if (!fs.existsSync(file)) return null; try { return JSON.parse(fs.readFileSync(file, "utf8")) as T; } catch { return null; } }
-  private write(kind: string, id: string, value: unknown) { const file = this.file(kind, id), tmp = file + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(value, null, 2), "utf8"); fs.renameSync(tmp, file); }
-  private list<T>(kind: string): T[] { const dir = path.join(this.root, kind); return fs.readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => this.read<T>(path.join(dir, n))).filter((x): x is T => Boolean(x)); }
+  private file(kind: string, id: string) { return path.join(/*turbopackIgnore: true*/ this.root, kind, id.replace(/[^a-zA-Z0-9_-]/g, "_") + ".json"); }
+  private read<T>(file: string): T | null { if (!fs.existsSync(/*turbopackIgnore: true*/ file)) return null; try { return JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8")) as T; } catch { return null; } }
+  private write(kind: string, id: string, value: unknown) { const file = this.file(kind, id), tmp = file + ".tmp"; fs.writeFileSync(/*turbopackIgnore: true*/ tmp, JSON.stringify(value, null, 2), "utf8"); fs.renameSync(/*turbopackIgnore: true*/ tmp, file); }
+  private list<T>(kind: string): T[] { const dir = path.join(/*turbopackIgnore: true*/ this.root, kind); return fs.readdirSync(/*turbopackIgnore: true*/ dir).filter((n) => n.endsWith(".json")).map((n) => this.read<T>(path.join(/*turbopackIgnore: true*/ dir, n))).filter((x): x is T => Boolean(x)); }
   async getRecipe(_: string, id: string) { return this.read<MissionAutomationRecipe>(this.file("recipes", id)); }
   async listRecipes(workspaceId: string) { return this.list<MissionAutomationRecipe>("recipes").filter((r) => r.workspaceId === workspaceId).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt)); }
   async saveRecipe(recipe: MissionAutomationRecipe, expectedVersion?: number) { const current = await this.getRecipe(recipe.workspaceId, recipe.recipeId); if (expectedVersion !== undefined && current && current.version !== expectedVersion) throw new Error("AUTOMATION_RECIPE_VERSION_CONFLICT"); const next = { ...structuredClone(recipe), version: current ? current.version + 1 : recipe.version, updatedAt: new Date().toISOString() }; this.write("recipes", next.recipeId, next); return structuredClone(next); }

@@ -96,14 +96,14 @@ class InMemoryIntercomRepository implements IntercomRepository {
 
 class DiskIntercomRepository implements IntercomRepository {
   constructor(private readonly root: string) {
-    for (const dir of ["messages", "delegations", "sessions"]) fs.mkdirSync(path.join(root, dir), { recursive: true });
+    for (const dir of ["messages", "delegations", "sessions"]) fs.mkdirSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ root, dir), { recursive: true });
   }
   private file(kind: string, id: string) { return path.join(this.root, kind, id.replace(/[^a-zA-Z0-9_-]/g, "_") + ".json"); }
-  private read<T>(file: string): T | null { if (!fs.existsSync(file)) return null; try { return JSON.parse(fs.readFileSync(file, "utf8")) as T; } catch { return null; } }
+  private read<T>(file: string): T | null { if (!fs.existsSync(/*turbopackIgnore: true*/ file)) return null; try { return JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ file, "utf8")) as T; } catch { return null; } }
   private write(kind: string, id: string, value: unknown) {
     const file = this.file(kind, id), tmp = file + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), "utf8");
-    fs.renameSync(tmp, file);
+    fs.writeFileSync(/*turbopackIgnore: true*/ tmp, JSON.stringify(value, null, 2), "utf8");
+    fs.renameSync(/*turbopackIgnore: true*/ tmp, file);
   }
   async getMessage(id: string) { return this.read<AgentIntercomMessage>(this.file("messages", id)); }
   async listMessages(missionId: string) { return this.list<AgentIntercomMessage>("messages").filter((x) => x.envelope.meta.scope.missionId === missionId); }
@@ -136,7 +136,7 @@ class DiskIntercomRepository implements IntercomRepository {
   }
   private list<T>(kind: string): T[] {
     const dir = path.join(this.root, kind);
-    return fs.readdirSync(dir).filter((n) => n.endsWith(".json")).map((n) => this.read<T>(path.join(dir, n))).filter((x): x is T => Boolean(x));
+    return fs.readdirSync(/*turbopackIgnore: true*/ dir).filter((n) => n.endsWith(".json")).map((n) => this.read<T>(path.join(/*turbopackIgnore: true*/ dir, n))).filter((x): x is T => Boolean(x));
   }
 }
 

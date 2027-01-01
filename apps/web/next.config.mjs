@@ -3,6 +3,14 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// Next spawns tsc/worker children that inherit NODE_OPTIONS. Cap child heap so the
+// type-check CLI peaks ~2.4 GB RSS instead of hitting its 2560 MB parent limit.
+process.env.NODE_OPTIONS = process.env.NODE_OPTIONS
+  ? /--max-old-space-size=\d+/.test(process.env.NODE_OPTIONS)
+    ? process.env.NODE_OPTIONS.replace(/--max-old-space-size=\d+/g, '--max-old-space-size=2304')
+    : `${process.env.NODE_OPTIONS} --max-old-space-size=2304`
+  : '--max-old-space-size=2304';
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
@@ -10,13 +18,12 @@ const nextConfig = {
   // dispatches it to the orchestrator over ORCHESTRATOR_URL. Do not proxy /api
   // back to the orchestrator, or admission stops happening on this host.
   // React Compiler is a build-time Babel pass that needs ~5 GB of heap on this
-  // app; small hosts set NEXT_DISABLE_REACT_COMPILER=1 to build without it.
+  // app; opt in explicitly on hosts with that headroom (default keeps builds <2.5 GB).
   reactCompiler:
-    process.env.NEXT_DISABLE_REACT_COMPILER !== '1' && process.env.NODE_ENV === 'production',
-  typescript: {
-    // Separate type-checking from Next.js build for Render Free 512MB RAM compatibility
-    ignoreBuildErrors: true,
-  },
+    process.env.NEXT_ENABLE_REACT_COMPILER === '1' && process.env.NODE_ENV === 'production',
+  // Keep source maps off in production to reduce build memory and output size.
+  productionBrowserSourceMaps: false,
+  enablePrerenderSourceMaps: false,
   // Windows CI: sharp native binary may be missing — avoid Image Optimization requiring it during prerender
   images: { unoptimized: true },
   onDemandEntries: {
@@ -38,6 +45,10 @@ const nextConfig = {
   ],
   experimental: {
     middlewareClientMaxBodySize: '100mb',
+    // Bound build-time worker fan-out so page-data collection stays under 2.5 GB on box1.
+    cpus: 2,
+    serverSourceMaps: false,
+    webpackMemoryOptimizations: true,
     optimizePackageImports: [
       'lucide-react',
       'framer-motion',
@@ -105,6 +116,27 @@ const nextConfig = {
       '**/*.db-journal',
       '**/*.db-wal',
       '**/*.db-shm',
+      // ── Tests, scripts, docs and local non-runtime state ────────────────
+      './tests/**/*',
+      './testing/**/*',
+      './scripts/**/*',
+      './docs/**/*',
+      './factoryos/tests/**/*',
+      './factoryos/eval/**/*',
+      './factoryos/scripts/**/*',
+      './storage/tests/**/*',
+      './.factoryos/**/*',
+      './.factoryos_render_cache/**/*',
+      './.okf/**/*',
+      './.test-vault-live-memory-fabric/**/*',
+      './temp/**/*',
+      './rag/**/*',
+      './local-ai/**/*',
+      './coverage/**/*',
+      '**/*.test.ts',
+      '**/*.test.tsx',
+      '**/*.spec.ts',
+      '**/*.tsbuildinfo',
     ],
   },
   webpack: (config, { isServer }) => {

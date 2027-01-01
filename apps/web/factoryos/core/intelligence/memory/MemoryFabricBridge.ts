@@ -144,7 +144,7 @@ export class MemoryFabricBridge {
     memoryLifecycle?: MemoryLifecycleService,
   ) {
     this.enabled = config.enabled !== false;
-    this.vaultPath = path.resolve(config.vaultPath || knowledgeStore.getRootDir());
+    this.vaultPath = path.resolve(/*turbopackIgnore: true*/ config.vaultPath || knowledgeStore.getRootDir());
     this.batchSize = Math.max(1, config.batchSize || 25);
     this.reconciliationIntervalMs = Math.max(5000, config.reconciliationIntervalMs || 60000);
     this.changeStreamRetryMs = Math.max(5000, config.changeStreamRetryMs || 15000);
@@ -1062,11 +1062,11 @@ export class MemoryFabricBridge {
       30000,
       this.ascalonAccessContext,
     );
-    const dir = path.join(this.vaultPath, "obsidian", "generated", "ascalon");
-    const file = path.join(dir, "ACTIVE_MEMORY_PROJECTION.md");
+    const dir = path.join(/*turbopackIgnore: true*/ this.vaultPath, "obsidian", "generated", "ascalon");
+    const file = path.join(/*turbopackIgnore: true*/ dir, "ACTIVE_MEMORY_PROJECTION.md");
 
     const fs = await import("node:fs/promises");
-    await fs.mkdir(dir, { recursive: true });
+    await fs.mkdir(/*turbopackIgnore: true*/ dir, { recursive: true });
 
     const lines = [
       "---",
@@ -1105,7 +1105,7 @@ export class MemoryFabricBridge {
       lines.push("");
     }
 
-    await fs.writeFile(file, lines.join("\n"), "utf8");
+    await fs.writeFile(/*turbopackIgnore: true*/ file, lines.join("\n"), "utf8");
   }
 
   private shouldCompileCandidate(record: MemoryFabricLedgerRecord): boolean {

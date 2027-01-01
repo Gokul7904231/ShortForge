@@ -52,12 +52,12 @@ async function getVideoPath(jobId: string): Promise<string | null> {
     if (manifest?.artifactSha256) {
       const shard = manifest.artifactSha256.substring(0, 2);
       const possibleCas = [
-        path.join(root, "data", "cas_storage", shard, `${manifest.artifactSha256}.mp4`),
-        path.join(root, "data", "cas_storage", shard, manifest.artifactSha256),
-        path.join(root, "apps", "web", "data", "cas_storage", shard, `${manifest.artifactSha256}.mp4`),
+        path.join(/*turbopackIgnore: true*/ root, "data", "cas_storage", shard, `${manifest.artifactSha256}.mp4`),
+        path.join(/*turbopackIgnore: true*/ root, "data", "cas_storage", shard, manifest.artifactSha256),
+        path.join(/*turbopackIgnore: true*/ root, "apps", "web", "data", "cas_storage", shard, `${manifest.artifactSha256}.mp4`),
       ];
       for (const p of possibleCas) {
-        if (fs.existsSync(p)) return p;
+        if (fs.existsSync(/*turbopackIgnore: true*/ p)) return p;
       }
     }
   } catch {}
@@ -67,28 +67,28 @@ async function getVideoPath(jobId: string): Promise<string | null> {
   if (/^[a-f0-9]{64}$/i.test(cleanHash)) {
     const shard = cleanHash.substring(0, 2);
     const possibleCas = [
-      path.join(root, "data", "cas_storage", shard, `${cleanHash}.mp4`),
-      path.join(root, "data", "cas_storage", shard, cleanHash),
-      path.join(root, "apps", "web", "data", "cas_storage", shard, `${cleanHash}.mp4`),
+      path.join(/*turbopackIgnore: true*/ root, "data", "cas_storage", shard, `${cleanHash}.mp4`),
+      path.join(/*turbopackIgnore: true*/ root, "data", "cas_storage", shard, cleanHash),
+      path.join(/*turbopackIgnore: true*/ root, "apps", "web", "data", "cas_storage", shard, `${cleanHash}.mp4`),
     ];
     for (const p of possibleCas) {
-      if (fs.existsSync(p)) return p;
+      if (fs.existsSync(/*turbopackIgnore: true*/ p)) return p;
     }
   }
 
   // 5. Check FactoryOS render cache checkpoints
   try {
     const checkpointDirs = [
-      path.join(root, ".factoryos_render_cache", "checkpoints"),
-      path.join(root, "apps", "web", ".factoryos_render_cache", "checkpoints"),
+      path.join(/*turbopackIgnore: true*/ root, ".factoryos_render_cache", "checkpoints"),
+      path.join(/*turbopackIgnore: true*/ root, "apps", "web", ".factoryos_render_cache", "checkpoints"),
     ];
     for (const cpDir of checkpointDirs) {
-      if (fs.existsSync(cpDir)) {
-        const files = fs.readdirSync(cpDir);
+      if (fs.existsSync(/*turbopackIgnore: true*/ cpDir)) {
+        const files = fs.readdirSync(/*turbopackIgnore: true*/ cpDir);
         const matching = files.find(f => f.includes(jobId) && f.endsWith(".json"));
         if (matching) {
-          const cpData = JSON.parse(fs.readFileSync(path.join(cpDir, matching), "utf-8"));
-          if (cpData.output_path && fs.existsSync(cpData.output_path)) {
+          const cpData = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ cpDir, matching), "utf-8"));
+          if (cpData.output_path && fs.existsSync(/*turbopackIgnore: true*/ cpData.output_path)) {
             return cpData.output_path;
           }
         }
@@ -131,7 +131,7 @@ export async function GET(
   }
 
   const videoPath = await getVideoPath(jobId);
-  if (!videoPath || !fs.existsSync(videoPath)) {
+  if (!videoPath || !fs.existsSync(/*turbopackIgnore: true*/ videoPath)) {
     try {
       const { readJobManifest } = await import("@/lib/jobs-history");
       const manifest = await readJobManifest(jobId);
@@ -244,12 +244,12 @@ export async function GET(
     );
   }
 
-  const stat = fs.statSync(videoPath);
+  const stat = fs.statSync(/*turbopackIgnore: true*/ videoPath);
   const contentType = "video/mp4";
 
   const range = _req.headers.get("range");
   if (!range) {
-    const fileStream = fs.createReadStream(videoPath);
+    const fileStream = fs.createReadStream(/*turbopackIgnore: true*/ videoPath);
     return new NextResponse(fileStream as any, {
       status: 200,
       headers: {
@@ -276,7 +276,7 @@ export async function GET(
   }
 
   const chunksize = (end - start) + 1;
-  const fileStream = fs.createReadStream(videoPath, { start, end });
+  const fileStream = fs.createReadStream(/*turbopackIgnore: true*/ videoPath, { start, end });
 
   return new NextResponse(fileStream as any, {
     status: 206,

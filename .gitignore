@@ -178,6 +178,9 @@ tools/dsh-superagent-prototype/
 # ShortForge media & scratch hygiene
 .tmp/
 *.wav
+# Single demo clone asset used by Cloned Voice Mode (served at /demo/cloned_gokul.wav)
+!apps/web/public/demo/cloned_gokul.wav
+!**/apps/web/public/demo/cloned_gokul.wav
 
 # Project Ascalon training & model weights hygiene
 training/ascalon/outputs/

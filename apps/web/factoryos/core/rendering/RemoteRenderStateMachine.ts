@@ -282,7 +282,7 @@ export class RemoteRenderStateMachine {
           ];
 
           for (const cand of candidatePaths) {
-            if (fs.existsSync(cand) && fs.statSync(cand).size > 0) {
+            if (fs.existsSync(/*turbopackIgnore: true*/ cand) && fs.statSync(/*turbopackIgnore: true*/ cand).size > 0) {
               try {
                 const { VerificationEngine } = await import("../verification/VerificationEngine");
                 const audit = await VerificationEngine.auditMediaArtifact({
@@ -297,7 +297,7 @@ export class RemoteRenderStateMachine {
                 ) {
                   if (job.expectedSha256) {
                     const cryptoMod = await import("node:crypto");
-                    const candHash = cryptoMod.createHash("sha256").update(fs.readFileSync(cand)).digest("hex");
+                    const candHash = cryptoMod.createHash("sha256").update(fs.readFileSync(/*turbopackIgnore: true*/ cand)).digest("hex");
                     if (candHash !== job.expectedSha256) {
                       continue;
                     }

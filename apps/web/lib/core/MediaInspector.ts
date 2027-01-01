@@ -115,8 +115,7 @@ export class MediaInspectorClass {
       // Perform a decode check with sharp if available
       let sharpMod: any = null;
       try {
-        const pkg = "sharp";
-        sharpMod = require(pkg);
+        sharpMod = require("sharp");
       } catch {}
 
       if (sharpMod) {

@@ -46,11 +46,11 @@ class KeyRotationClass {
    * Return info about a service account JSON file.
    */
   inspectKey(keyPath: string): KeyInfo {
-    const resolved = path.resolve(process.cwd(), keyPath);
+    const resolved = path.resolve(/*turbopackIgnore: true*/ process.cwd(), keyPath);
     const info: KeyInfo = { path: resolved, isValid: false };
 
     try {
-      const content = fs.readFileSync(resolved, "utf-8");
+      const content = fs.readFileSync(/*turbopackIgnore: true*/ resolved, "utf-8");
       const parsed = JSON.parse(content);
       info.projectId = parsed.project_id;
       info.clientEmail = parsed.client_email;
@@ -84,7 +84,7 @@ class KeyRotationClass {
       rotatedAt: new Date().toISOString(),
     };
 
-    const resolved = path.resolve(process.cwd(), newKeyPath);
+    const resolved = path.resolve(/*turbopackIgnore: true*/ process.cwd(), newKeyPath);
 
     // Validate new key before applying
     const newKeyInfo = this.inspectKey(resolved);
@@ -116,9 +116,9 @@ class KeyRotationClass {
         `[KeyRotation] Rotated from "${previousPath}" → "${resolved}" at ${result.rotatedAt}`
       );
 
-      if (deleteOld && previousPath && fs.existsSync(previousPath)) {
+      if (deleteOld && previousPath && fs.existsSync(/*turbopackIgnore: true*/ previousPath)) {
         try {
-          fs.unlinkSync(previousPath);
+          fs.unlinkSync(/*turbopackIgnore: true*/ previousPath);
           console.log(`[KeyRotation] Deleted old key: ${previousPath}`);
         } catch (delErr: any) {
           console.warn(`[KeyRotation] Could not delete old key: ${delErr.message}`);
@@ -138,13 +138,13 @@ class KeyRotationClass {
    * List all service account JSON files in the credentials directory.
    */
   listAvailableKeys(credDir = "credentials"): KeyInfo[] {
-    const resolved = path.resolve(process.cwd(), credDir);
-    if (!fs.existsSync(resolved)) return [];
+    const resolved = path.resolve(/*turbopackIgnore: true*/ process.cwd(), credDir);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ resolved)) return [];
 
     return fs
-      .readdirSync(resolved)
+      .readdirSync(/*turbopackIgnore: true*/ resolved)
       .filter((f) => f.endsWith(".json"))
-      .map((f) => this.inspectKey(path.join(resolved, f)));
+      .map((f) => this.inspectKey(path.join(/*turbopackIgnore: true*/ resolved, f)));
   }
 }
 
