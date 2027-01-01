@@ -27,9 +27,11 @@ Real 9:16 vertical Shorts produced end-to-end by ShortForge's 7-floor pipeline (
 
 | Facts & Science | Science Quiz | German Quiz | History & Civilization |
 | :---: | :---: | :---: | :---: |
-| [![Facts & Science Short](https://drive.google.com/thumbnail?id=19XjEn_RaWqF4r0wnJohx5XAI8iKdtVJ5&sz=w360)](https://drive.google.com/file/d/19XjEn_RaWqF4r0wnJohx5XAI8iKdtVJ5/view?usp=sharing) | [![Science Quiz Short](https://drive.google.com/thumbnail?id=15vbVumV5iRoOwL9BQJ1d9ohY0RNxri0o&sz=w360)](https://drive.google.com/file/d/15vbVumV5iRoOwL9BQJ1d9ohY0RNxri0o/view?usp=sharing) | [![German Quiz Short](https://drive.google.com/thumbnail?id=1sQ78p2u9EGi8I3zCihepKLn29jUTHN8L&sz=w360)](https://drive.google.com/file/d/1sQ78p2u9EGi8I3zCihepKLn29jUTHN8L/view?usp=sharing) | [![History & Civilization Short](https://drive.google.com/thumbnail?id=1XahpL9rmii-2ihfeREsoyXsGGpdGUSIG&sz=w360)](https://drive.google.com/file/d/1XahpL9rmii-2ihfeREsoyXsGGpdGUSIG/view?usp=sharing) |
+| https://github.com/user-attachments/assets/8e0081e6-add0-4ed6-bd95-cc6798cd2bd7
+| https://github.com/user-attachments/assets/7c6710a5-05c4-447e-97c1-cadc6f34e039
+| https://github.com/user-attachments/assets/c3778d7e-0d5b-4763-b0e7-221dd40610fe
+| https://github.com/user-attachments/assets/001f3ce3-4238-4ec3-895d-10b446c0e8b9 |
 | **Engine:** `facts_science` | **Engine:** `quiz` | **Engine:** `quiz` (DE) | **Engine:** `history` |
-| [▶ Watch on Drive](https://drive.google.com/file/d/19XjEn_RaWqF4r0wnJohx5XAI8iKdtVJ5/view?usp=sharing) | [▶ Watch on Drive](https://drive.google.com/file/d/15vbVumV5iRoOwL9BQJ1d9ohY0RNxri0o/view?usp=sharing) | [▶ Watch on Drive](https://drive.google.com/file/d/1sQ78p2u9EGi8I3zCihepKLn29jUTHN8L/view?usp=sharing) | [▶ Watch on Drive](https://drive.google.com/file/d/1XahpL9rmii-2ihfeREsoyXsGGpdGUSIG/view?usp=sharing) |
 ---
 ## 1. Problem Statement
 
