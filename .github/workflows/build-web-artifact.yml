@@ -1,0 +1,55 @@
+name: Build Web Artifact (box1)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to build (default: main)"
+        required: false
+        default: "main"
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: apps/web
+        env:
+          NODE_OPTIONS: "--max-old-space-size=6144"
+        run: npx tsc --noEmit
+
+      - name: Build production bundle
+        working-directory: apps/web
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          NODE_OPTIONS: "--max-old-space-size=8192"
+        run: npx next build
+
+      - name: Package .next artifact
+        working-directory: apps/web
+        run: |
+          test -f .next/BUILD_ID
+          tar --exclude='.next/cache' -czf /tmp/web-next-build.tar.gz .next
+          ls -lh /tmp/web-next-build.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-next-build
+          path: /tmp/web-next-build.tar.gz
+          retention-days: 3
