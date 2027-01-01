@@ -19,7 +19,6 @@ ShortForge is an enterprise-grade, autonomous short-form video generation factor
 - **Operating standard**: `CLAIM <= EVIDENCE` — no stage asserts success without tangible, verifiable proof.
 
 ---
----
 
 ## Generated Output Demos
 
@@ -27,12 +26,11 @@ Real 9:16 vertical Shorts produced end-to-end by ShortForge's 7-floor pipeline (
 
 | Facts & Science | Science Quiz | German Quiz | History & Civilization |
 | :---: | :---: | :---: | :---: |
-| https://github.com/user-attachments/assets/8e0081e6-add0-4ed6-bd95-cc6798cd2bd7
-| https://github.com/user-attachments/assets/7c6710a5-05c4-447e-97c1-cadc6f34e039
-| https://github.com/user-attachments/assets/c3778d7e-0d5b-4763-b0e7-221dd40610fe
-| https://github.com/user-attachments/assets/001f3ce3-4238-4ec3-895d-10b446c0e8b9 |
+| https://github.com/user-attachments/assets/8e0081e6-add0-4ed6-bd95-cc6798cd2bd7 | https://github.com/user-attachments/assets/7c6710a5-05c4-447e-97c1-cadc6f34e039 | https://github.com/user-attachments/assets/c3778d7e-0d5b-4763-b0e7-221dd40610fe | https://github.com/user-attachments/assets/001f3ce3-4238-4ec3-895d-10b446c0e8b9 |
 | **Engine:** `facts_science` | **Engine:** `quiz` | **Engine:** `quiz` (DE) | **Engine:** `history` |
+
 ---
+
 ## 1. Problem Statement
 
 ### 1.1 The gap ShortForge solves
