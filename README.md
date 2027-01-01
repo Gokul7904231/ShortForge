@@ -28,7 +28,7 @@ ShortForge is an enterprise-grade, autonomous short-form video generation factor
   <tr>
     <td width="50%" valign="top" align="center">
       <h3>Facts &amp; Science</h3>
-      <sub><code>facts_science</code> · Rapid-fire cosmic facts with locked editorial framing</sub>
+      <sub><code>facts_science</code> · Rapid-fire cosmic facts &amp; editorial framing</sub>
       <br/><br/>
 
 https://github.com/user-attachments/assets/8e0081e6-add0-4ed6-bd95-cc6798cd2bd7
