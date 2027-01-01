@@ -30,36 +30,52 @@ ShortForge is an enterprise-grade, autonomous short-form video generation factor
       <h3>Facts &amp; Science</h3>
       <sub><code>facts_science</code> · Rapid-fire cosmic facts &amp; editorial framing</sub>
       <br/><br/>
+      <details>
+        <summary><strong>▶ Watch Short (1080×1920)</strong></summary>
+        <br/>
 
 https://github.com/user-attachments/assets/8e0081e6-add0-4ed6-bd95-cc6798cd2bd7
 
-</td>
+      </details>
+    </td>
     <td width="50%" valign="top" align="center">
       <h3>Science Quiz</h3>
       <sub><code>quiz</code> · 6-question timed trivia with interactive option tiles</sub>
       <br/><br/>
+      <details>
+        <summary><strong>▶ Watch Short (1080×1920)</strong></summary>
+        <br/>
 
 https://github.com/user-attachments/assets/7c6710a5-05c4-447e-97c1-cadc6f34e039
 
-</td>
+      </details>
+    </td>
   </tr>
   <tr>
     <td width="50%" valign="top" align="center">
       <h3>German Geography Quiz</h3>
       <sub><code>quiz</code> (DE) · Regional trivia with audio-first timing &amp; prosody</sub>
       <br/><br/>
+      <details>
+        <summary><strong>▶ Watch Short (1080×1920)</strong></summary>
+        <br/>
 
 https://github.com/user-attachments/assets/c3778d7e-0d5b-4763-b0e7-221dd40610fe
 
-</td>
+      </details>
+    </td>
     <td width="50%" valign="top" align="center">
       <h3>History &amp; Civilization</h3>
       <sub><code>history</code> · Narrative documentary pacing &amp; visual beat structure</sub>
       <br/><br/>
+      <details>
+        <summary><strong>▶ Watch Short (1080×1920)</strong></summary>
+        <br/>
 
 https://github.com/user-attachments/assets/001f3ce3-4238-4ec3-895d-10b446c0e8b9
 
-</td>
+      </details>
+    </td>
   </tr>
 </table>
 
