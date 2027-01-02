@@ -9,6 +9,7 @@ const SESSION_COOKIE_NAME = "__session";
 // Explicit Public Paths (No authentication required)
 const PUBLIC_PREFIXES = [
   "/login",
+  "/forgot-password",
   "/privacy",
   "/terms",
   "/api/published-video",

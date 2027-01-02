@@ -295,11 +295,11 @@ describe("Regressive Audit Remediation", () => {
     }
   });
 
-  it("middleware allows unauthenticated GET /privacy and GET /terms without 307 redirect", async () => {
+  it("middleware allows unauthenticated GET /forgot-password, /privacy and /terms without 307 redirect", async () => {
     const { NextRequest } = await import("next/server");
     const { middleware } = await import("@/middleware");
 
-    for (const p of ["/privacy", "/terms"]) {
+    for (const p of ["/forgot-password", "/privacy", "/terms"]) {
       const res = middleware(new NextRequest(`https://shortforge.gokul.software${p}`));
       expect(res.status).not.toBe(307);
       expect(res.status).not.toBe(302);
