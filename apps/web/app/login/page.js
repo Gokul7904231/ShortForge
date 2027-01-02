@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { AuthService } from "@/lib/auth/AuthService";
 import { useAuth } from "@/lib/auth/hooks";
 import { formatAuthErrorMessage } from "@/lib/auth/errors";
@@ -34,7 +34,6 @@ function AuthContainerContent() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const router = useRouter();
-  const searchParams = useSearchParams();
 
   // Helper to switch modes and reset errors
   const switchMode = (newMode) => {
@@ -77,7 +76,7 @@ function AuthContainerContent() {
         }, 600);
       } else {
         setSuccessMsg("Authentication verified. Redirecting to workspace...");
-        let redirectTo = searchParams?.get("redirect") || "/dashboard";
+        let redirectTo = new URLSearchParams(window.location.search).get("redirect") || "/dashboard";
         if (redirectTo === "/admin" || redirectTo === "/login") {
           redirectTo = "/dashboard";
         }
@@ -108,7 +107,7 @@ function AuthContainerContent() {
       }
 
       setSuccessMsg("Account registered successfully. Redirecting to dashboard...");
-      let redirectTo = searchParams?.get("redirect") || "/dashboard";
+      let redirectTo = new URLSearchParams(window.location.search).get("redirect") || "/dashboard";
       if (redirectTo === "/admin" || redirectTo === "/login") {
         redirectTo = "/dashboard";
       }
@@ -146,7 +145,7 @@ function AuthContainerContent() {
         }, 600);
       } else {
         setSuccessMsg("Google account authorized. Redirecting to dashboard...");
-        let redirectTo = searchParams?.get("redirect") || "/dashboard";
+        let redirectTo = new URLSearchParams(window.location.search).get("redirect") || "/dashboard";
         if (redirectTo === "/admin" || redirectTo === "/login") {
           redirectTo = "/dashboard";
         }
@@ -776,9 +775,5 @@ function AuthContainerContent() {
 }
 
 export default function LoginPage() {
-  return (
-    <Suspense fallback={<div className="min-h-screen bg-[#f5f5f7] flex items-center justify-center text-[#6e6e73] text-xs">Loading Auth...</div>}>
-      <AuthContainerContent />
-    </Suspense>
-  );
+  return <AuthContainerContent />;
 }
