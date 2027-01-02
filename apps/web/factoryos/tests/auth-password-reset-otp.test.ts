@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { render } from "@react-email/render";
 import {
@@ -10,7 +10,7 @@ import {
   getResetPepper,
 } from "@/lib/auth/reset-crypto";
 import { PasswordResetEmail } from "@/emails/PasswordResetEmail";
-import { setMailTransporterForTesting } from "@/lib/mail/transporter";
+import { sendTransactionalEmail, setMailTransporterForTesting } from "@/lib/mail/transporter";
 import { UserRepository } from "@/lib/auth/user-repository";
 import { PasswordResetRepository } from "@/lib/auth/password-reset-repository";
 import { RateLimiter } from "@/lib/auth/rate-limiter";
@@ -70,6 +70,49 @@ describe("Forgot-Password OTP Hardening", () => {
     delete process.env.PASSWORD_RESET_TOKEN_PEPPER;
     expect(() => getResetPepper()).toThrow(/PASSWORD_RESET_TOKEN_PEPPER/);
     process.env.PASSWORD_RESET_TOKEN_PEPPER = TEST_PEPPER;
+  });
+
+  it("sends via Resend HTTPS API on port 443 when SMTP_HOST is smtp.resend.com", async () => {
+    const prev = {
+      SMTP_HOST: process.env.SMTP_HOST,
+      SMTP_PASS: process.env.SMTP_PASS,
+      RESEND_API_KEY: process.env.RESEND_API_KEY,
+      MAIL_FROM: process.env.MAIL_FROM,
+      MAIL_REPLY_TO: process.env.MAIL_REPLY_TO,
+    };
+    process.env.SMTP_HOST = "smtp.resend.com";
+    process.env.SMTP_PASS = "re_test_key";
+    delete process.env.RESEND_API_KEY;
+    process.env.MAIL_FROM = '"ShortForge" <noreply@auth.gokul.software>';
+    delete process.env.MAIL_REPLY_TO;
+    setMailTransporterForTesting(null);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({ id: "email_123" }), { status: 200 })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const ok = await sendTransactionalEmail("user@example.com", "Reset code", "<p>482910</p>", "482910");
+      expect(ok).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe("https://api.resend.com/emails");
+      expect(init?.method).toBe("POST");
+      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer re_test_key");
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        from: '"ShortForge" <noreply@auth.gokul.software>',
+        to: "user@example.com",
+        subject: "Reset code",
+        html: "<p>482910</p>",
+        text: "482910",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      setMailTransporterForTesting(null);
+      for (const [key, value] of Object.entries(prev)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it("email template renders HTML and plain text with OTP and zero tracking pixels", async () => {
